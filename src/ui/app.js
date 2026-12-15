@@ -1638,9 +1638,9 @@ export class App {
         }
         return;
       }
-      // 在政治模式直接点击另一国家/另一城市时，面板直接切换而不累积返回栈
-      const replace = (hit.kind === 'kingdom' && this.ui.sheet?.kind === 'kingdom')
-        || (hit.kind === 'city' && this.ui.sheet?.kind === 'city');
+      // 连续点击同类型实体（国家/城市/家族/同盟）时，面板直接切换而不累积返回栈
+      const replace = hit.kind === this.ui.sheet?.kind
+        && ['kingdom', 'city', 'clan', 'alliance'].includes(hit.kind);
       this.ui.selection = hit;
       this.openEntity(hit.kind, hit.id, replace ? { replace: true } : {});
       return;

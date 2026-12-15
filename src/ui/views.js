@@ -1078,6 +1078,51 @@ function renderCitySheet(app, sheet) {
 // ============================================================
 // 家族详情
 // ============================================================
+// 同盟详情
+// ============================================================
+function renderAllianceSheet(app, sheet) {
+  const w = app.world;
+  const al = w.getAlliance ? w.getAlliance(sheet.id) : w.alliances.find((a) => a.id === sheet.id);
+  if (!al) return sheetFrame({ titleHtml: '同盟', bodyHtml: `<div class="empty">${icon('handshake')}此同盟已不存在</div>`, size: 'normal' });
+  const members = al.members.map((id) => w.getKingdom(id)).filter((k) => k && k.alive);
+  const popOf = (k) => k.cities.reduce((s, cid) => { const c = w.getCity(cid); return s + (c && c.alive ? (c.pop || 0) : 0); }, 0);
+  const cityOf = (k) => k.cities.filter((cid) => w.getCity(cid)?.alive).length;
+  const totalPop = members.reduce((s, k) => s + popOf(k), 0);
+  const totalCities = members.reduce((s, k) => s + cityOf(k), 0);
+  const body = `
+    <div class="stat-grid cols-4">
+      <div class="stat"><div class="stat-value">${members.length}</div><div class="stat-label">成员国</div></div>
+      <div class="stat"><div class="stat-value">${formatPop(totalPop)}</div><div class="stat-label">总人口</div></div>
+      <div class="stat"><div class="stat-value">${totalCities}</div><div class="stat-label">城池</div></div>
+      <div class="stat"><div class="stat-value">${Math.max(0, w.year - (al.foundedYear || w.year))}</div><div class="stat-label">盟约年数</div></div>
+    </div>
+    <div class="card card-soft" style="margin-top:10px">
+      ${al.motto ? `<div class="kv"><span class="k">盟约格言</span><span class="v">「${esc(al.motto)}」</span></div>` : ''}
+      <div class="kv"><span class="k">性质</span><span class="v">${al.sacred ? '神圣同盟' : '普通同盟'}</span></div>
+      <div class="kv"><span class="k">缔结</span><span class="v">${al.foundedYear || '—'}年${al.active ? '至今' : ` · ${al.endedYear || ''}年解散`}</span></div>
+    </div>
+    <div class="section">
+      <div class="section-title">成员国<span class="aside">${members.length} 国</span></div>
+      <div class="card card-soft" style="padding:4px 14px">
+        ${members.length ? members.map((k) => `
+          <button class="row" data-action="open" data-kind="kingdom" data-id="${k.id}">
+            ${dot(k.color)}
+            <div class="row-main"><div class="row-title">${esc(k.name)} ${stageBadge(k.stage)}</div><div class="row-sub">${cityOf(k)} 城 · ${formatPop(popOf(k))} 人</div></div>
+            <span class="row-chevron">${icon('chevron')}</span>
+          </button>`).join('') : `<div class="empty">已无存活成员国</div>`}
+      </div>
+    </div>`;
+  return sheetFrame({
+    titleHtml: `${icon('handshake')}<span>${esc(al.name)}</span> ${al.sacred ? '<span class="badge badge-gold">神圣同盟</span>' : '<span class="badge badge-info">同盟</span>'} ${al.active ? '' : '<span class="badge">已解散</span>'}`,
+    subtitleHtml: [al.motto ? `「${esc(al.motto)}」` : '', `${al.foundedYear || '?'}年缔结`, `${members.length} 国`].filter(Boolean).join(' · '),
+    tabs: [{ id: 'alliance', name: '同盟' }],
+    activeTab: 'alliance',
+    bodyHtml: body,
+    size: 'normal',
+  });
+}
+
+// ============================================================
 function renderClanSheet(app, sheet) {
   const w = app.world;
   const { clan, members, aliveMembers, archivedMembers } = clanDetail(w, sheet.id);
@@ -1464,6 +1509,7 @@ export function renderSheet(app) {
     case 'kingdom': return renderKingdomSheet(app, sheet);
     case 'city': return renderCitySheet(app, sheet);
     case 'clan': return renderClanSheet(app, sheet);
+    case 'alliance': return renderAllianceSheet(app, sheet);
     case 'person': return renderPersonSheet(app, sheet);
     case 'army': return renderArmySheet(app, sheet);
     case 'war': return renderWarSheet(app, sheet);

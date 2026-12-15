@@ -850,6 +850,11 @@ export class Renderer {
       if (selected.kind === 'city') city = world.getCity(selected.id);
       else if (selected.kind === 'kingdom') city = world.getCity(world.getKingdom(selected.id)?.capitalCityId);
       else if (selected.kind === 'clan') city = world.getCity(world.getClan(selected.id)?.originCityId);
+      else if (selected.kind === 'alliance') {
+        const al = world.alliances.find((a) => a.id === selected.id);
+        const firstK = al ? world.getKingdom(al.members.find((id) => world.getKingdom(id)?.alive)) : null;
+        city = world.getCity(firstK?.capitalCityId);
+      }
       else if (selected.kind === 'person') {
         const p = world.getPerson(selected.id);
         if (p) {
@@ -932,11 +937,39 @@ export class Renderer {
   hitTest(sx, sy, mapMode = 'political') {
     const world = this.world;
     if (!world) return null;
-    // 1) 地图标签优先：政治模式的国名标签打开国家面板，城市名打开城市面板
+    // 按当前地图视图解析点击到的实体：家族视图点领土→家族；联盟视图→同盟（未结盟则国家）；
+    // 国家视图点疆域→国家、点城池标记/地名→城市；城市/地形视图→城市；战争/贸易视图→国家
+    const resolveCity = (city, preferCity = false) => {
+      if (!city) return null;
+      const k = world.getKingdom(city.kingdomId);
+      if (!k) return { kind: 'city', id: city.id };
+      if (mapMode === 'clan') {
+        const lord = city.lordId ? world.getPerson(city.lordId) : null;
+        const clan = (lord?.clanId ? world.getClan(lord.clanId) : null) || (k.royalClanId ? world.getClan(k.royalClanId) : null);
+        return clan ? { kind: 'clan', id: clan.id } : { kind: 'kingdom', id: k.id };
+      }
+      if (mapMode === 'alliance') {
+        const al = world.alliances.find((a) => a.active && a.members.includes(k.id));
+        return al ? { kind: 'alliance', id: al.id } : { kind: 'kingdom', id: k.id };
+      }
+      if (mapMode === 'political') return preferCity ? { kind: 'city', id: city.id } : { kind: 'kingdom', id: k.id };
+      if (mapMode === 'war' || mapMode === 'trade') return { kind: 'kingdom', id: k.id };
+      return { kind: 'city', id: city.id };
+    };
+    // 1) 地图标签优先：
+    //    - 国家标签（仅国家视图）→ 国家
+    //    - 城市名标签：城市/地形视图→城市，国家视图→城市，家族→家族，联盟→同盟/国家，战争/贸易→国家
     const hits = this.labelHits || [];
     for (let i = hits.length - 1; i >= 0; i--) {
       const h = hits[i];
-      if (sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h) return { kind: h.kind, id: h.id };
+      if (sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h) {
+        if (h.kind === 'kingdom') return { kind: 'kingdom', id: h.id };
+        if (h.kind === 'city') {
+          const c = world.getCity(h.id);
+          return c ? resolveCity(c, true) : { kind: 'city', id: h.id };
+        }
+        return { kind: h.kind, id: h.id };
+      }
     }
     const { camera } = this;
     const w = camera.screenToWorld(sx, sy);
@@ -965,18 +998,15 @@ export class Renderer {
       const d = Math.hypot((c.center % world.width) + 0.5 - w.x, Math.floor(c.center / world.width) + 0.5 - w.y);
       if (d <= Math.max(1.3, 10 / scale) && d < cd) { cd = d; bestCity = c; }
     }
-    if (bestCity) return { kind: 'city', id: bestCity.id };
-    // 3) 领土：政治模式点击国家疆域打开该国面板；其余模式打开所属城市
+    if (bestCity) return resolveCity(bestCity, true);
+    // 3) 领土：按当前地图视图解析（见 resolveCity）
     const tx = Math.floor(w.x);
     const ty = Math.floor(w.y);
     if (tx >= 0 && ty >= 0 && tx < world.width && ty < world.height) {
       const owner = world.map.owner[ty * world.width + tx];
       if (owner !== -1) {
         const c = world.getCity(owner);
-        if (c && c.alive) {
-          if (mapMode === 'political' && c.kingdomId) return { kind: 'kingdom', id: c.kingdomId };
-          return { kind: 'city', id: c.id };
-        }
+        if (c && c.alive) return resolveCity(c, false);
       }
     }
     return null;
