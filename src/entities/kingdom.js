@@ -104,6 +104,16 @@ export function crownKing(world, kingdom, person, opts = {}) {
   if (prev && prev.id !== person.id && prev.alive) {
     prev.role = 'citizen';
   }
+  // 君主与城主/将军互斥：若现任职官，先卸去原职（由后继者补任）
+  for (const c of world.cities) {
+    if (!c.alive) continue;
+    if (c.lordId === person.id) {
+      const rec = c.history?.lords?.find((l) => l.personId === person.id && l.toYear == null);
+      if (rec) rec.toYear = world.year;
+      c.lordId = null;
+    }
+    if (c.generalId === person.id) c.generalId = null;
+  }
   person.role = 'king';
   person.kingdomId = kingdom.id;
   person.notable = true;
@@ -117,20 +127,18 @@ export function crownKing(world, kingdom, person, opts = {}) {
   }
   kingdom.rulerId = person.id;
   kingdom.heirId = null;
-  // 皇族：优先沿用本国王朝；否则由君主自身家族/新立家族担任
-  if (kingdom.stage === 'kingdom' || kingdom.stage === 'empire' || opts.forceRoyal) {
-    let clan = kingdom.royalClanId ? world.getClan(kingdom.royalClanId) : null;
-    if (clan && !clan.alive) clan = null;
+  // 皇族：任何阶段皆确立皇族（优先沿用本国王朝；否则由君主自身家族/新立家族担任）
+  let clan = kingdom.royalClanId ? world.getClan(kingdom.royalClanId) : null;
+  if (clan && !clan.alive) clan = null;
+  if (!clan) {
+    if (person.clanId) clan = world.getClan(person.clanId);
     if (!clan) {
-      if (person.clanId) clan = world.getClan(person.clanId);
-      if (!clan) {
-        const city = world.getCity(kingdom.capitalCityId) || world.getCity(person.cityId);
-        clan = foundClan(world, person, city, { silent: true });
-      }
-      if (clan) makeRoyalClan(world, clan, kingdom, { silent: true });
-    } else if (person.clanId !== clan.id) {
-      addToClan(world, clan, person, { force: true });
+      const city = cap || world.getCity(person.cityId) || world.getCity(kingdom.cities[0]);
+      clan = foundClan(world, person, city, { silent: true });
     }
+    if (clan) makeRoyalClan(world, clan, kingdom, { silent: true });
+  } else if (person.clanId !== clan.id) {
+    addToClan(world, clan, person, { force: true });
   }
   return person;
 }

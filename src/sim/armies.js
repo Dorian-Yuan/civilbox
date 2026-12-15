@@ -5,6 +5,7 @@ import { findPath } from '../world/pathfinding.js';
 import { startBattle, disbandArmy, removeArmy, armyDisplayName, reinforceBattle } from './battle.js';
 import { isAtWar, warEnemyKingdoms, warsOf } from './war.js';
 import { updateCityCaptures } from './capture.js';
+import { ensureCityGeneral } from './succession.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
 import { TILE } from '../core/constants.js';
@@ -207,31 +208,42 @@ export function fieldArmyTargetSize(world, kingdom) {
   return Math.min(cap, 24 + stageIdx * 8 + (kingdom.cities.length || 1) * 3);
 }
 
-export function chooseGeneral(world, kingdom) {
-  const cities = kingdom.cities.map((id) => world.getCity(id)).filter((c) => c && c.alive);
-  const cityIds = new Set(cities.map((c) => c.id));
-  const notables = [];
-  const commoners = [];
-  for (const p of world.people) {
-    if (!p.alive || p.armyId) continue;
-    if (!cityIds.has(p.cityId)) continue;
-    if (p.age < 18 || p.age > 58) continue;
-    if (p.role === 'king' || p.role === 'heir') continue;
-    if (p.role === 'lord') continue;
-    if (p.notable || p.clanId) {
-      notables.push(p);
-    } else if (p.role === 'citizen') {
-      commoners.push(p);
+/**
+ * 选择领兵出征的将军：必须是某城在任将军（每城人口满 100 设一将），且未在军中/战斗中。
+ * 返回 { city, general } 或 null。没有可用将军时不出征（避免无将之师与将军闲居城中）。
+ */
+export function chooseFieldGeneral(world, kingdom) {
+  if (!kingdom || !kingdom.alive) return null;
+  const scan = () => {
+    const list = [];
+    for (const cid of kingdom.cities) {
+      const city = world.getCity(cid);
+      if (!city || !city.alive) continue;
+      const g = city.generalId ? world.getPerson(city.generalId) : null;
+      if (!g || !g.alive || g.role !== 'general' || g.kingdomId !== kingdom.id) continue;
+      if (g.armyId || g.battleId) continue;
+      const martial = g.attr.wu * 0.55 + g.attr.jian * 0.18 + g.attr.zhi * 0.15 + g.attr.ye * 0.08 + g.age * 0.04;
+      list.push({ city, general: g, score: martial });
     }
+    list.sort((a, b) => (b.score - a.score) || ((b.city.pop || 0) - (a.city.pop || 0)) || (a.city.id - b.city.id));
+    return list;
+  };
+  let list = scan();
+  if (!list.length) {
+    // 补任本应满百人设将的城市后再找
+    for (const cid of kingdom.cities) {
+      const city = world.getCity(cid);
+      if (!city || !city.alive || (city.pop || 0) < 100) continue;
+      ensureCityGeneral(world, city);
+    }
+    list = scan();
   }
-  const score = (p) => p.attr.wu * 0.55 + p.attr.jian * 0.18 + p.attr.zhi * 0.15 + p.attr.ye * 0.08 + p.age * 0.04 + world.rng.next() * 2;
-  const pool = notables.length ? notables : commoners;
-  if (!pool.length) return null;
-  pool.sort((a, b) => score(b) - score(a));
-  const p = pool[0];
-  p.notable = true;
-  if (p.role !== 'general') p.role = 'general';
-  return p;
+  return list[0] || null;
+}
+
+export function chooseGeneral(world, kingdom) {
+  const pick = chooseFieldGeneral(world, kingdom);
+  return pick ? pick.general : null;
 }
 
 function nearestWalkableTileToPos(world, x, y) {
@@ -261,30 +273,32 @@ export function raiseFieldArmy(world, kingdom, opts = {}) {
   if (!kingdom || !kingdom.alive) return null;
   const cities = kingdom.cities.map((id) => world.getCity(id)).filter((c) => c && c.alive);
   if (!cities.length) return null;
-  // 选人口最多且不处于战斗中的城市为集结地（优先都城）
-  let home = world.getCity(kingdom.capitalCityId);
-  if (!home || !home.alive) home = cities.slice().sort((a, b) => b.pop - a.pop)[0];
+  // 每次出征必须由在任将军统领；该将军从本城随军出征，不再留在城中
+  const pick = chooseFieldGeneral(world, kingdom);
+  if (!pick) return null;
+  const home = pick.city;
+  const leader = pick.general;
   const map = world.map;
   const army = makeArmy(world, {
     kingdomId: kingdom.id,
     kind: 'field',
     homeCityId: home.id,
+    leaderId: leader.id,
     x: (home.center % map.width) + 0.5,
     y: Math.floor(home.center / map.width) + 0.5,
     state: 'idle',
     objective: 'attack',
   });
-  const leader = chooseGeneral(world, kingdom);
-  if (leader && !leader.armyId) {
-    army.leaderId = leader.id;
-    addUnitToArmy(world, army, leader, true);
-  }
+  addUnitToArmy(world, army, leader, true);
   const targetSize = fieldArmyTargetSize(world, kingdom);
   const initialSize = Math.min(targetSize, 8 + stageIdxOf(kingdom) * 2 + (opts.initialCount || 0));
-  const sortedCities = cities.slice().sort((a, b) => (b.pop || 0) - (a.pop || 0));
+  // 优先从将军所在城征发，其次其他城池
+  const sortedCities = [home, ...cities.filter((c) => c.id !== home.id).sort((a, b) => (b.pop || 0) - (a.pop || 0))];
   for (const c of sortedCities) {
     if (army.units.length >= initialSize) break;
-    const want = Math.min(initialSize - army.units.length, Math.max(0, Math.floor((c.pop || 0) * 0.04) + 1));
+    // 单城小国也须能凑齐基本出征人数：每城至少可征 8 人（不超过该城人口与剩余编制）
+    const quota = Math.max(8, Math.floor((c.pop || 0) * 0.04) + 1);
+    const want = Math.min(initialSize - army.units.length, quota);
     if (want > 0) recruitCitizens(world, c, army, want, { excludeNotable: true });
   }
   if (army.units.length < 8) {
@@ -296,8 +310,8 @@ export function raiseFieldArmy(world, kingdom, opts = {}) {
   logEvent(world, {
     type: 'war',
     title: '点将出征',
-    text: `${kingdom.name}以${leader ? leader.name : '无名之辈'}为将，征发${army.units.length}人出征。`,
-    refs: { kingdomId: kingdom.id, personId: leader?.id },
+    text: `${kingdom.name}以${leader.name}将军为将，自${home.name}征发${army.units.length}人出征。`,
+    refs: { kingdomId: kingdom.id, personId: leader.id, cityId: home.id },
     importance: 1,
   });
   const tgt = pickWarTarget(world, kingdom);
