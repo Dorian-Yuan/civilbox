@@ -79,11 +79,25 @@ export function updateDemography(world) {
           const father = males.length ? world.rng.pick(males) : null;
           const mother = females.length ? world.rng.pick(females) : null;
           if (!father && !mother) break;
+          // 家族与姓氏：父母皆有家族时抽签决定加入哪一族，子嗣随该族姓；
+          // 仅一方有家族则随该族；双方均无家族随父姓（或母姓）
+          const fClanRaw = father?.clanId ? world.getClan(father.clanId) : null;
+          const mClanRaw = mother?.clanId ? world.getClan(mother.clanId) : null;
+          const fClan = fClanRaw && fClanRaw.alive ? fClanRaw : null;
+          const mClan = mClanRaw && mClanRaw.alive ? mClanRaw : null;
+          let birthClan = null;
+          if (fClan && mClan) {
+            if (fClan.id === mClan.id) birthClan = fClan;
+            else birthClan = world.rng.chance(0.5) ? fClan : mClan;
+          } else {
+            birthClan = fClan || mClan || null;
+          }
+          const birthSurname = birthClan ? birthClan.surname : (father?.surname || mother?.surname || null);
           const child = createPerson(world, {
             city,
             father: father || undefined,
             mother: mother || undefined,
-            surname: father?.surname || mother?.surname || null,
+            surname: birthSurname,
             ageYears: 0,
           });
           if (father) {
@@ -103,9 +117,9 @@ export function updateDemography(world) {
             }
             if (!mother.spouseId && father) mother.spouseId = father.id;
           }
-          // 家族延续（控制家族规模，避免“显赫者”无限膨胀）
-          const clan = father?.clanId ? world.getClan(father.clanId) : (mother?.clanId ? world.getClan(mother.clanId) : null);
-          if (clan && clan.alive && clan.members.length < 30) {
+          // 家族延续：父母有家族的子女必入抽签所选家族并随族姓
+          const clan = birthClan;
+          if (clan && clan.alive) {
             addToClan(world, clan, child, { silent: true });
             // 血脉遗传：开启后子嗣必承父母之一的天赋
             if (clan.bloodline) {

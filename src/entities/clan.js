@@ -67,6 +67,11 @@ export function addToClan(world, clan, person, opts = {}) {
   if (person.clanId) removeFromClan(world, person, { silent: true });
   person.clanId = clan.id;
   person.notable = true;
+  // 族中人物皆为同姓：入族后随族姓，保留其名
+  if (clan.surname && person.surname !== clan.surname) {
+    person.surname = clan.surname;
+    if (person.given) person.name = `${clan.surname}${person.given}`;
+  }
   if (!clan.members.includes(person.id)) clan.members.push(person.id);
   clan.history.peakMembers = Math.max(clan.history.peakMembers, clan.members.length);
   if (clan.members.length > 40) clan.level = Math.min(5, 1 + Math.floor((clan.members.length - 10) / 10));

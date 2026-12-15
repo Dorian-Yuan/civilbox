@@ -90,6 +90,15 @@ export class World {
     };
     this.people.forEach(fixName);
     (this.history?.persons || []).forEach(fixName);
+    // 家族姓氏一致：族中人物随族姓
+    for (const p of this.people) {
+      if (!p.clanId) continue;
+      const cl = this.clanById.get(p.clanId);
+      if (cl && cl.surname && p.surname !== cl.surname) {
+        p.surname = cl.surname;
+        if (p.given) p.name = `${cl.surname}${p.given}`;
+      }
+    }
     // 家族名兼容：去掉旧存档家族名中的空格（如「禄 族 · 重京」→「禄族·重京」）
     const fixClanName = (c) => { if (c && typeof c.name === 'string') c.name = c.name.replace(/\s+/g, ''); };
     this.clans.forEach(fixClanName);

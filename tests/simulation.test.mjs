@@ -7,6 +7,7 @@ import { landComponents, isWalkableAt } from '../src/world/map_ops.js';
 import { worldOverview, rankings, chronicle, notables, allKingdoms } from '../src/history/shiji.js';
 import { exportWorld, importWorld, saveGame, loadGame, listSaves, deleteSave } from '../src/save/persistence.js';
 import { makeTestWorld, pickLandSpots } from './helpers.mjs';
+import { addToClan } from '../src/entities/clan.js';
 
 test('创世撒人 → 部落诞生 → 文明演进', () => {
   const w = World.create({ templateId: 'continent', width: 96, height: 144, seed: 42 });
@@ -36,6 +37,44 @@ test('创世撒人 → 部落诞生 → 文明演进', () => {
   const cityIds = new Set(w.cities.filter((c) => c.alive).map((c) => c.id));
   for (const p of w.people) {
     if (p.cityId) assert.ok(cityIds.has(p.cityId));
+  }
+});
+
+test('家族姓氏一致：入族随族姓，子嗣在父母家族间抽签随姓', () => {
+  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 5, years: 40 });
+  for (const p of w.people) {
+    if (!p.alive || !p.clanId) continue;
+    const cl = w.getClan(p.clanId);
+    if (!cl) continue;
+    assert.equal(p.surname, cl.surname, '族中人物应随族姓');
+    assert.equal(p.name, `${cl.surname}${p.given}`);
+  }
+  // 父母皆有家族的子嗣：只能入父族或母族，姓氏随所入之族
+  let checked = 0;
+  for (const p of w.people) {
+    if (!p.alive || p.age > 30) continue;
+    const f = p.fatherId ? w.getPerson(p.fatherId) : null;
+    const m = p.motherId ? w.getPerson(p.motherId) : null;
+    if (!f || !m) continue;
+    const fc = f.clanId ? w.getClan(f.clanId) : null;
+    const mc = m.clanId ? w.getClan(m.clanId) : null;
+    if (!fc || !mc || !fc.alive || !mc.alive) continue;
+    if (p.clanId) {
+      assert.ok(p.clanId === fc.id || p.clanId === mc.id, '子嗣应入父族或母族');
+    }
+    checked++;
+  }
+  assert.ok(checked > 0, '应能抽检到父母皆有家族的子嗣');
+  // 不同姓者入族后随族姓
+  const founder = w.people.find((p) => p.alive && p.clanId && p.age >= 25);
+  assert.ok(founder);
+  const cl = w.getClan(founder.clanId);
+  const outsider = w.people.find((p) => p.alive && !p.clanId && p.surname !== cl.surname);
+  if (outsider) {
+    const given = outsider.given;
+    addToClan(w, cl, outsider, { silent: true });
+    assert.equal(outsider.surname, cl.surname);
+    assert.equal(outsider.name, `${cl.surname}${given}`);
   }
 });
 
