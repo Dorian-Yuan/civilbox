@@ -6,6 +6,7 @@ import { formationOffsets, placeOffsets, FORMATIONS } from './formation.js';
 import { killPerson } from './lifecycle.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
+import { TILE } from '../core/constants.js';
 
 function sideMeta(world, army) {
   const k = world.getKingdom(army.kingdomId);
@@ -24,6 +25,7 @@ function sideMeta(world, army) {
     leaderWu: leaderP?.attr.wu || 40,
     leaderZhi: leaderP?.attr.zhi || 40,
     formation: army.formation || 'block',
+    kind: army.kind || 'field',
     eff, quality, smith,
     supply: army.supply ?? 60,
   };
@@ -43,8 +45,11 @@ function buildBattleUnits(world, army, sideIndex, centerX, centerY, angle, meta,
     const def = base.def * (1 + (meta.eff.armyDefMul || 0) + meta.quality * 0.5) * (isLeader ? 1.1 : 1);
     const maxHp = Math.round(base.maxHp * 0.62 * (isLeader ? 1.3 : 1));
     const startMorale = Math.max(35, (FORMATIONS[army.formation || 'block']?.morale ?? 95) - (meta.supply <= 0 ? 22 : 0));
+    const chargeBase = { block: 0.2, line: 0.16, column: 0.08, wedge: 0.34, circle: 0.05 }[army.formation || 'block'] ?? 0.12;
+    const chargeMul = 1 + chargeBase + (isLeader ? 0.12 + (meta.leaderWu || 40) * 0.001 : (meta.leaderWu || 40) * 0.0006);
     out.push({
       pid: p.id,
+      armyId: army.id,
       side: sideIndex,
       isLeader,
       slot: offsets[i] ? { dx: offsets[i].dx, dy: offsets[i].dy } : { dx: 0, dy: 0 },
@@ -62,6 +67,10 @@ function buildBattleUnits(world, army, sideIndex, centerX, centerY, angle, meta,
       cd: world.rng.range(0, 0.6),
       state: 'fight', // fight | rout | dead | escaped
       flash: 0,
+      swing: 0,
+      rallied: false,
+      chargeMul,
+      deadT: 0,
     });
   }
   return out;
@@ -147,12 +156,13 @@ export function startBattle(world, armyA, armyB, opts = {}) {
     time: 0,
     active: true,
     sides: [
-      { ...metaA, startCount: unitsA.length, startSize: unitsA.length, angle: angleA, anchorX: ax, anchorY: ay },
-      { ...metaB, startCount: unitsB.length, startSize: unitsB.length, angle: angleB, anchorX: bx, anchorY: by },
+      { ...metaA, armyIds: [armyA.id], startCount: unitsA.length, startSize: unitsA.length, angle: angleA, anchorX: ax, anchorY: ay },
+      { ...metaB, armyIds: [armyB.id], startCount: unitsB.length, startSize: unitsB.length, angle: angleB, anchorX: bx, anchorY: by },
     ],
     units: [...unitsA, ...unitsB],
     fx: [],
     wounds: [],
+    clashed: false,
   };
   world.battles.push(battle);
   world.battleById?.set(battle.id, battle);
@@ -170,6 +180,49 @@ export function startBattle(world, armyA, armyB, opts = {}) {
   });
   world.emit('battleStart', battle);
   return battle;
+}
+
+/** 增援：邻近友军加入正在进行的战役，排入己方阵列后方 */
+export function reinforceBattle(world, battle, army) {
+  if (!battle || !battle.active || !army || !army.alive || army.battleId) return false;
+  if (army.kind !== 'field' || !army.units.length) return false;
+  const si = battle.sides.findIndex((s) => s.kingdomId === army.kingdomId);
+  if (si < 0) return false;
+  const meta = battle.sides[si];
+  if (!meta.armyIds) meta.armyIds = meta.armyId ? [meta.armyId] : [];
+  if (meta.armyIds.includes(army.id)) return false;
+  const offs = formationOffsets(army.units.length, army.formation || 'block');
+  let maxDy = -Infinity;
+  for (const u of battle.units) {
+    if (u.side === si && u.state === 'fight' && u.slot) maxDy = Math.max(maxDy, u.slot.dy);
+  }
+  if (!Number.isFinite(maxDy)) maxDy = 1.2;
+  const shift = maxDy + 1.5;
+  const armyMeta = {
+    ...sideMeta(world, army),
+    formation: army.formation || 'block',
+    supply: meta.supply,
+    eff: meta.eff,
+    quality: meta.quality,
+    smith: meta.smith,
+    leaderWu: meta.leaderWu,
+    leaderPid: meta.leaderPid,
+    leaderName: meta.leaderName,
+    kingdomName: meta.kingdomName,
+    color: meta.color,
+    kingdomId: meta.kingdomId,
+  };
+  const shifted = offs.map((o) => ({ dx: o.dx, dy: o.dy + shift }));
+  const added = buildBattleUnits(world, army, si, meta.anchorX, meta.anchorY, meta.angle, armyMeta, shifted);
+  if (!added.length) return false;
+  battle.units.push(...added);
+  meta.armyIds.push(army.id);
+  meta.startSize = (meta.startSize || 0) + added.length;
+  meta.startCount = (meta.startCount || 0) + added.length;
+  army.state = 'fighting';
+  army.battleId = battle.id;
+  army.supply = meta.supply ?? army.supply;
+  return true;
 }
 
 /** 每帧/定时推进所有战役；dt 为秒（战斗时间） */
@@ -228,6 +281,14 @@ function stepBattle(world, battle, dt) {
   const map = world.map;
   const w = map.width;
   const h = map.height;
+  const defenderGi = battle.cityId ? (battle.sides[0].kind === 'garrison' ? 0 : battle.sides[1].kind === 'garrison' ? 1 : -1) : -1;
+  const terrainOf = (x, y) => {
+    const tx = clamp(Math.floor(x), 0, w - 1);
+    const ty = clamp(Math.floor(y), 0, h - 1);
+    const ti = ty * w + tx;
+    const m = map.main[ti];
+    return { hills: m === TILE.HILLS, forest: !!map.trees?.[ti], water: m <= TILE.SHALLOW_WATER };
+  };
 
   let aliveCount = [0, 0];
   let fighting = [0, 0];
@@ -290,6 +351,12 @@ function stepBattle(world, battle, dt) {
         own.ax += (dx / d) * step;
         own.ay += (dy / d) * step;
       }
+    } else if (!battle.clashed) {
+      // 两军前锋首次接触：扬起战尘，冲锋加成在首轮攻击中生效
+      battle.clashed = true;
+      const mx = (anchorInfo[0].ax + anchorInfo[1].ax) / 2;
+      const my = (anchorInfo[0].ay + anchorInfo[1].ay) / 2;
+      battle.fx.push({ x: mx, y: my, t: 0.5, kind: 'clash' });
     }
   }
   for (const si of [0, 1]) {
@@ -300,8 +367,18 @@ function stepBattle(world, battle, dt) {
   for (const u of units) {
     if (u.state === 'dead' || u.state === 'escaped') continue;
     if (u.flash > 0) u.flash = Math.max(0, u.flash - dt);
+    if (u.swing > 0) u.swing = Math.max(0, u.swing - dt);
 
     if (u.state === 'rout') {
+      // 主将临近可收拢溃兵，再战一次
+      const lpR = leaderPos[u.side];
+      if (!u.rallied && lpR && Math.hypot(lpR.x - u.x, lpR.y - u.y) <= 2.8) {
+        u.rallied = true;
+        u.state = 'fight';
+        u.morale = 26;
+        u.stamina = Math.max(u.stamina ?? 0, 35);
+        continue;
+      }
       // 溃兵向远离敌军方向逃散
       const ec = centroid(1 - u.side);
       let dx = u.x - ec.x;
@@ -350,16 +427,23 @@ function stepBattle(world, battle, dt) {
     const targetDist = nearest ? Math.hypot(nearest.x - u.x, nearest.y - u.y) : Infinity;
     const attackRange = 1.45;
 
-    // 朝向目标（受击/攻击时更新）
+    // 朝向目标（缓慢转身，侧翼与背后暴露更真实）
     if (nearest) {
       const fdx = nearest.x - u.x;
       const fdy = nearest.y - u.y;
       const fl = Math.hypot(fdx, fdy) || 1;
-      u.fx = fdx / fl;
-      u.fy = fdy / fl;
+      const tx = fdx / fl;
+      const ty = fdy / fl;
+      const turn = Math.min(1, dt * 4.5);
+      u.fx = (u.fx ?? tx) + (tx - (u.fx ?? tx)) * turn;
+      u.fy = (u.fy ?? ty) + (ty - (u.fy ?? ty)) * turn;
+      const nl = Math.hypot(u.fx, u.fy) || 1;
+      u.fx /= nl;
+      u.fy /= nl;
     }
-    // 疲劳：激战越久气力越衰，攻击与移动略微下降
-    u.stamina = Math.max(0, (u.stamina ?? 100) - 0.35 * dt);
+    // 体力：近身激战持续消耗气力，脱离接触时缓慢恢复
+    if (nearest && targetDist <= 2.6) u.stamina = Math.max(0, (u.stamina ?? 100) - 0.35 * dt);
+    else u.stamina = Math.min(100, (u.stamina ?? 100) + 0.22 * dt);
     // 移动向量：以守住阵型槽位为主，长蛇/横阵的形状得以保持（只会以前锋接敌）
     let mvx = 0;
     let mvy = 0;
@@ -393,7 +477,7 @@ function stepBattle(world, battle, dt) {
 
     const mvLen = Math.hypot(mvx, mvy);
     if (mvLen > 0.01) {
-      let sp = 1.5;
+      let sp = 1.5 * (0.82 + 0.18 * ((u.stamina ?? 100) / 100));
       const k = world.getKingdom(battle.sides[u.side].kingdomId);
       if (k && (k.techs || []).includes('tactics')) sp *= 1.02;
       const nx = u.x + (mvx / mvLen) * sp * dt;
@@ -424,6 +508,13 @@ function stepBattle(world, battle, dt) {
       atkMul *= 0.82 + 0.18 * ((u.stamina ?? 100) / 100);
       const sideSupply = battle.sides[u.side].supply;
       if (sideSupply != null && sideSupply <= 0) atkMul *= 0.82;
+      // 冲锋：开战前几秒的首次攻击附带阵型冲锋加成
+      if (u.chargeMul && battle.time < 3.6) { atkMul *= u.chargeMul; u.chargeMul = 0; }
+      // 地形：涉水登陆与林间进攻受阻；丘陵/林地利于守方
+      const atkT = terrainOf(u.x, u.y);
+      if (atkT.water) atkMul *= 0.85;
+      if (atkT.forest) atkMul *= 0.94;
+      if (defenderGi >= 0 && u.side === defenderGi) atkMul *= 1.05;
       // 侧翼 / 背后攻击加成（相对目标朝向）
       if (nearest.state !== 'rout') {
         const tx = u.x - nearest.x;
@@ -435,7 +526,14 @@ function stepBattle(world, battle, dt) {
       } else {
         atkMul *= 1.2;
       }
-      const defEff = nearest.state === 'rout' ? nearest.def * 0.5 : nearest.def;
+      let defEff = nearest.state === 'rout' ? nearest.def * 0.5 : nearest.def;
+      if (nearest.state !== 'rout') {
+        const defT = terrainOf(nearest.x, nearest.y);
+        if (defT.hills) defEff *= 1.15;
+        if (defT.forest) defEff *= 1.08;
+        if (defenderGi >= 0 && nearest.side === defenderGi) defEff *= 1.12;
+      }
+      u.swing = 0.16;
       const dmg = Math.max(1, (u.atk * atkMul * 1.15 - defEff * 0.3) * rng.range(0.85, 1.15));
       nearest.hp -= dmg;
       nearest.flash = 0.18;
@@ -443,6 +541,7 @@ function stepBattle(world, battle, dt) {
       u.morale = clamp(u.morale + 0.3, 0, 100);
       if (nearest.hp <= 0 && nearest.state !== 'dead') {
         nearest.state = 'dead';
+        nearest.deadT = battle.time;
         const p = world.getPerson(nearest.pid);
         if (p) {
           killPerson(world, p, '阵亡', { silent: true });
@@ -491,6 +590,8 @@ function stepBattle(world, battle, dt) {
       else md -= 0.35 * dt;
       const ratio = fighting[u.side] / Math.max(1, fighting[1 - u.side]);
       if (ratio < 0.62) md -= 0.75 * dt;
+      const ownStart = battle.sides[u.side].startSize || 1;
+      if (fighting[u.side] / ownStart < 0.4) md -= 0.45 * dt;
       if (u.hp / u.maxHp < 0.35) md -= 0.8 * dt;
       if (u.isLeader) md += 0.25 * dt;
       u.morale = clamp(u.morale + md, 0, 100);
@@ -549,30 +650,31 @@ export function endBattle(world, battle, winnerSide, reason = '') {
       }
     } else if (u.state === 'rout' || u.state === 'escaped') routed[u.side]++;
   }
-  // 同步双方军队
+  // 同步双方军队（含中途加入的增援部队）
   for (let si = 0; si < 2; si++) {
     const meta = battle.sides[si];
-    const army = world.getArmy(meta.armyId);
-    if (!army || !army.alive) continue;
-    army.x = battle.sides[si].anchorX ?? army.x;
-    army.y = battle.sides[si].anchorY ?? army.y;
-    army.units = army.units.filter((au) => {
-      const p = world.getPerson(au.pid);
-      return p && p.alive;
-    });
-    army.battleId = null;
-    const won = winnerSide === si;
-    if (won) {
-      if (army.kind === 'garrison') {
-        army.state = 'garrison';
-        army.objective = 'garrison';
-        army.targetCityId = null;
-      } else {
-        army.state = 'idle';
-        army.objective = 'defend';
-      }
-    } else {
-      if (army.kind === 'garrison') {
+    const armyIds = meta.armyIds && meta.armyIds.length ? meta.armyIds : [meta.armyId];
+    for (const aid of armyIds) {
+      const army = world.getArmy(aid);
+      if (!army || !army.alive) continue;
+      army.x = meta.anchorX ?? army.x;
+      army.y = meta.anchorY ?? army.y;
+      army.units = army.units.filter((au) => {
+        const p = world.getPerson(au.pid);
+        return p && p.alive;
+      });
+      army.battleId = null;
+      const won = winnerSide === si;
+      if (won) {
+        if (army.kind === 'garrison') {
+          army.state = 'garrison';
+          army.objective = 'garrison';
+          army.targetCityId = null;
+        } else {
+          army.state = 'idle';
+          army.objective = 'defend';
+        }
+      } else if (army.kind === 'garrison') {
         // 守军溃败：解散守军（幸存者回归平民）
         for (const au of army.units) {
           const p = world.getPerson(au.pid);
@@ -585,6 +687,7 @@ export function endBattle(world, battle, winnerSide, reason = '') {
         army.alive = false;
         army.state = 'routed';
         removeArmy(world, army);
+        continue;
       } else {
         // 征军败退：退回本国都城/最近城市
         army.state = 'marching';
@@ -606,31 +709,27 @@ export function endBattle(world, battle, winnerSide, reason = '') {
           continue;
         }
       }
-    }
-    // 将领阵亡：从幸存者中推举新将
-    const leader = army.leaderId ? world.getPerson(army.leaderId) : null;
-    if (army.units.length && (!leader || !leader.alive)) {
-      const living = army.units.map((au) => world.getPerson(au.pid)).filter((p) => p && p.alive);
-      if (living.length) {
-        living.sort((a, b) => b.attr.wu + b.attr.jian - (a.attr.wu + a.attr.jian));
-        const next = living[0];
-        for (const au of army.units) au.isLeader = au.pid === next.id;
-        army.leaderId = next.id;
-        next.notable = true;
-        if (!['king', 'lord', 'heir'].includes(next.role)) next.role = 'general';
-      } else {
-        army.leaderId = null;
+      // 将领阵亡：从幸存者中推举新将
+      const leader = army.leaderId ? world.getPerson(army.leaderId) : null;
+      if (army.units.length && (!leader || !leader.alive)) {
+        const living = army.units.map((au) => world.getPerson(au.pid)).filter((p) => p && p.alive);
+        if (living.length) {
+          living.sort((a, b) => b.attr.wu + b.attr.jian - (a.attr.wu + a.attr.jian));
+          const next = living[0];
+          for (const au of army.units) au.isLeader = au.pid === next.id;
+          army.leaderId = next.id;
+          next.notable = true;
+          if (!['king', 'lord', 'heir'].includes(next.role)) next.role = 'general';
+        } else {
+          army.leaderId = null;
+        }
       }
-    }
-    if (army.kind === 'field' && army.units.length === 0) {
-      removeArmy(world, army);
-      continue;
-    }
-    if (army.kind === 'field' && !army.leaderId) {
-      // 无将之军
-      if (army.units.length < 3) {
-        disbandArmy(world, army);
+      if (army.kind === 'field' && army.units.length === 0) {
+        removeArmy(world, army);
         continue;
+      }
+      if (army.kind === 'field' && !army.leaderId && army.units.length < 3) {
+        disbandArmy(world, army);
       }
     }
   }

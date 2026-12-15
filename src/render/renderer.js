@@ -7,6 +7,7 @@ import { rgba, KINGDOM_COLORS, mixHex } from '../data/colors.js';
 import { formatPop, clamp } from '../core/util.js';
 import { drawPixelIcon } from '../ui/icons.js';
 import { fieldArmyCap, garrisonTarget } from '../sim/armies.js';
+import { drawSoldier, drawCorpse } from './units.js';
 
 // 地图标签采用非像素字体（宋体系），与像素 UI 形成层次
 const MAP_FONT = '"Songti SC", "Noto Serif SC", "STSong", "SimSun", serif';
@@ -296,6 +297,13 @@ export class Renderer {
       return rect;
     };
     const reserve = (x, y, w, h) => { occupied.push({ x: x - w / 2, y: y - h / 2, w, h }); };
+    const battlePanelRect = (cx, cy) => {
+      const pw = clamp(scale * 15, 144, 196);
+      const ph = 52;
+      const x = clamp(Math.round(cx - pw / 2), 4, Math.max(4, vw - pw - 4));
+      const y = clamp(Math.round(cy - scale * 2.2 - ph - 18), safeTop + 2, Math.max(safeTop + 2, safeBottom - ph - 2));
+      return { x, y, w: pw, h: ph };
+    };
 
     // 预占位：战役面板、战场/征军标记（避免被城市名遮盖）
     for (const battle of world.battles) {
@@ -304,8 +312,8 @@ export class Renderer {
       const by = syOf(battle.centerY);
       if (bx < -80 || by < -80 || bx > vw + 80 || by > vh + 80) continue;
       reserve(bx, by, 16, 16);
-      const barW = clamp(scale * 7, 56, 108);
-      occupied.push({ x: Math.round(bx - barW / 2) - 10, y: Math.round(by - scale * 2.2 - 36) - 32, w: barW + 20, h: 54 });
+      const pr = battlePanelRect(bx, by);
+      occupied.push({ x: pr.x - 2, y: pr.y - 2, w: pr.w + 4, h: pr.h + 4 });
     }
 
     // 国家人口缓存
@@ -610,15 +618,38 @@ export class Renderer {
         const c = world.getCity(army.targetCityId);
         if (c) angle = Math.atan2(Math.floor(c.center / world.width) + 0.5 - army.y, (c.center % world.width) + 0.5 - army.x);
       }
-      if (scale >= 3.4) {
-        const offsets = formationOffsets(army.units.length, army.formation || 'block');
-        const placed = placeOffsets(offsets, army.x, army.y, angle, 0, null);
+      if (scale >= 4.0) {
+        const ring = army.state === 'sieging' && army.targetCityId;
+        const offsets = formationOffsets(army.units.length, ring ? 'circle' : (army.formation || 'block'));
+        const placed = placeOffsets(offsets, army.x, army.y, ring ? 0 : angle, 0, null);
+        const us = clamp(scale * 0.075 - 0.1, 0.3, 1.05);
+        const dirX = Math.cos(angle), dirY = Math.sin(angle);
         for (let i = 0; i < army.units.length; i++) {
           const au = army.units[i];
           const pt = placed[i];
           if (!pt) continue;
           const ux = sxOf(pt.x), uy = syOf(pt.y);
-          const r = (au.isLeader ? 1.5 : 1) * clamp(scale * 0.19, 1.4, 3);
+          let fx = dirX, fy = dirY;
+          if (ring) {
+            const rdx = army.x - pt.x, rdy = army.y - pt.y;
+            const rl = Math.hypot(rdx, rdy) || 1;
+            fx = rdx / rl; fy = rdy / rl;
+          }
+          drawSoldier(ctx, ux, uy, color, {
+            s: us, dx: fx, dy: fy, leader: au.isLeader,
+            walk: army.state === 'marching' ? (now / 130 + i * 1.7) : 0,
+            shield: (au.pid % 4 === 1), swing: 0,
+          });
+        }
+      } else if (scale >= 3.2) {
+        const offsets = formationOffsets(army.units.length, army.formation || 'block');
+        const placed = placeOffsets(offsets, army.x, army.y, angle, 0, null);
+        const r = clamp(scale * 0.19, 1.4, 3);
+        for (let i = 0; i < army.units.length; i++) {
+          const au = army.units[i];
+          const pt = placed[i];
+          if (!pt) continue;
+          const ux = sxOf(pt.x), uy = syOf(pt.y);
           ctx.fillStyle = au.isLeader ? '#ffe6a0' : color;
           ctx.fillRect(Math.round(ux - r), Math.round(uy - r), Math.round(r * 2), Math.round(r * 2));
           ctx.strokeStyle = au.isLeader ? '#2d1c10' : 'rgba(20,12,6,0.65)';
@@ -675,70 +706,158 @@ export class Renderer {
       ctx.textBaseline = 'alphabetic';
     }
 
-    // 战役
+    // 战役：像素小人、遗骸、战尘与双方兵力面板
     for (const battle of world.battles) {
       if (!battle.active) continue;
       const colors = battle.sides.map((s) => s.color || '#888');
-      let eff = [0, 0];
-      for (const u of battle.units) {
-        if (u.state === 'dead' || u.state === 'escaped') continue;
-        const sx = sxOf(u.x);
-        const sy = syOf(u.y);
-        if (sx < -20 || sy < -20 || sx > vw + 20 || sy > vh + 20) continue;
-        const r = (u.isLeader ? 1.55 : 1) * clamp(scale * 0.24, 1.8, 3.4);
-        if (u.state === 'rout') {
-          ctx.strokeStyle = rgba(colors[u.side], 0.8);
-          ctx.lineWidth = 1.6;
-          ctx.strokeRect(Math.round(sx - r), Math.round(sy - r), Math.round(r * 2), Math.round(r * 2));
-          eff[u.side] += 0.25;
-        } else {
-          ctx.fillStyle = u.flash > 0 ? '#fff6dc' : colors[u.side];
-          ctx.fillRect(Math.round(sx - r), Math.round(sy - r), Math.round(r * 2), Math.round(r * 2));
-          ctx.lineWidth = u.isLeader ? 1.8 : 0.9;
-          ctx.strokeStyle = u.isLeader ? '#ffe08a' : 'rgba(18,10,5,0.65)';
-          ctx.strokeRect(Math.round(sx - r) - 0.5, Math.round(sy - r) - 0.5, Math.round(r * 2) + 1, Math.round(r * 2) + 1);
-          if (u.flash > 0) {
-            const fx = u.fx ?? 1, fy = u.fy ?? 0;
-            const px = -fy, py = fx;
-            ctx.strokeStyle = 'rgba(255,250,230,0.9)';
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            ctx.moveTo(sx - fx * 6 + px * 4, sy - fy * 6 + py * 4);
-            ctx.lineTo(sx + fx * 6 - px * 4, sy + fy * 6 - py * 4);
-            ctx.stroke();
-          }
-          eff[u.side] += 1;
-        }
-      }
-      for (const f of battle.fx || []) {
-        const px = sxOf(f.x), py = syOf(f.y);
-        ctx.fillStyle = `rgba(255,220,120,${clamp(f.t * 4, 0, 1)})`;
-        ctx.fillRect(Math.round(px), Math.round(py) - 6, 2, 2);
-        ctx.fillRect(Math.round(px) - 5, Math.round(py), 2, 2);
-        ctx.fillRect(Math.round(px) + 4, Math.round(py) + 2, 2, 2);
-      }
+      const eff = [0, 0];
+      const al = [0, 0];
+      const useSoldiers = scale >= 4.0;
+      const us = clamp(scale * 0.075 - 0.1, 0.3, 1.05);
       const cx = sxOf(battle.centerX);
       const cy = syOf(battle.centerY);
+      // 阵亡者遗骸
+      for (const u of battle.units) {
+        if (u.state !== 'dead') continue;
+        const sx = sxOf(u.x), sy = syOf(u.y);
+        if (sx < -20 || sy < -20 || sx > vw + 20 || sy > vh + 20) continue;
+        if (useSoldiers) drawCorpse(ctx, sx, sy, colors[u.side], Math.max(0.62, us * 0.95));
+        else {
+          ctx.fillStyle = 'rgba(30,18,12,0.65)';
+          ctx.fillRect(Math.round(sx) - 1, Math.round(sy) - 1, 3, 2);
+        }
+      }
+      for (const u of battle.units) {
+        if (u.state === 'dead' || u.state === 'escaped') continue;
+        const sx = sxOf(u.x), sy = syOf(u.y);
+        if (sx < -20 || sy < -20 || sx > vw + 20 || sy > vh + 20) continue;
+        al[u.side]++;
+        if (useSoldiers) {
+          if (u.state === 'rout') {
+            eff[u.side] += 0.25;
+            drawSoldier(ctx, sx, sy, colors[u.side], {
+              s: us, dx: -(u.fx ?? 1), dy: -(u.fy ?? 0), rout: true,
+              walk: now / 90 + u.pid, shield: (u.pid % 4 === 1),
+            });
+            continue;
+          }
+          eff[u.side] += 1;
+          const swing = clamp((u.swing || 0) / 0.16, 0, 1);
+          drawSoldier(ctx, sx, sy, colors[u.side], {
+            s: us, dx: u.fx ?? 1, dy: u.fy ?? 0,
+            leader: u.isLeader, swing,
+            walk: (now / 120 + u.pid * 0.7),
+            shield: (u.pid % 4 === 1),
+          });
+          if (u.flash > 0) {
+            ctx.fillStyle = `rgba(255,246,220,${clamp(u.flash * 5, 0, 0.72)})`;
+            ctx.fillRect(Math.round(sx - 1.6 * us), Math.round(sy - 2.6 * us), Math.max(2, Math.round(3.2 * us)), Math.max(2, Math.round(4.2 * us)));
+          }
+        } else {
+          const r = (u.isLeader ? 1.5 : 1) * clamp(scale * 0.24, 1.6, 3);
+          if (u.state === 'rout') {
+            eff[u.side] += 0.25;
+            ctx.strokeStyle = rgba(colors[u.side], 0.8);
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(Math.round(sx - r), Math.round(sy - r), Math.round(r * 2), Math.round(r * 2));
+          } else {
+            eff[u.side] += 1;
+            ctx.fillStyle = u.flash > 0 ? '#fff6dc' : colors[u.side];
+            ctx.fillRect(Math.round(sx - r), Math.round(sy - r), Math.round(r * 2), Math.round(r * 2));
+            ctx.lineWidth = u.isLeader ? 1.6 : 0.8;
+            ctx.strokeStyle = u.isLeader ? '#ffe08a' : 'rgba(18,10,5,0.65)';
+            ctx.strokeRect(Math.round(sx - r) - 0.5, Math.round(sy - r) - 0.5, Math.round(r * 2) + 1, Math.round(r * 2) + 1);
+          }
+        }
+      }
+      // 战场特效：交锋战尘 / 兵器火花
+      for (const f of battle.fx || []) {
+        const px = sxOf(f.x), py = syOf(f.y);
+        if (f.kind === 'clash') {
+          const k = clamp(f.t / 0.5, 0, 1);
+          const rad = (1 - k) * 14 + 4;
+          ctx.strokeStyle = `rgba(255,236,180,${k * 0.9})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(px, py, rad, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = `rgba(226,196,140,${k * 0.55})`;
+          ctx.fillRect(Math.round(px - rad), Math.round(py + 2), 3, 2);
+          ctx.fillRect(Math.round(px + rad - 3), Math.round(py - 2), 3, 2);
+        } else {
+          ctx.fillStyle = `rgba(255,220,120,${clamp(f.t * 4, 0, 1)})`;
+          ctx.fillRect(Math.round(px), Math.round(py) - 6, 2, 2);
+          ctx.fillRect(Math.round(px) - 5, Math.round(py), 2, 2);
+          ctx.fillRect(Math.round(px) + 4, Math.round(py) + 2, 2, 2);
+        }
+      }
       if (scale >= 2.0) {
-        const total = eff[0] + eff[1] || 1;
-        const barW = clamp(scale * 7, 56, 108);
-        const barH = 10;
-        const bx = Math.round(cx - barW / 2);
-        const by = Math.round(cy - scale * 2.2 - 36);
-        ctx.fillStyle = '#2d1c10';
-        ctx.fillRect(bx - 6, by - 28, barW + 12, 44);
+        const pr = battlePanelRect(cx, cy);
+        const { x: bx, y: by, w: pw, h: ph } = pr;
+        ctx.fillStyle = 'rgba(10,6,3,0.45)';
+        ctx.fillRect(bx + 2, by + 2, pw, ph);
+        ctx.fillStyle = 'rgba(36,23,13,0.95)';
+        ctx.fillRect(bx, by, pw, ph);
         ctx.strokeStyle = '#e2ab3b';
         ctx.lineWidth = 2;
-        ctx.strokeRect(bx - 5, by - 27, barW + 10, 42);
-        drawPixelIcon(ctx, 'sword', cx, by - 16, 1.6, '#ffe6a0', '#2d1c10');
+        ctx.strokeRect(bx + 1, by + 1, pw - 2, ph - 2);
+        ctx.fillStyle = 'rgba(244,228,189,0.16)';
+        ctx.fillRect(bx + 2, by + 2, pw - 4, 1);
+        const midX = bx + pw / 2;
+        // 第一行：双方国名 + 色块，中央刀剑
+        drawPixelIcon(ctx, 'sword', midX, by + 13, 1, '#ffe6a0', '#2d1c10');
+        ctx.font = `700 12px ${TAG_FONT}`;
+        ctx.textBaseline = 'middle';
+        const cutName = (s) => {
+          const n = String(s.kingdomName || '');
+          return n.length > 3 ? n.slice(0, 3) : n;
+        };
+        const leftName = cutName(battle.sides[0]);
+        const rightName = cutName(battle.sides[1]);
+        ctx.textAlign = 'left';
+        let lx = bx + 9;
+        ctx.fillStyle = colors[0];
+        ctx.fillRect(lx, by + 9, 8, 8);
+        ctx.strokeStyle = '#0d0804';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(lx - 0.5, by + 8.5, 9, 9);
+        ctx.fillStyle = '#f4e4bd';
+        ctx.fillText(leftName, lx + 12, by + 13.5);
+        ctx.textAlign = 'right';
+        const rx = bx + pw - 9;
+        const rsx = rx - 8;
+        ctx.fillStyle = colors[1];
+        ctx.fillRect(rsx, by + 9, 8, 8);
+        ctx.strokeStyle = '#0d0804';
+        ctx.strokeRect(rsx - 0.5, by + 8.5, 9, 9);
+        ctx.fillStyle = '#f4e4bd';
+        ctx.fillText(rightName, rx - 12, by + 13.5);
+        // 第二行：存活兵力（小人图标 + 数字）
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        drawPixelIcon(ctx, 'pop', bx + 15, by + 27, 1, '#f4e4bd', null);
+        ctx.fillStyle = '#ffe6a0';
+        ctx.fillText(String(al[0]), bx + 24, by + 27.5);
+        ctx.textAlign = 'right';
+        drawPixelIcon(ctx, 'pop', bx + pw - 15, by + 27, 1, '#f4e4bd', null);
+        ctx.fillText(String(al[1]), bx + pw - 24, by + 27.5);
+        ctx.textAlign = 'left';
+        // 第三行：兵力优势条
+        const total = eff[0] + eff[1] || 1;
+        const barW = pw - 20;
+        const barH = 8;
+        const barX = bx + 10;
+        const barY = by + 38;
+        ctx.fillStyle = '#160d07';
+        ctx.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
         const w0 = Math.round((barW * eff[0]) / total);
         ctx.fillStyle = colors[0];
-        ctx.fillRect(bx, by, Math.max(2, w0), barH);
+        ctx.fillRect(barX, barY, Math.max(2, w0), barH);
         ctx.fillStyle = colors[1];
-        ctx.fillRect(bx + w0, by, Math.max(2, barW - w0), barH);
-        ctx.strokeStyle = '#f4e4bd';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(bx - 0.5, by - 0.5, barW + 1, barH + 1);
+        ctx.fillRect(barX + w0, barY, Math.max(2, barW - w0), barH);
+        ctx.fillStyle = 'rgba(255,255,255,0.16)';
+        ctx.fillRect(barX, barY, barW, 2);
+        ctx.textBaseline = 'alphabetic';
       }
     }
 

@@ -2,7 +2,7 @@
 import { baseBattleStats } from '../entities/person.js';
 import { techsUnlockedEffects } from '../data/techs.js';
 import { findPath } from '../world/pathfinding.js';
-import { startBattle, disbandArmy, removeArmy, armyDisplayName } from './battle.js';
+import { startBattle, disbandArmy, removeArmy, armyDisplayName, reinforceBattle } from './battle.js';
 import { captureCity, isAtWar, warEnemyKingdoms, warsOf, getActiveWarBetween } from './war.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
@@ -621,6 +621,21 @@ export function stepArmiesDaily(world) {
     if (army.state === 'routing') continue;
     if (['idle', 'marching', 'sieging', 'garrison'].includes(army.state)) {
       engageNearby(world, army);
+    }
+  }
+  // 增援：邻近的友军加入正在进行的战役
+  if (world.battles.length) {
+    for (const battle of world.battles) {
+      if (!battle.active) continue;
+      for (const army of world.armies) {
+        if (!army.alive || army.kind !== 'field' || army.battleId) continue;
+        if (Math.hypot(army.x - battle.centerX, army.y - battle.centerY) > 3.2) continue;
+        if (!isAtWar(world, army.kingdomId)) continue;
+        const side = battle.sides.find((s) => s.kingdomId === army.kingdomId);
+        if (!side) continue;
+        if ((side.armyIds || [side.armyId]).includes(army.id)) continue;
+        reinforceBattle(world, battle, army);
+      }
     }
   }
 }
