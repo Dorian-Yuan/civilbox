@@ -271,10 +271,16 @@ export class Renderer {
     for (const p of world.plots || []) {
       if (p.state === 'active' && p.type === 'rebellion') plotByCity.set(p.initiatorCityId, p);
     }
+    // 现役军队按在世单位统计（阵亡者立即从统计中移除，不等战役结算）
     const armyNow = new Map();
     for (const a of world.armies) {
       if (!a.alive) continue;
-      armyNow.set(a.kingdomId, (armyNow.get(a.kingdomId) || 0) + a.units.length);
+      let aliveN = 0;
+      for (const u of a.units) {
+        const p = world.getPerson(u.pid);
+        if (p && p.alive) aliveN++;
+      }
+      armyNow.set(a.kingdomId, (armyNow.get(a.kingdomId) || 0) + aliveN);
     }
     const armyMaxCache = new Map();
     const armyMaxOf = (k) => {
@@ -393,7 +399,8 @@ export class Renderer {
     const capTitleOf = (info) => `${info.k.name}·${info.city.name}`;
     const capSubOf = (info) => {
       const { city, k } = info;
-      const popTxt = formatPop(city.pop || 0);
+      // 人口显示为王国总人口（所有治下城市之和），与全国军队数/上限同一口径
+      const popTxt = formatPop(kPopOf(k));
       const armyTxt = `${armyNow.get(k.id) || 0}/${armyMaxOf(k)}`;
       let flagTxt = '';
       if (besieged.has(city.id)) flagTxt = '围城中';

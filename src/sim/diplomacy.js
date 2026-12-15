@@ -185,8 +185,18 @@ export function releaseVassal(world, vassalId) {
 /** 月度外交推进 */
 export function updateDiplomacy(world) {
   const adjacency = kingdomAdjacency(world);
-  // 确保相邻国家关系有初值
-  for (const key of adjacency.keys()) {
+  // 外交关系覆盖所有在场国家（远交近攻都可能发生；是否接壤/可达由宣战条件另行判定）
+  const contact = new Set(adjacency.keys());
+  {
+    const aliveKs = world.kingdoms.filter((k) => k.alive);
+    for (let i = 0; i < aliveKs.length; i++) {
+      for (let j = i + 1; j < aliveKs.length; j++) {
+        contact.add(pairKey(aliveKs[i].id, aliveKs[j].id));
+      }
+    }
+  }
+  // 确保接触国家关系有初值
+  for (const key of contact) {
     if (world.relations[key] == null) {
       const [a, b] = key.split('|').map(Number);
       const ka = world.getKingdom(a);
@@ -212,6 +222,9 @@ export function updateDiplomacy(world) {
       if (truceEnd > world.dayIndex) v += 0.35;
       else if (adjacency.has(key)) {
         v -= 0.14 * aggrLaw * ((ka.ai?.aggression || 1) + (kb.ai?.aggression || 1)) * 0.5;
+      } else if (contact.has(key)) {
+        // 相距不远的邻邦即使尚未接壤也逐步积怨
+        v -= 0.06 * aggrLaw * ((ka.ai?.aggression || 1) + (kb.ai?.aggression || 1)) * 0.5;
       }
     }
     if (hasTradeAgreement(world, a, b)) v += 0.45;

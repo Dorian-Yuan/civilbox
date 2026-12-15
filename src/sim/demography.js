@@ -110,8 +110,8 @@ export function updateDemography(world) {
         for (const p of group) {
           if (!p.alive) continue;
           if (p.lastChildMonth != null && monthIndex - p.lastChildMonth < BIRTH_COOLDOWN_MONTHS) continue;
-          if (p.gender === 'm' && p.age >= 16 && p.age <= 58) males.push(p);
-          else if (p.gender === 'f' && p.age >= 16 && p.age <= 46) females.push(p);
+          if (p.gender === 'm' && p.age >= 16 && p.age <= 60) males.push(p);
+          else if (p.gender === 'f' && p.age >= 16 && p.age <= 50) females.push(p);
         }
         world.rng.shuffle(males);
         world.rng.shuffle(females);
@@ -126,7 +126,7 @@ export function updateDemography(world) {
           const motherCap = BASE_MAX_CHILDREN + (k.rulerId === mother.id ? 2 : 0);
           const over = (father.children?.length || 0) >= fatherCap || (mother.children?.length || 0) >= motherCap;
           // 原版 fertility 随年龄/子嗣过多衰减；本作按月以概率折算
-          const chance = clamp(0.85 * fertility * growth * (over ? 0.5 : 1), 0, 0.95);
+          const chance = clamp(0.55 * fertility * growth * (over ? 0.5 : 1), 0, 0.95);
           if (!world.rng.chance(chance)) continue;
           if ((city.resources?.food || 0) < BIRTH_FOOD_COST) break;
           if ((city.pop || 0) >= housingTotal) break;
@@ -194,14 +194,17 @@ export function updateDemography(world) {
     }
   }
 
-  // 统一校正：城市人口 = 该城在世人物数（覆盖出生、死亡、迁徙、战争的全部变动）
+  // 统一校正：城市人口 = 该城在世人物数（覆盖出生、死亡、迁徙、战争的全部变动）；同步成年人口供兵额计算
   const aliveByCity = new Map();
+  const adultsByCity = new Map();
   for (const p of world.people) {
     if (!p.alive || !p.cityId) continue;
     aliveByCity.set(p.cityId, (aliveByCity.get(p.cityId) || 0) + 1);
+    if (p.age >= 16) adultsByCity.set(p.cityId, (adultsByCity.get(p.cityId) || 0) + 1);
   }
   for (const city of world.cities) {
     if (!city.alive) continue;
     city.pop = aliveByCity.get(city.id) || 0;
+    city.adults = adultsByCity.get(city.id) || 0;
   }
 }

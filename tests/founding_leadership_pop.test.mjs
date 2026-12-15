@@ -16,7 +16,7 @@ import {
   ensureCityGeneral, ensureCityLord, ensureKingdomLeadership, assignLord, assignGeneral,
   chooseLord, chooseGeneralForCity,
 } from '../src/sim/succession.js';
-import { raiseFieldArmy, chooseFieldGeneral } from '../src/sim/armies.js';
+import { raiseFieldArmy, chooseFieldGeneral, fieldArmyCap, garrisonTarget, cityAdults } from '../src/sim/armies.js';
 import { disbandArmy } from '../src/sim/battle.js';
 
 test('建城选址：完整平地行政格、无丘陵、岛屿>=300格、占用格邻圈不可再建城', () => {
@@ -89,6 +89,12 @@ test('建城时机：无战事、立城满5年、人口>30 且城数未达上限
   assert.equal(res.city.kingdomId, k.id);
   assert.ok(res.city.pop >= res.count, '新城应有迁入居民');
   assert.ok(w.cities.filter((c) => c.alive).includes(res.city));
+  // 同岛殖民目标应位于同国任一城市近域（<=32 格），不再整岛随机远迁
+  const W = w.width;
+  const distToKingdom = Math.min(...w.cities
+    .filter((c) => c.alive && c.kingdomId === k.id && c.id !== res.city.id)
+    .map((c) => Math.hypot((res.city.center % W) - (c.center % W), Math.floor(res.city.center / W) - Math.floor(c.center / W))));
+  assert.ok(distToKingdom <= 32, `殖民新城距母国城市过远（${distToKingdom.toFixed(1)} 格）`);
 });
 
 test('职官：单城之国君主/城主/将军同出皇族且无其他显赫家族；君主-城主-将军互斥；每城满100人设一将', () => {
@@ -158,6 +164,68 @@ test('出征：每次出征必由在任将军统领并随军出城；无可用�
   assert.ok(second && second.leaderId === gen.id, '再次出征仍由将军统领');
 });
 
+test('军队上限：按成年人口比例计算，不因兵营建筑脱离人口，也不超过总人口', () => {
+  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 1, years: 0 });
+  advanceDays(w, 30);
+  const k = w.kingdoms.find((x) => x.alive);
+  const city = w.getCity(k.capitalCityId);
+  const pop = city.pop;
+  const adults = cityAdults(w, city);
+  const fc = fieldArmyCap(w, k);
+  const gt = garrisonTarget(w, city, k);
+  assert.ok(adults > 0 && adults <= pop);
+  assert.ok(fc <= adults, '出征军上限不得超过成年人口');
+  assert.ok(gt <= adults, '守军上限不得超过成年人口');
+  assert.ok(fc + gt <= pop, '总兵额不得超过全国人口');
+  assert.ok(fc + gt < 164, '不应再出现脱离人口的固定高额兵额');
+  // 即使塞入多座高级兵营，也不能把上限抬到超过人口
+  city.buildings.push({ id: w.nextId('building'), type: 'barracks', level: 3, tile: city.center, x: 0, y: 0 });
+  city.buildings.push({ id: w.nextId('building'), type: 'barracks', level: 3, tile: city.center, x: 0, y: 0 });
+  const fc2 = fieldArmyCap(w, k);
+  const gt2 = garrisonTarget(w, city, k);
+  assert.ok(fc2 + gt2 <= pop, '兵营只能有限提升比例，总兵额仍不得超过人口');
+  assert.ok(fc2 <= adults && gt2 <= adults);
+});
+
+test('人口上限：城市人口受住房封顶，不会无限增长', () => {
+  const w = makeTestWorld({ seed: 42, width: 96, height: 144, bands: 1, years: 0 });
+  advanceDays(w, 30);
+  const k = w.kingdoms.find((x) => x.alive);
+  const city = w.getCity(k.capitalCityId);
+  city.buildings = city.buildings.filter((b) => b.type !== 'house');
+  const residents = w.people.filter((p) => p.alive && p.cityId === city.id);
+  const male = residents.find((p) => p.gender === 'm' && p.age >= 20 && p.age <= 30 && p.role === 'citizen')
+    || residents.find((p) => p.gender === 'm' && p.age >= 16);
+  const female = residents.find((p) => p.gender === 'f' && p.age >= 20 && p.age <= 30 && p.role === 'citizen')
+    || residents.find((p) => p.gender === 'f' && p.age >= 16);
+  assert.ok(male && female);
+  for (const p of residents) if (p.id !== male.id && p.id !== female.id) p.alive = false;
+  male.age = 22; female.age = 22;
+  male.lastChildMonth = null; female.lastChildMonth = null;
+  male.children = []; female.children = [];
+  male.attr.jian = 95; female.attr.jian = 95;
+  city.foodShortage = 0;
+  city.resources.food = 500;
+  // 一座一级民居：住房上限 6
+  city.buildings.push({ id: w.nextId('building'), type: 'house', level: 1, tile: city.center, x: 0, y: 0 });
+  assert.equal(cityHousingTotal(city), 6);
+  const aliveCount = () => w.people.filter((p) => p.alive && p.cityId === city.id).length;
+  for (let round = 0; round < 40 && aliveCount() < 6; round++) {
+    worldAdvanceMonths(w, 9);
+    updateDemography(w);
+  }
+  assert.equal(aliveCount(), 6, '人口应增长至住房上限');
+  assert.equal(city.pop, 6);
+  assert.equal(cityHousingTotal(city) - city.pop, 0, '住房已满');
+  // 此后继续推进多个 8 个月周期，人口不会突破住房上限
+  for (let round = 0; round < 8; round++) {
+    worldAdvanceMonths(w, 9);
+    updateDemography(w);
+    assert.ok(aliveCount() <= 6, '超过住房上限仍继续增长');
+  }
+  assert.equal(city.pop, aliveCount());
+});
+
 test('人口：民居住房空位与存粮限制生育，父母生育后8个月冷却，父母子嗣过多概率减半', () => {
   const w = makeTestWorld({ seed: 42, width: 96, height: 144, bands: 1, years: 0 });
   advanceDays(w, 30);
@@ -185,9 +253,9 @@ test('人口：民居住房空位与存粮限制生育，父母生育后8个月�
   updateDemography(w);
   assert.equal(aliveCount(), 2, '没有建成民居时不应生育');
   assert.equal(city.pop, 2, '城市人口应等于在世居民数');
-  // 增建一座一级民居（住房16），但存粮为0 → 仍不生育
+  // 增建一座一级民居（住房6，参考原版民居容量），但存粮为0 → 仍不生育
   city.buildings.push({ id: w.nextId('building'), type: 'house', level: 1, tile: city.center, x: 0, y: 0 });
-  assert.equal(cityHousingTotal(city), 16);
+  assert.equal(cityHousingTotal(city), 6);
   city.resources.food = 0;
   updateDemography(w);
   assert.equal(aliveCount(), 2, '无粮时不应生育');

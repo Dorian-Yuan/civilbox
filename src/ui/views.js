@@ -946,14 +946,15 @@ function renderCitySheet(app, sheet) {
     const plotMax = activePlot ? Math.max(1, activePlot.progressMaxDays || 720) : 720;
     const plotPct = activePlot ? clamp((plotElapsed / plotMax) * 100, 0, 100) : 0;
     const plotMonthsLeft = activePlot ? Math.max(0, Math.ceil((plotMax - plotElapsed) / 30)) : 0;
+    const housingCap = Math.max(0, Math.floor(cityBuildingEffects(city).housing || 0));
     body = `
       <div class="stat-grid cols-4">
         <div class="stat"><div class="stat-value">${formatPop(city.pop || 0)}</div><div class="stat-label">人口</div></div>
+        <div class="stat"><div class="stat-value">${formatPop(city.pop || 0)}/${housingCap}</div><div class="stat-label">住房</div></div>
         <div class="stat"><div class="stat-value">${city.tiles.length}</div><div class="stat-label">领土格</div></div>
+        <div class="stat"><div class="stat-value">${garrison ? garrison.units.length : 0}</div><div class="stat-label">守军</div></div>
         <div class="stat"><div class="stat-value">${Math.round(city.prosperity || 0)}</div><div class="stat-label">繁荣</div></div>
         <div class="stat"><div class="stat-value">${Math.round(city.morale || 0)}</div><div class="stat-label">民心</div></div>
-        <div class="stat"><div class="stat-value">${garrison ? garrison.units.length : 0}</div><div class="stat-label">守军</div></div>
-        <div class="stat"><div class="stat-value">${num(city.local?.armyCap || 0)}</div><div class="stat-label">兵营兵额</div></div>
         <div class="stat"><div class="stat-value">${routes.length}</div><div class="stat-label">商路</div></div>
         <div class="stat"><div class="stat-value">${city.loyalty != null ? city.loyalty : '—'}</div><div class="stat-label">忠诚</div></div>
       </div>

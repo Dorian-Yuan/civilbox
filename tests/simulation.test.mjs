@@ -9,6 +9,7 @@ import { exportWorld, importWorld, saveGame, loadGame, listSaves, deleteSave } f
 import { makeTestWorld, pickLandSpots } from './helpers.mjs';
 import { addToClan, foundClan, getClanMaxMembers, updateClans } from '../src/entities/clan.js';
 import { createPerson } from '../src/entities/person.js';
+import { kingdomPop } from '../src/entities/kingdom.js';
 import { splitInheritTechs, techPointsForKingdom, theoreticalMaxMonthlyResearch } from '../src/sim/research.js';
 import { TECHS, totalTechCost } from '../src/data/techs.js';
 
@@ -180,7 +181,21 @@ test('50 年演化：国家/家族/科技/战争/史书记载齐全', () => {
   assert.ok(chronicle(w, { filter: 'tech', limit: 100 }).length > 0);
   // 外交关系
   assert.ok(Object.keys(w.relations).length > 0, '应有外交关系记录');
-  // 曾建国称王者有治世记录与谥号
+  // 国家人口口径：王国人口 = 治下各城人口之和
+  for (const k of alive) {
+    const sum = k.cities.reduce((s, cid) => s + (w.getCity(cid)?.pop || 0), 0);
+    assert.equal(kingdomPop(w, k), sum, '国家人口应为治下城市人口总和');
+  }
+  // 榜单
+  const rk = rankings(w, 'kingdom', 5);
+  assert.ok(rk.length >= 3);
+  // 可继续推演
+  advanceDays(w, 30);
+  assert.equal(w.year, 51);
+});
+
+test('65 年演化：称王之后的君主有治世记录与谥号', () => {
+  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 4, years: 65 });
   const withKings = w.kingdoms.filter((k) => (k.history?.kings || []).length > 0);
   assert.ok(withKings.length > 0, '应有已故君主的治世记录');
   for (const k of withKings) {
@@ -190,12 +205,6 @@ test('50 年演化：国家/家族/科技/战争/史书记载齐全', () => {
       if (['kingdom', 'empire'].includes(k.stage) || rec.title) assert.ok(rec.title, '君主应有谥号');
     }
   }
-  // 榜单
-  const rk = rankings(w, 'kingdom', 5);
-  assert.ok(rk.length >= 3);
-  // 可继续推演
-  advanceDays(w, 30);
-  assert.equal(w.year, 51);
 });
 
 test('战斗在完整模拟中发生并产生战报', () => {

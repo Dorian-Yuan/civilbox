@@ -58,15 +58,15 @@ export function spawnBand(world, tileIndex, count = 36, opts = {}) {
   while (band.personIds.length < count && guard++ < 300) {
     const rem = count - band.personIds.length;
     if (rem >= 4 && world.rng.chance(0.72)) {
-      const fatherAge = world.rng.int(44, 58);
-      const motherAge = world.rng.int(40, 52);
+      const fatherAge = world.rng.int(42, 54);
+      const motherAge = world.rng.int(38, 46);
       const father = addMember(createPerson(world, { city: null, gender: 'm', ageYears: fatherAge }));
       const mother = addMember(createPerson(world, { city: null, gender: 'f', ageYears: motherAge }));
       father.spouseId = mother.id;
       mother.spouseId = father.id;
       father.children = father.children || [];
       mother.children = mother.children || [];
-      const maxChildAge = Math.max(18, Math.min(26, fatherAge - 20, motherAge - 20));
+      const maxChildAge = Math.max(18, Math.min(24, fatherAge - 20, motherAge - 20));
       const c1 = addMember(createPerson(world, { city: null, ageYears: world.rng.int(18, maxChildAge), father, mother }));
       father.children.push(c1.id);
       mother.children.push(c1.id);
