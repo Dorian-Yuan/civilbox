@@ -28,7 +28,7 @@
   font-size: var(--fs-sm); font-weight: var(--fw-bold); display: inline-flex; align-items: center; justify-content: center; flex: none;
 }
 .start-step h2 { font-size: var(--fs-md); font-weight: var(--fw-bold); }
-.template-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-2); }
+.template-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--sp-1); }
 .template-card {
   display: flex; flex-direction: column; align-items: center; gap: 5px;
   padding: var(--sp-2) var(--sp-2) 8px; border-radius: var(--r-md);

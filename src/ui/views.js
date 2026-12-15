@@ -1,5 +1,6 @@
 // 所有界面视图（返回 HTML 字符串；事件由 App 统一委托处理）
 import { icon } from './icons.js';
+import { APP_VERSION } from '../core/version.js';
 import { formatPop, formatInt, clamp, eraText, pairKey } from '../core/util.js';
 import { MAP_TEMPLATES, MAP_SIZES, TEMPLATE_BY_ID } from '../data/map_templates.js';
 import { STAGE_DEFS, STAGE_FLOW, isKingdomStage } from '../data/stages.js';
@@ -70,6 +71,7 @@ export function renderStart(app) {
   const sizes = MAP_SIZES;
   return `
   <div class="start-wrap">
+    <span class="version-tag start-version">v${APP_VERSION}</span>
     <header class="start-hero">
       <h1 class="start-title">CIVIL<em>BOX</em></h1>
     </header>
@@ -154,8 +156,11 @@ export function renderTopbar(app) {
         ${[1, 2, 4, 8].map((s) => `<button class="speed-btn ${!paused && speed === s ? 'active' : ''}" data-action="speed-set" data-speed="${s}">${s}x</button>`).join('')}
       </div>
     </div>
-    <div class="map-modes">
-      ${[['political', '国家'], ['city', '城市'], ['clan', '家族'], ['alliance', '联盟'], ['terrain', '地形'], ['trade', '贸易'], ['war', '战争']].map(([id, name]) => `<button class="map-mode-btn ${app.ui.mapMode === id ? 'active' : ''}" data-action="map-mode" data-mode="${id}">${name}</button>`).join('')}
+    <div class="topbar-modes-row">
+      <div class="map-modes">
+        ${[['political', '国家'], ['city', '城市'], ['clan', '家族'], ['alliance', '联盟'], ['terrain', '地形'], ['trade', '贸易'], ['war', '战争']].map(([id, name]) => `<button class="map-mode-btn ${app.ui.mapMode === id ? 'active' : ''}" data-action="map-mode" data-mode="${id}">${name}</button>`).join('')}
+      </div>
+      <span class="version-tag" title="Civilbox 版本">v${APP_VERSION}</span>
     </div>`;
 }
 
