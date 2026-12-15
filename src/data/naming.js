@@ -90,12 +90,12 @@ export function genClanName(rng, surname, originCity, isUsed = () => false) {
   const first = rng.pick(baseSuffixes);
   const ordered = [first, ...rng.shuffle(pool.filter((s) => s !== first))];
   for (const sfx of ordered) {
-    const name = originCity ? `${surname} ${sfx} · ${originCity}` : `${surname} ${sfx}`;
+    const name = originCity ? `${surname}${sfx}·${originCity}` : `${surname}${sfx}`;
     if (!isUsed(name)) return name;
   }
   let idx = 2;
   for (;;) {
-    const name = originCity ? `${surname} ${first}${idx} · ${originCity}` : `${surname} ${first}${idx}`;
+    const name = originCity ? `${surname}${first}${idx}·${originCity}` : `${surname}${first}${idx}`;
     if (!isUsed(name)) return name;
     idx++;
   }

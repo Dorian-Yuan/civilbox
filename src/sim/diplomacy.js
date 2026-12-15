@@ -244,7 +244,7 @@ export function updateDiplomacy(world) {
         if (rel > -10) continue;
         const adj = adjacency.has(pairKey(k.id, other.id));
         const dist = kingdomDistance(world, k, other);
-        if (!adj && dist > 40) continue;
+        if (!adj && dist > 40 && !(hasTech(k, 'sailing') && dist <= 90)) continue;
         const strength = militaryStrength(world, other);
         const ratio = myStrength / Math.max(1, strength);
         if (ratio < 0.85) continue;

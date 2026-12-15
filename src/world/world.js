@@ -90,6 +90,10 @@ export class World {
     };
     this.people.forEach(fixName);
     (this.history?.persons || []).forEach(fixName);
+    // 家族名兼容：去掉旧存档家族名中的空格（如「禄 族 · 重京」→「禄族·重京」）
+    const fixClanName = (c) => { if (c && typeof c.name === 'string') c.name = c.name.replace(/\s+/g, ''); };
+    this.clans.forEach(fixClanName);
+    (this.history?.clans || []).forEach(fixClanName);
     this.armyById = new Map(this.armies.map((x) => [x.id, x]));
     this.warById = new Map(this.wars.map((x) => [x.id, x]));
     this.allianceById = new Map(this.alliances.map((x) => [x.id, x]));
@@ -103,6 +107,7 @@ export class World {
     for (const k of ['kingdom', 'city', 'clan', 'alliance', 'war', 'era', 'world']) {
       if (!this.nameSets[k]) this.nameSets[k] = new Set();
     }
+    for (const c of this.clans) if (c?.name) this.nameSets.clan.add(c.name);
     if (!this.rng) {
       this.rng = new RNG(1);
       this.rng.state = this.rngState >>> 0;

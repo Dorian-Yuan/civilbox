@@ -51,8 +51,9 @@ test('国名/城名/家族名：去重与叠字规则', () => {
   const usedCl = new Set();
   for (let i = 0; i < 60; i++) {
     const name = genClanName(rng, '赵', '长安', (n) => usedCl.has(n));
-    assert.ok(name.startsWith('赵 '));
-    assert.ok(name.includes(' · 长安'));
+    assert.ok(/^赵[氏家族宗门户堂脉府]/.test(name.replace(/\d+·/, '·')));
+    assert.equal(name.includes(' '), false, '家族名不应含空格');
+    assert.ok(name.includes('·长安'));
     assert.ok(!usedCl.has(name));
     usedCl.add(name);
   }

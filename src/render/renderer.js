@@ -12,7 +12,7 @@ import { fieldArmyCap, garrisonTarget } from '../sim/armies.js';
 const MAP_FONT = '"Songti SC", "Noto Serif SC", "STSong", "SimSun", serif';
 const TAG_FONT = '"PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif';
 
-const MODE_TINT_ALPHA = { political: 150, city: 142, clan: 140, alliance: 150, war: 88, trade: 94 };
+const MODE_TINT_ALPHA = { political: 150, city: 148, clan: 140, alliance: 150, war: 88, trade: 94 };
 
 function hexToRgbArr(hex) {
   const h = (hex || '#888888').replace('#', '');
@@ -26,15 +26,11 @@ function clanColorOf(clan) {
 function allianceColorOf(alliance) {
   return KINGDOM_COLORS[(alliance.id * 5 + 2) % KINGDOM_COLORS.length].hex;
 }
-function cityColorOf(city) {
-  return KINGDOM_COLORS[(city.id * 7 + 5) % KINGDOM_COLORS.length].hex;
-}
 
 /** 当前地图模式下的某城市代表色 */
 export function modeColorOfCity(world, city, mode) {
   const k = world.getKingdom(city.kingdomId);
   if (!k) return '#8b7a63';
-  if (mode === 'city') return cityColorOf(city);
   if (mode === 'clan') {
     const lord = city.lordId ? world.getPerson(city.lordId) : null;
     let clan = lord?.clanId ? world.getClan(lord.clanId) : null;
@@ -154,6 +150,7 @@ export class Renderer {
     ctx.fillStyle = '#16262a';
     ctx.fillRect(0, 0, vw, vh);
     if (!world) return;
+    this.labelHits = [];
 
     const mode = uiState.mapMode || 'political';
     const tc = getTerrainCanvas(world);
@@ -176,7 +173,7 @@ export class Renderer {
       const minX = vis.x0 - 1, maxX = vis.x1 + 1, minY = vis.y0 - 1, maxY = vis.y1 + 1;
       for (const [k, arr] of overlay.groups) {
         const [color, kind] = k.split('|');
-        if (kind === 'city' && scale < 4.8) continue;
+        if (kind === 'city' && mode !== 'city' && scale < 4.8) continue;
         ctx.beginPath();
         for (let i = 0; i < arr.length; i += 4) {
           const x1 = arr[i], y1 = arr[i + 1], x2 = arr[i + 2], y2 = arr[i + 3];
@@ -185,9 +182,9 @@ export class Renderer {
           ctx.lineTo(p0.x + x2 * scale, p0.y + y2 * scale);
         }
         if (kind === 'city') {
-          ctx.strokeStyle = rgba(mixHex(color, '#1a0f08', 0.35), 0.4);
-          ctx.lineWidth = 1;
-          ctx.setLineDash([2, 3]);
+          ctx.strokeStyle = rgba(mixHex(color, '#1a0f08', 0.35), mode === 'city' ? 0.62 : 0.4);
+          ctx.lineWidth = mode === 'city' ? clamp(scale * 0.22, 1.2, 2) : 1;
+          ctx.setLineDash(mode === 'city' ? [4, 3] : [2, 3]);
           ctx.lineCap = 'butt';
         } else {
           ctx.strokeStyle = rgba(mixHex(color, '#140b05', 0.38), 0.95);
@@ -382,6 +379,7 @@ export class Renderer {
       const title = capTitleOf(info);
       const m = capSubOf(info);
       const { x: bx, y: by, w: tagW, h: tagH } = rect;
+      this.labelHits.push({ x: bx, y: by, w: tagW, h: tagH, kind: 'kingdom', id: info.k.id });
       ctx.fillStyle = 'rgba(12,7,3,0.38)';
       ctx.fillRect(bx + 2, by + 2, tagW, tagH);
       ctx.fillStyle = 'rgba(252,246,229,0.97)';
@@ -461,10 +459,11 @@ export class Renderer {
       if (rect) armyLabels.set(army.id, { rect, label, bw, bh, showSupply });
     }
 
-    // 城市地名：非像素宋体、国色、浅色柔边（不用黑描边）；其他地图模式显示全部城市，政治模式显示非首都城市
+    // 城市地名：非像素宋体、国色、浅色柔边（不用黑描边）
+    // 城市/家族/联盟/地形/贸易/战争显示全部城市；政治视图只显示被选中的非首都城市（首都由国家标签呈现）
     if (scale >= 2.3) {
       const fs = scale >= 5 ? 14 : 12;
-      const names = cityInfos.filter((i) => mode !== 'political' || !i.isCap)
+      const names = (mode === 'political' ? cityInfos.filter((i) => i.isSel && !i.isCap) : cityInfos)
         .sort((a, b) => (b.isSel - a.isSel) || (b.isCap - a.isCap) || (b.city.pop || 0) - (a.city.pop || 0));
       for (const info of names) {
         const { city, sx, sy, color, isSel } = info;
@@ -474,6 +473,7 @@ export class Renderer {
         const tw = ctx.measureText(label).width;
         const rect = placeBox(Math.ceil(tw) + 6, fs + 7, sx, sy, scale * 0.7 + 8, isSel);
         if (!rect) continue;
+        this.labelHits.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h, kind: 'city', id: city.id });
         const lx = rect.x + rect.w / 2;
         const ly = rect.y + rect.h / 2;
         ctx.textAlign = 'center';
@@ -827,9 +827,15 @@ export class Renderer {
     }
   }
 
-  hitTest(sx, sy) {
+  hitTest(sx, sy, mapMode = 'political') {
     const world = this.world;
     if (!world) return null;
+    // 1) 地图标签优先：政治模式的国名标签打开国家面板，城市名打开城市面板
+    const hits = this.labelHits || [];
+    for (let i = hits.length - 1; i >= 0; i--) {
+      const h = hits[i];
+      if (sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h) return { kind: h.kind, id: h.id };
+    }
     const { camera } = this;
     const w = camera.screenToWorld(sx, sy);
     const scale = camera.scale;
@@ -849,15 +855,7 @@ export class Renderer {
       const by = Math.floor(band.center / world.width);
       if (Math.hypot(bx + 0.5 - w.x, by + 0.5 - w.y) < 1.6) return { kind: 'band', id: band.id };
     }
-    const tx = Math.floor(w.x);
-    const ty = Math.floor(w.y);
-    if (tx >= 0 && ty >= 0 && tx < world.width && ty < world.height) {
-      const owner = world.map.owner[ty * world.width + tx];
-      if (owner !== -1) {
-        const c = world.getCity(owner);
-        if (c && c.alive) return { kind: 'city', id: c.id };
-      }
-    }
+    // 2) 城市中心（城池标记附近）优先判为城市
     let bestCity = null;
     let cd = Infinity;
     for (const c of world.cities) {
@@ -866,6 +864,19 @@ export class Renderer {
       if (d <= Math.max(1.3, 10 / scale) && d < cd) { cd = d; bestCity = c; }
     }
     if (bestCity) return { kind: 'city', id: bestCity.id };
+    // 3) 领土：政治模式点击国家疆域打开该国面板；其余模式打开所属城市
+    const tx = Math.floor(w.x);
+    const ty = Math.floor(w.y);
+    if (tx >= 0 && ty >= 0 && tx < world.width && ty < world.height) {
+      const owner = world.map.owner[ty * world.width + tx];
+      if (owner !== -1) {
+        const c = world.getCity(owner);
+        if (c && c.alive) {
+          if (mapMode === 'political' && c.kingdomId) return { kind: 'kingdom', id: c.kingdomId };
+          return { kind: 'city', id: c.id };
+        }
+      }
+    }
     return null;
   }
 }

@@ -341,7 +341,7 @@ export function pickWarTarget(world, kingdom) {
   for (const cand of candidates) {
     if (tries >= 8) break;
     tries++;
-    const path = findPath(map, home.center, cand.city.center, { allowSea, maxCost: 180, maxExpand: 12000 });
+    const path = findPath(map, home.center, cand.city.center, { allowSea, maxCost: allowSea ? 420 : 180, maxExpand: 16000 });
     if (path) return { city: cand.city, path: path.path };
   }
   return null;
@@ -356,7 +356,7 @@ export function assignArmyTarget(world, army, targetCityId, opts = {}) {
   const st = nearestWalkableTileToPos(world, army.x, army.y);
   if (st < 0) return false;
   const allowSea = (k.techs || []).includes('sailing');
-  const res = findPath(map, st, target.center, { allowSea, maxCost: 220, maxExpand: 12000 });
+  const res = findPath(map, st, target.center, { allowSea, maxCost: allowSea ? 520 : 220, maxExpand: 16000 });
   if (!res) return false;
   army.path = res.path;
   army.pathIdx = res.path.length > 1 ? 1 : 0;
@@ -372,6 +372,8 @@ export function assignArmyTarget(world, army, targetCityId, opts = {}) {
 function terrainSpeed(world, army, tileIdx) {
   const map = world.map;
   const m = map.main[tileIdx];
+  const k = world.getKingdom(army.kingdomId);
+  const sailing = (k?.techs || []).includes('sailing');
   let sp;
   switch (m) {
     case TILE.SOIL_LOW:
@@ -384,14 +386,13 @@ function terrainSpeed(world, army, tileIdx) {
     case TILE.SHALLOW_WATER:
     case TILE.CLOSE_OCEAN:
     case TILE.DEEP_OCEAN:
-      sp = 0.10; break;
+      sp = sailing ? 0.26 : 0.10; break;
     default:
       return 0;
   }
   const owner = map.owner[tileIdx];
   if (owner !== -1 && world.getCity(owner)?.kingdomId === army.kingdomId) sp *= 1.35;
-  const k = world.getKingdom(army.kingdomId);
-  if (m <= TILE.SHALLOW_WATER && (k?.techs || []).includes('sailing')) sp *= 1.15;
+  if (m <= TILE.SHALLOW_WATER && sailing) sp *= 1.15;
   return sp;
 }
 
@@ -576,6 +577,8 @@ export function stepArmiesDaily(world) {
     const ty = clamp(Math.floor(army.y), 0, map.height - 1);
     const owner = map.owner[ty * map.width + tx];
     const k = w.getKingdom(army.kingdomId);
+    // 航海：拥有造船术的军队乘船渡海时不消耗补给
+    if (k && (k.techs || []).includes('sailing') && map.main[ty * map.width + tx] <= TILE.SHALLOW_WATER) continue;
     let supplied = false;
     if (owner !== -1 && w.getCity(owner)?.kingdomId === army.kingdomId) supplied = true;
     if (!supplied && k) {

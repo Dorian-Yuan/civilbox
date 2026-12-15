@@ -293,8 +293,10 @@ export class App {
 
   openEntity(kind, id, opts = {}) {
     if (this.ui.tool) return;
-    if (this.ui.sheet && this.ui.sheet.kind !== 'picker') this.ui.stack.push({ ...this.ui.sheet });
-    this.ui.sheet = { kind, id: Number(id), ...opts };
+    const { replace = false, ...rest } = opts;
+    if (replace) this.ui.stack = [];
+    else if (this.ui.sheet && this.ui.sheet.kind !== 'picker') this.ui.stack.push({ ...this.ui.sheet });
+    this.ui.sheet = { kind, id: Number(id), ...rest };
     this.sheetDirty = false;
     this.renderAll();
   }
@@ -1620,7 +1622,7 @@ export class App {
     }
     this._lastTap = { time: now, x: sx, y: sy };
 
-    const hit = this.renderer.hitTest(sx, sy);
+    const hit = this.renderer.hitTest(sx, sy, this.ui.mapMode);
     if (hit) {
       if (hit.kind === 'band') {
         const band = w.bandById.get(hit.id);
@@ -1636,8 +1638,11 @@ export class App {
         }
         return;
       }
+      // 在政治模式直接点击另一国家/另一城市时，面板直接切换而不累积返回栈
+      const replace = (hit.kind === 'kingdom' && this.ui.sheet?.kind === 'kingdom')
+        || (hit.kind === 'city' && this.ui.sheet?.kind === 'city');
       this.ui.selection = hit;
-      this.openEntity(hit.kind, hit.id);
+      this.openEntity(hit.kind, hit.id, replace ? { replace: true } : {});
       return;
     }
     // 点击空地

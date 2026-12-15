@@ -192,7 +192,7 @@ export function tryColonize(world, city) {
   if (site < 0) return false;
   // 需与母城陆路相连（或有航海可渡海）
   const effHasSea = (kingdom.techs || []).includes('sailing');
-  const path = findPath(world.map, city.center, site, { allowSea: effHasSea, maxCost: 26, maxExpand: 4000 });
+  const path = findPath(world.map, city.center, site, { allowSea: effHasSea, maxCost: effHasSea ? 60 : 26, maxExpand: 6000 });
   if (!path) return false;
 
   // 挑选迁徙居民
