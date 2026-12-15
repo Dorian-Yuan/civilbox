@@ -1,5 +1,5 @@
 // Civilbox Service Worker：核心静态资源离线缓存（网络优先，离线回退缓存）
-const CACHE = 'civilbox-v0.5.0-1';
+const CACHE = 'civilbox-v0.5.1-1';
 const CORE = [
   './',
   './index.html',

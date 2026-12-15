@@ -71,6 +71,12 @@ function buildBattleUnits(world, army, sideIndex, centerX, centerY, angle, meta,
       rallied: false,
       chargeMul,
       deadT: 0,
+      vx: 0,
+      vy: 0,
+      wanderSeed: world.rng.range(0, Math.PI * 2),
+      resolve: world.rng.range(0.85, 1.15),
+      luck: world.rng.range(0.9, 1.1),
+      nextShock: world.rng.range(4, 9),
     });
   }
   return out;
@@ -163,6 +169,9 @@ export function startBattle(world, armyA, armyB, opts = {}) {
     fx: [],
     wounds: [],
     clashed: false,
+    drill: 1,
+    luck: [world.rng.range(0.93, 1.07), world.rng.range(0.93, 1.07)],
+    nextEvent: world.rng.range(7, 15),
   };
   world.battles.push(battle);
   world.battleById?.set(battle.id, battle);
@@ -319,15 +328,18 @@ function stepBattle(world, battle, dt) {
     arr.push(u);
   }
 
+  if (!battle.luck) battle.luck = [1, 1];
+  if (battle.nextEvent == null) battle.nextEvent = 10;
   const cohesionOf = (side) => (FORMATIONS[battle.sides[side].formation]?.cohesion ?? 0.4);
   const centroid = (side) => ({ x: sumX[side] / aliveCount[side], y: sumY[side] / aliveCount[side] });
 
-  // —— 阵型锚点：两军接战后停驻；当前排阵亡出现空隙时，全阵缓步向前填补 ——
+  // 接战前尚按队列推进；接战后阵列约束（操典）逐渐消散，人群转为鸟群式的聚集、对齐与分离
   const CONTACT_DIST = 1.32;
-  const advSpeed = { block: 0.55, line: 0.45, column: 0.62, wedge: 0.58, circle: 0.32 };
+  if (battle.clashed) battle.drill = Math.max(0, (battle.drill ?? 1) - dt * 0.22);
+  const advSpeed = { block: 0.3, line: 0.26, column: 0.32, wedge: 0.3, circle: 0.18 };
   const anchorInfo = [0, 1].map((si) => {
     const side = battle.sides[si];
-    return { ax: side.anchorX, ay: side.anchorY, speed: advSpeed[side.formation] ?? 0.36 };
+    return { ax: side.anchorX, ay: side.anchorY, speed: advSpeed[side.formation] ?? 0.24 };
   });
   if (fighting[0] > 0 && fighting[1] > 0) {
     let minDist = Infinity;
@@ -352,7 +364,6 @@ function stepBattle(world, battle, dt) {
         own.ay += (dy / d) * step;
       }
     } else if (!battle.clashed) {
-      // 两军前锋首次接触：扬起战尘，冲锋加成在首轮攻击中生效
       battle.clashed = true;
       const mx = (anchorInfo[0].ax + anchorInfo[1].ax) / 2;
       const my = (anchorInfo[0].ay + anchorInfo[1].ay) / 2;
@@ -362,6 +373,25 @@ function stepBattle(world, battle, dt) {
   for (const si of [0, 1]) {
     battle.sides[si].anchorX = anchorInfo[si].ax;
     battle.sides[si].anchorY = anchorInfo[si].ay;
+    if (battle.sides[si].buffT > 0) battle.sides[si].buffT = Math.max(0, battle.sides[si].buffT - dt);
+  }
+
+  // 战场偶发事件：一鼓作气 / 阵中骚动（随机与机会成分）
+  if (battle.time >= battle.nextEvent) {
+    battle.nextEvent = battle.time + rng.range(8, 16);
+    const si = rng.chance(0.5) ? 0 : 1;
+    const good = rng.chance(0.5);
+    const side = battle.sides[si];
+    side.buffT = 8;
+    side.buffAtk = good ? 0.14 : -0.1;
+    for (const o of units) {
+      if (o.side === si && o.state === 'fight') o.morale = clamp(o.morale + (good ? 7 : -8) * (o.resolve ?? 1), 0, 100);
+    }
+    battle.fx.push({
+      x: (side.anchorX + battle.sides[1 - si].anchorX) / 2,
+      y: (side.anchorY + battle.sides[1 - si].anchorY) / 2,
+      t: 0.5, kind: good ? 'surge' : 'chaos',
+    });
   }
 
   for (const u of units) {
@@ -379,37 +409,58 @@ function stepBattle(world, battle, dt) {
         u.stamina = Math.max(u.stamina ?? 0, 35);
         continue;
       }
-      // 溃兵向远离敌军方向逃散
+      // 溃兵向远离敌军方向逃散（带一点慌乱摇摆）
       const ec = centroid(1 - u.side);
-      let dx = u.x - ec.x;
-      let dy = u.y - ec.y;
-      const d = Math.hypot(dx, dy) || 1;
-      dx = dx / d; dy = dy / d;
-      const sp = 1.75;
-      u.x = clamp(u.x + dx * sp * dt, 0.5, w - 0.5);
-      u.y = clamp(u.y + dy * sp * dt, 0.5, h - 0.5);
+      const dx = u.x - ec.x;
+      const dy = u.y - ec.y;
+      const wob = Math.sin(battle.time * 1.7 + (u.wanderSeed ?? 0)) * 0.45;
+      const ca = Math.cos(wob), sa = Math.sin(wob);
+      const rx = dx * ca - dy * sa;
+      const ry = dx * sa + dy * ca;
+      const d = Math.hypot(rx, ry) || 1;
+      const sp = 0.95;
+      u.vx = (rx / d) * sp;
+      u.vy = (ry / d) * sp;
+      u.x = clamp(u.x + u.vx * dt, 0.5, w - 0.5);
+      u.y = clamp(u.y + u.vy * dt, 0.5, h - 0.5);
       if (Math.hypot(u.x - battle.centerX, u.y - battle.centerY) > 14) u.state = 'escaped';
       continue;
     }
 
     if (u.cd > 0) u.cd -= dt;
 
-    // 搜索最近敌人与局部人数（正规军优先；无正规目标时追击附近溃兵）
+    // 鸟群邻域感知：分离(separation)、对齐(alignment)、聚集(cohesion) + 就近寻敌
     let nearest = null;
     let nd = Infinity;
     let nearRout = null;
     let nrd = Infinity;
     let localAlly = 0;
     let localEnemy = 0;
+    let sepX = 0, sepY = 0;
+    let cohX = 0, cohY = 0, cohN = 0;
+    let aliX = 0, aliY = 0, aliN = 0;
+    const SEP_R = 0.52;
+    const NEI_R = 2.0;
     forEachNear(grid, u.x, u.y, 6.5, (o) => {
       if (o === u || o.state === 'dead' || o.state === 'escaped') return;
       const ddx = o.x - u.x;
       const ddy = o.y - u.y;
       const dd = ddx * ddx + ddy * ddy;
+      if (dd < SEP_R * SEP_R && dd > 1e-8) {
+        const d = Math.sqrt(dd);
+        const friendly = o.side === u.side;
+        const push = ((SEP_R - d) / SEP_R) * (friendly ? 1.0 : 1.8);
+        sepX -= (ddx / d) * push;
+        sepY -= (ddy / d) * push;
+      }
       if (o.side === u.side) {
-        if (o.state === 'fight' && dd <= 2.6 * 2.6) localAlly++;
+        if (o.state === 'fight' && dd <= 2.4 * 2.4) localAlly++;
+        if (dd <= NEI_R * NEI_R && o.state === 'fight') {
+          cohX += ddx; cohY += ddy; cohN++;
+          aliX += o.vx || 0; aliY += o.vy || 0; aliN++;
+        }
       } else {
-        if (o.state === 'fight' && dd <= 2.6 * 2.6) localEnemy++;
+        if (o.state === 'fight' && dd <= 2.4 * 2.4) localEnemy++;
         if (o.state === 'fight' && dd < nd) { nd = dd; nearest = o; }
         else if (o.state === 'rout' && dd < nrd && dd <= 3.6 * 3.6) { nrd = dd; nearRout = o; }
       }
@@ -421,13 +472,12 @@ function stepBattle(world, battle, dt) {
     const cosA = Math.cos(sideMeta.angle);
     const sinA = Math.sin(sideMeta.angle);
     const slot = u.slot || { dx: 0, dy: 0 };
-    // 阵型槽位世界坐标：横向 (-sin, cos)*dx + 纵深 (cos, sin)*dy
     const desiredX = anchor.ax + slot.dx * -sinA + slot.dy * cosA;
     const desiredY = anchor.ay + slot.dx * cosA + slot.dy * sinA;
     const targetDist = nearest ? Math.hypot(nearest.x - u.x, nearest.y - u.y) : Infinity;
-    const attackRange = 1.45;
+    const attackRange = 1.4;
 
-    // 朝向目标（缓慢转身，侧翼与背后暴露更真实）
+    // 朝向目标（受击/攻击时缓慢转身，侧翼与背后暴露更真实）
     if (nearest) {
       const fdx = nearest.x - u.x;
       const fdy = nearest.y - u.y;
@@ -441,81 +491,109 @@ function stepBattle(world, battle, dt) {
       u.fx /= nl;
       u.fy /= nl;
     }
-    // 体力：近身激战持续消耗气力，脱离接触时缓慢恢复
+    // 体力：近身接敌持续消耗气力，脱离接触时缓慢恢复
     if (nearest && targetDist <= 2.6) u.stamina = Math.max(0, (u.stamina ?? 100) - 0.35 * dt);
     else u.stamina = Math.min(100, (u.stamina ?? 100) + 0.22 * dt);
-    // 移动向量：以守住阵型槽位为主，长蛇/横阵的形状得以保持（只会以前锋接敌）
+
+    const coh = cohesionOf(u.side);
     let mvx = 0;
     let mvy = 0;
-    const coh = cohesionOf(u.side);
-    const sdx = desiredX - u.x;
-    const sdy = desiredY - u.y;
-    const sdist = Math.hypot(sdx, sdy) || 1;
-    if (sdist > 0.08) {
-      mvx += (sdx / sdist) * (0.55 + coh * 0.55);
-      mvy += (sdy / sdist) * (0.55 + coh * 0.55);
+    // 1) 分离：避免挤叠（敌我之间更难穿透）
+    mvx += sepX * 1.25;
+    mvy += sepY * 1.25;
+    // 2) 对齐：随附近同伴的行进方向，形成流动的群体
+    if (aliN > 0) {
+      const avx = aliX / aliN;
+      const avy = aliY / aliN;
+      mvx += (avx - (u.vx || 0)) * (0.7 + coh * 0.55);
+      mvy += (avy - (u.vy || 0)) * (0.7 + coh * 0.55);
     }
-    if (nearest && targetDist > attackRange * 0.9) {
-      const sway = 0.7;
-      mvx += ((nearest.x - u.x) / targetDist) * sway;
-      mvy += ((nearest.y - u.y) / targetDist) * sway;
+    // 3) 聚集：向附近同伴的局部中心靠拢，保持松散群体而非严整队列
+    if (cohN > 0) {
+      const cx0 = cohX / cohN;
+      const cy0 = cohY / cohN;
+      const cl = Math.hypot(cx0, cy0) || 1;
+      const cw = (0.34 + coh * 0.34) * Math.min(1, cl / 1.2);
+      mvx += (cx0 / cl) * cw;
+      mvy += (cy0 / cl) * cw;
     }
-    // 体积分离：友军间避免挤叠，敌我之间不可穿透
-    forEachNear(grid, u.x, u.y, 0.55, (o) => {
-      if (o === u || o.state === 'dead' || o.state === 'escaped') return;
-      const ddx = u.x - o.x;
-      const ddy = u.y - o.y;
-      const dd = Math.hypot(ddx, ddy);
-      if (dd > 0.001 && dd < 0.5) {
-        const friendly = o.side === u.side;
-        if (!friendly && dd >= 0.42) return;
-        const push = (0.5 - dd) * (friendly ? 1.8 : 1.2);
-        mvx += (ddx / dd) * push;
-        mvy += (ddy / dd) * push;
+    // 4) 向敌：就近接敌（鸟群流动自然形成局部多打少、侧翼包抄与空隙）
+    if (nearest) {
+      const ex = (nearest.x - u.x) / (targetDist || 1);
+      const ey = (nearest.y - u.y) / (targetDist || 1);
+      const ew = targetDist > attackRange * 0.8 ? 0.95 : 0.15;
+      mvx += ex * ew;
+      mvy += ey * ew;
+    }
+    // 5) 操典：仅在接战前约束队列，接战后逐渐消散
+    const drill = battle.drill ?? 0;
+    if (drill > 0.02) {
+      const sdx = desiredX - u.x;
+      const sdy = desiredY - u.y;
+      const sdist = Math.hypot(sdx, sdy) || 1;
+      if (sdist > 0.1) {
+        mvx += (sdx / sdist) * drill * (0.75 + coh * 0.35);
+        mvy += (sdy / sdist) * drill * (0.75 + coh * 0.35);
       }
-    });
+    }
+    // 6) 个体走位扰动（平滑噪声）
+    const ws = u.wanderSeed ?? 0;
+    mvx += Math.cos(battle.time * 1.05 + ws) * 0.12;
+    mvy += Math.sin(battle.time * 0.88 + ws * 1.37) * 0.12;
 
     const mvLen = Math.hypot(mvx, mvy);
-    if (mvLen > 0.01) {
-      let sp = 1.5 * (0.82 + 0.18 * ((u.stamina ?? 100) / 100));
-      const k = world.getKingdom(battle.sides[u.side].kingdomId);
-      if (k && (k.techs || []).includes('tactics')) sp *= 1.02;
-      const nx = u.x + (mvx / mvLen) * sp * dt;
-      const ny = u.y + (mvy / mvLen) * sp * dt;
-      const ti = Math.floor(ny) * w + Math.floor(nx);
-      if (nx > 0.4 && ny > 0.4 && nx < w - 0.4 && ny < h - 0.4 && map.main[ti] !== 7) {
-        u.x = nx;
-        u.y = ny;
-      } else {
-        // 贴边滑行
-        const nx2 = u.x + (mvx / mvLen) * sp * dt;
-        const ti2 = Math.floor(u.y) * w + Math.floor(nx2);
-        if (map.main[ti2] !== 7) u.x = clamp(nx2, 0.4, w - 0.4);
-      }
+    let spMul = 0.82 + 0.18 * ((u.stamina ?? 100) / 100);
+    const k = world.getKingdom(sideMeta.kingdomId);
+    if (k && (k.techs || []).includes('tactics')) spMul *= 1.03;
+    if (nearest && targetDist <= attackRange) spMul *= 0.4;
+    else if (!nearest) spMul *= 0.6;
+    const maxSp = 0.62 * spMul; // 战场步速放慢，避免“瞬移式”对冲
+    let desVx = 0, desVy = 0;
+    if (mvLen > 0.001) {
+      desVx = (mvx / mvLen) * maxSp;
+      desVy = (mvy / mvLen) * maxSp;
+    }
+    const accel = Math.min(1, dt * 4.2);
+    u.vx = (u.vx || 0) + (desVx - (u.vx || 0)) * accel;
+    u.vy = (u.vy || 0) + (desVy - (u.vy || 0)) * accel;
+    // 朝向随明显移动方向
+    const vmag = Math.hypot(u.vx, u.vy);
+    if (vmag > 0.08) {
+      const tx = u.vx / vmag;
+      const ty = u.vy / vmag;
+      const turn = Math.min(1, dt * 3.5);
+      u.fx = (u.fx ?? tx) + (tx - (u.fx ?? tx)) * turn;
+      u.fy = (u.fy ?? ty) + (ty - (u.fy ?? ty)) * turn;
+      const nl = Math.hypot(u.fx, u.fy) || 1;
+      u.fx /= nl;
+      u.fy /= nl;
+    }
+    const nx = u.x + u.vx * dt;
+    const ny = u.y + u.vy * dt;
+    if (nx > 0.4 && ny > 0.4 && nx < w - 0.4 && ny < h - 0.4 && map.main[Math.floor(ny) * w + Math.floor(nx)] !== 7) {
+      u.x = nx;
+      u.y = ny;
+    } else {
+      u.vx = 0;
+      u.vy = 0;
     }
 
-    // 攻击
+    // 攻击：命中、会心、个人气运与国家战运共同带来随机与机会成分
     if (nearest && targetDist <= attackRange && u.cd <= 0) {
-      u.cd = 0.85 + rng.range(-0.12, 0.12);
+      u.cd = 0.95 + rng.range(-0.15, 0.2);
+      u.swing = 0.16;
       const lpAtk = leaderPos[u.side];
       const inAuraAtk = lpAtk && lpAtk !== u && Math.hypot(lpAtk.x - u.x, lpAtk.y - u.y) <= 7;
       let atkMul = 1;
-      if (inAuraAtk) {
-        const meta = battle.sides[u.side];
-        atkMul += 0.08 + meta.leaderWu * 0.0022;
-      }
-      // 疲劳与饥饿
+      if (inAuraAtk) atkMul += 0.08 + sideMeta.leaderWu * 0.0022;
       atkMul *= 0.82 + 0.18 * ((u.stamina ?? 100) / 100);
-      const sideSupply = battle.sides[u.side].supply;
-      if (sideSupply != null && sideSupply <= 0) atkMul *= 0.82;
-      // 冲锋：开战前几秒的首次攻击附带阵型冲锋加成
+      if (sideMeta.supply != null && sideMeta.supply <= 0) atkMul *= 0.82;
+      if (sideMeta.buffT > 0) atkMul *= 1 + (sideMeta.buffAtk || 0);
       if (u.chargeMul && battle.time < 3.6) { atkMul *= u.chargeMul; u.chargeMul = 0; }
-      // 地形：涉水登陆与林间进攻受阻；丘陵/林地利于守方
       const atkT = terrainOf(u.x, u.y);
       if (atkT.water) atkMul *= 0.85;
       if (atkT.forest) atkMul *= 0.94;
       if (defenderGi >= 0 && u.side === defenderGi) atkMul *= 1.05;
-      // 侧翼 / 背后攻击加成（相对目标朝向）
       if (nearest.state !== 'rout') {
         const tx = u.x - nearest.x;
         const ty = u.y - nearest.y;
@@ -533,74 +611,83 @@ function stepBattle(world, battle, dt) {
         if (defT.forest) defEff *= 1.08;
         if (defenderGi >= 0 && nearest.side === defenderGi) defEff *= 1.12;
       }
-      u.swing = 0.16;
-      const dmg = Math.max(1, (u.atk * atkMul * 1.15 - defEff * 0.3) * rng.range(0.85, 1.15));
-      nearest.hp -= dmg;
-      nearest.flash = 0.18;
-      if (battle.fx.length < 140) battle.fx.push({ x: nearest.x, y: nearest.y, t: 0.22 });
-      u.morale = clamp(u.morale + 0.3, 0, 100);
-      if (nearest.hp <= 0 && nearest.state !== 'dead') {
-        nearest.state = 'dead';
-        nearest.deadT = battle.time;
-        const p = world.getPerson(nearest.pid);
-        if (p) {
-          killPerson(world, p, '阵亡', { silent: true });
-        }
-        battle.sides[nearest.side].dead = (battle.sides[nearest.side].dead || 0) + 1;
-        // 附近友军见同伴阵亡而丧气，敌军则士气一振
-        forEachNear(grid, nearest.x, nearest.y, 3.5, (o) => {
-          if (o === nearest || o.state !== 'fight') return;
-          if (o.side === nearest.side) o.morale = clamp(o.morale - 8.0, 0, 100);
-          else o.morale = clamp(o.morale + 2.5, 0, 100);
-        });
-        // 全军闻丧：同侧所有仍在奋战者士气微挫；敌方则士气小振
-        for (const o of units) {
-          if (o.state !== 'fight') continue;
-          if (o.side === nearest.side) o.morale = clamp(o.morale - 0.45, 0, 100);
-          else o.morale = clamp(o.morale + 0.35, 0, 100);
-        }
-        if (nearest.isLeader) {
-          logEvent(world, {
-            type: 'battle',
-            title: '将星陨落',
-            text: `${battle.sides[nearest.side].leaderName}战死阵中，${battle.sides[nearest.side].kingdomName}军士气大挫。`,
-            refs: { battleId: battle.id, kingdomId: battle.sides[nearest.side].kingdomId, personId: nearest.pid },
-            importance: 2,
+      atkMul *= (u.luck ?? 1) * (battle.luck[u.side] ?? 1);
+      const hitChance = clamp(0.78 + ((u.wu ?? 50) - (nearest.wu ?? 50)) * 0.0035, 0.52, 0.95);
+      if (rng.next() <= hitChance) {
+        const crit = rng.next() < clamp(0.05 + ((u.wu ?? 50) / 100) * 0.07, 0.05, 0.16);
+        const dmg = Math.max(1, (u.atk * atkMul * (crit ? 1.32 : 1.15) * (crit ? 1.65 : 1) - defEff * 0.3) * rng.range(0.78, 1.28));
+        nearest.hp -= dmg;
+        nearest.flash = 0.18;
+        if (battle.fx.length < 140) battle.fx.push({ x: nearest.x, y: nearest.y, t: 0.22 });
+        u.morale = clamp(u.morale + 0.3, 0, 100);
+        if (nearest.hp <= 0 && nearest.state !== 'dead') {
+          nearest.state = 'dead';
+          nearest.deadT = battle.time;
+          const p = world.getPerson(nearest.pid);
+          if (p) killPerson(world, p, '阵亡', { silent: true });
+          // 附近友军见同伴阵亡而丧气，敌军则士气一振
+          const deadSide = battle.sides[nearest.side];
+          deadSide.dead = (deadSide.dead || 0) + 1;
+          forEachNear(grid, nearest.x, nearest.y, 3.5, (o) => {
+            if (o === nearest || o.state !== 'fight') return;
+            if (o.side === nearest.side) o.morale = clamp(o.morale - 8.0 * (o.resolve ?? 1), 0, 100);
+            else o.morale = clamp(o.morale + 2.5, 0, 100);
           });
           for (const o of units) {
-            if (o.side === nearest.side && (o.state === 'fight' || o.state === 'rout')) {
-              o.morale = clamp(o.morale - 26, 0, 100);
-              if (o.state === 'fight' && o.morale <= 0) o.state = 'rout';
+            if (o.state !== 'fight') continue;
+            if (o.side === nearest.side) o.morale = clamp(o.morale - 0.45, 0, 100);
+            else o.morale = clamp(o.morale + 0.35, 0, 100);
+          }
+          if (nearest.isLeader) {
+            logEvent(world, {
+              type: 'battle',
+              title: '将星陨落',
+              text: `${battle.sides[nearest.side].leaderName}战死阵中，${battle.sides[nearest.side].kingdomName}军士气大挫。`,
+              refs: { battleId: battle.id, kingdomId: battle.sides[nearest.side].kingdomId, personId: nearest.pid },
+              importance: 2,
+            });
+            for (const o of units) {
+              if (o.side === nearest.side && (o.state === 'fight' || o.state === 'rout')) {
+                o.morale = clamp(o.morale - 26, 0, 100);
+                if (o.state === 'fight' && o.morale <= 0) o.state = 'rout';
+              }
             }
           }
         }
+      } else if (u.morale < 100) {
+        u.morale = clamp(u.morale - 0.25, 0, 100);
       }
     }
 
-    // 士气：局部劣势、友军伤亡、主将存亡都会影响
+    // 士气：局部优劣、友军伤亡、主将存亡、偶发心绪波动
     if (u.state === 'fight') {
       let md = 0;
       const lp = leaderPos[u.side];
       const diff = localEnemy - localAlly;
-      if (diff > 0) md -= (1.1 + 0.85 * diff) * dt;
-      if (localEnemy >= 3 && localEnemy >= localAlly * 1.6) md -= 2.0 * dt;
+      const resolve = u.resolve ?? 1;
+      if (diff > 0) md -= ((1.1 + 0.85 * diff) * dt) / resolve;
+      if (localEnemy >= 3 && localEnemy >= localAlly * 1.6) md -= (2.0 * dt) / resolve;
       if (localAlly > localEnemy + 0.5) md += 0.4 * dt;
       const inAura = lp && Math.hypot(lp.x - u.x, lp.y - u.y) <= 7;
       if (inAura) md += 0.4 * dt;
       else md -= 0.35 * dt;
       const ratio = fighting[u.side] / Math.max(1, fighting[1 - u.side]);
-      if (ratio < 0.62) md -= 0.75 * dt;
-      const ownStart = battle.sides[u.side].startSize || 1;
-      if (fighting[u.side] / ownStart < 0.4) md -= 0.45 * dt;
+      if (ratio < 0.62) md -= (0.75 * dt) / resolve;
+      const ownStart = sideMeta.startSize || 1;
+      if (fighting[u.side] / ownStart < 0.4) md -= (0.45 * dt) / resolve;
       if (u.hp / u.maxHp < 0.35) md -= 0.8 * dt;
       if (u.isLeader) md += 0.25 * dt;
+      if (sideMeta.buffT > 0 && sideMeta.buffAtk) md += (sideMeta.buffAtk > 0 ? 0.5 : -0.6) * dt;
+      if (battle.time >= (u.nextShock ?? 5)) {
+        u.nextShock = battle.time + rng.range(5, 11);
+        md += rng.range(-1.8, 1.2) * resolve;
+      }
       u.morale = clamp(u.morale + md, 0, 100);
       if (u.morale <= 0) {
         u.state = 'rout';
-        battle.sides[u.side].routed = (battle.sides[u.side].routed || 0) + 1;
-        // 邻近友军见之丧胆，全军亦为之一沮
+        sideMeta.routed = (sideMeta.routed || 0) + 1;
         forEachNear(grid, u.x, u.y, 3.2, (o) => {
-          if (o !== u && o.side === u.side && o.state === 'fight') o.morale = clamp(o.morale - 3.5, 0, 100);
+          if (o !== u && o.side === u.side && o.state === 'fight') o.morale = clamp(o.morale - 3.5 * (o.resolve ?? 1), 0, 100);
         });
         for (const o of units) {
           if (o !== u && o.side === u.side && o.state === 'fight') o.morale = clamp(o.morale - 1.6, 0, 100);

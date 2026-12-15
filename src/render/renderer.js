@@ -7,7 +7,6 @@ import { rgba, KINGDOM_COLORS, mixHex } from '../data/colors.js';
 import { formatPop, clamp } from '../core/util.js';
 import { drawPixelIcon } from '../ui/icons.js';
 import { fieldArmyCap, garrisonTarget } from '../sim/armies.js';
-import { drawSoldier, drawCorpse } from './units.js';
 
 // 地图标签采用非像素字体（宋体系），与像素 UI 形成层次
 const MAP_FONT = '"Songti SC", "Noto Serif SC", "STSong", "SimSun", serif';
@@ -618,33 +617,11 @@ export class Renderer {
         const c = world.getCity(army.targetCityId);
         if (c) angle = Math.atan2(Math.floor(c.center / world.width) + 0.5 - army.y, (c.center % world.width) + 0.5 - army.x);
       }
-      if (scale >= 4.0) {
+      if (scale >= 3.2) {
         const ring = army.state === 'sieging' && army.targetCityId;
         const offsets = formationOffsets(army.units.length, ring ? 'circle' : (army.formation || 'block'));
         const placed = placeOffsets(offsets, army.x, army.y, ring ? 0 : angle, 0, null);
-        const us = clamp(scale * 0.075 - 0.1, 0.3, 1.05);
-        const dirX = Math.cos(angle), dirY = Math.sin(angle);
-        for (let i = 0; i < army.units.length; i++) {
-          const au = army.units[i];
-          const pt = placed[i];
-          if (!pt) continue;
-          const ux = sxOf(pt.x), uy = syOf(pt.y);
-          let fx = dirX, fy = dirY;
-          if (ring) {
-            const rdx = army.x - pt.x, rdy = army.y - pt.y;
-            const rl = Math.hypot(rdx, rdy) || 1;
-            fx = rdx / rl; fy = rdy / rl;
-          }
-          drawSoldier(ctx, ux, uy, color, {
-            s: us, dx: fx, dy: fy, leader: au.isLeader,
-            walk: army.state === 'marching' ? (now / 130 + i * 1.7) : 0,
-            shield: (au.pid % 4 === 1), swing: 0,
-          });
-        }
-      } else if (scale >= 3.2) {
-        const offsets = formationOffsets(army.units.length, army.formation || 'block');
-        const placed = placeOffsets(offsets, army.x, army.y, angle, 0, null);
-        const r = clamp(scale * 0.19, 1.4, 3);
+        const r = clamp(scale * 0.18, 1.3, 2.8);
         for (let i = 0; i < army.units.length; i++) {
           const au = army.units[i];
           const pt = placed[i];
@@ -712,78 +689,55 @@ export class Renderer {
       const colors = battle.sides.map((s) => s.color || '#888');
       const eff = [0, 0];
       const al = [0, 0];
-      const useSoldiers = scale >= 4.0;
-      const us = clamp(scale * 0.075 - 0.1, 0.3, 1.05);
       const cx = sxOf(battle.centerX);
       const cy = syOf(battle.centerY);
-      // 阵亡者遗骸
-      for (const u of battle.units) {
-        if (u.state !== 'dead') continue;
-        const sx = sxOf(u.x), sy = syOf(u.y);
-        if (sx < -20 || sy < -20 || sx > vw + 20 || sy > vh + 20) continue;
-        if (useSoldiers) drawCorpse(ctx, sx, sy, colors[u.side], Math.max(0.62, us * 0.95));
-        else {
-          ctx.fillStyle = 'rgba(30,18,12,0.65)';
-          ctx.fillRect(Math.round(sx) - 1, Math.round(sy) - 1, 3, 2);
-        }
-      }
+      // 以简化的色点呈现个体与群体（不绘制小人）；动静由阵形散聚与交锋火光体现
       for (const u of battle.units) {
         if (u.state === 'dead' || u.state === 'escaped') continue;
         const sx = sxOf(u.x), sy = syOf(u.y);
         if (sx < -20 || sy < -20 || sx > vw + 20 || sy > vh + 20) continue;
         al[u.side]++;
-        if (useSoldiers) {
-          if (u.state === 'rout') {
-            eff[u.side] += 0.25;
-            drawSoldier(ctx, sx, sy, colors[u.side], {
-              s: us, dx: -(u.fx ?? 1), dy: -(u.fy ?? 0), rout: true,
-              walk: now / 90 + u.pid, shield: (u.pid % 4 === 1),
-            });
-            continue;
-          }
-          eff[u.side] += 1;
-          const swing = clamp((u.swing || 0) / 0.16, 0, 1);
-          drawSoldier(ctx, sx, sy, colors[u.side], {
-            s: us, dx: u.fx ?? 1, dy: u.fy ?? 0,
-            leader: u.isLeader, swing,
-            walk: (now / 120 + u.pid * 0.7),
-            shield: (u.pid % 4 === 1),
-          });
-          if (u.flash > 0) {
-            ctx.fillStyle = `rgba(255,246,220,${clamp(u.flash * 5, 0, 0.72)})`;
-            ctx.fillRect(Math.round(sx - 1.6 * us), Math.round(sy - 2.6 * us), Math.max(2, Math.round(3.2 * us)), Math.max(2, Math.round(4.2 * us)));
-          }
+        const r = (u.isLeader ? 1.5 : 1) * clamp(scale * 0.2, 1.3, 2.8);
+        if (u.state === 'rout') {
+          eff[u.side] += 0.25;
+          ctx.strokeStyle = rgba(colors[u.side], 0.8);
+          ctx.lineWidth = 1.4;
+          ctx.strokeRect(Math.round(sx - r), Math.round(sy - r), Math.round(r * 2), Math.round(r * 2));
         } else {
-          const r = (u.isLeader ? 1.5 : 1) * clamp(scale * 0.24, 1.6, 3);
-          if (u.state === 'rout') {
-            eff[u.side] += 0.25;
-            ctx.strokeStyle = rgba(colors[u.side], 0.8);
-            ctx.lineWidth = 1.5;
-            ctx.strokeRect(Math.round(sx - r), Math.round(sy - r), Math.round(r * 2), Math.round(r * 2));
-          } else {
-            eff[u.side] += 1;
-            ctx.fillStyle = u.flash > 0 ? '#fff6dc' : colors[u.side];
-            ctx.fillRect(Math.round(sx - r), Math.round(sy - r), Math.round(r * 2), Math.round(r * 2));
-            ctx.lineWidth = u.isLeader ? 1.6 : 0.8;
-            ctx.strokeStyle = u.isLeader ? '#ffe08a' : 'rgba(18,10,5,0.65)';
-            ctx.strokeRect(Math.round(sx - r) - 0.5, Math.round(sy - r) - 0.5, Math.round(r * 2) + 1, Math.round(r * 2) + 1);
+          eff[u.side] += 1;
+          ctx.fillStyle = u.flash > 0 ? '#fff6dc' : colors[u.side];
+          ctx.fillRect(Math.round(sx - r), Math.round(sy - r), Math.round(r * 2), Math.round(r * 2));
+          ctx.lineWidth = u.isLeader ? 1.5 : 0.7;
+          ctx.strokeStyle = u.isLeader ? '#ffe08a' : 'rgba(18,10,5,0.6)';
+          ctx.strokeRect(Math.round(sx - r) - 0.5, Math.round(sy - r) - 0.5, Math.round(r * 2) + 1, Math.round(r * 2) + 1);
+          if ((u.swing || 0) > 0) {
+            const fx = u.fx ?? 1, fy = u.fy ?? 0;
+            ctx.strokeStyle = 'rgba(255,246,220,0.8)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(sx + fx * 2, sy + fy * 2);
+            ctx.lineTo(sx + fx * (3 + r * 2.2), sy + fy * (3 + r * 2.2));
+            ctx.stroke();
           }
         }
       }
       // 战场特效：交锋战尘 / 兵器火花
       for (const f of battle.fx || []) {
         const px = sxOf(f.x), py = syOf(f.y);
-        if (f.kind === 'clash') {
+        if (f.kind === 'clash' || f.kind === 'surge' || f.kind === 'chaos') {
           const k = clamp(f.t / 0.5, 0, 1);
           const rad = (1 - k) * 14 + 4;
-          ctx.strokeStyle = `rgba(255,236,180,${k * 0.9})`;
+          const col = f.kind === 'chaos' ? '196,90,70' : '255,236,180';
+          ctx.strokeStyle = `rgba(${col},${k * 0.9})`;
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.arc(px, py, rad, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.fillStyle = `rgba(226,196,140,${k * 0.55})`;
-          ctx.fillRect(Math.round(px - rad), Math.round(py + 2), 3, 2);
-          ctx.fillRect(Math.round(px + rad - 3), Math.round(py - 2), 3, 2);
+          if (f.kind === 'clash') {
+            ctx.fillStyle = `rgba(226,196,140,${k * 0.55})`;
+            ctx.fillRect(Math.round(px - rad), Math.round(py + 2), 3, 2);
+            ctx.fillRect(Math.round(px + rad - 3), Math.round(py - 2), 3, 2);
+          }
         } else {
           ctx.fillStyle = `rgba(255,220,120,${clamp(f.t * 4, 0, 1)})`;
           ctx.fillRect(Math.round(px), Math.round(py) - 6, 2, 2);

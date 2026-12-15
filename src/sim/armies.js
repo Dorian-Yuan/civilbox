@@ -378,20 +378,20 @@ function terrainSpeed(world, army, tileIdx) {
   switch (m) {
     case TILE.SOIL_LOW:
     case TILE.SOIL_HIGH:
-      sp = 0.16; break;
+      sp = 0.13; break;
     case TILE.SAND:
-      sp = 0.12; break;
+      sp = 0.1; break;
     case TILE.HILLS:
-      sp = 0.08; break;
+      sp = 0.07; break;
     case TILE.SHALLOW_WATER:
     case TILE.CLOSE_OCEAN:
     case TILE.DEEP_OCEAN:
-      sp = sailing ? 0.26 : 0.10; break;
+      sp = sailing ? 0.21 : 0.08; break;
     default:
       return 0;
   }
   const owner = map.owner[tileIdx];
-  if (owner !== -1 && world.getCity(owner)?.kingdomId === army.kingdomId) sp *= 1.35;
+  if (owner !== -1 && world.getCity(owner)?.kingdomId === army.kingdomId) sp *= 1.25;
   if (m <= TILE.SHALLOW_WATER && sailing) sp *= 1.15;
   return sp;
 }

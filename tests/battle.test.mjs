@@ -128,3 +128,33 @@ test('增援：邻近友军加入进行中的战役并共同结算', () => {
   const rep = w.history.battles[w.history.battles.length - 1];
   assert.equal(rep.sides[0].start, 30);
 });
+
+test('随机与机会：兵力接近时人数较多一方并非必胜', () => {
+  let underdogWins = 0;
+  for (let seed = 1; seed <= 16; seed++) {
+    const { winnerIsA } = runBattle(seed, { nA: 18, fA: 'block', nB: 22, fB: 'block', statsA: equal, statsB: equal });
+    if (winnerIsA) underdogWins++;
+  }
+  assert.ok(underdogWins >= 1, '兵力较少一方应能凭战局随机、士气与机会翻盘');
+});
+
+test('鸟群式散聚：接战后阵列操典逐渐消散，个体以速度惯性游走', () => {
+  const w = World.create({ templateId: 'small', width: 96, height: 120, seed: 4 });
+  const kA = createKingdom(w, { name: '甲国', stage: 'kingdom' });
+  const kB = createKingdom(w, { name: '乙国', stage: 'kingdom' });
+  const a = buildArmy(w, kA.id, 30, 44, 'block', equal);
+  const b = buildArmy(w, kB.id, 30, 52, 'block', equal);
+  const battle = startBattle(w, a, b, {});
+  assert.ok(battle);
+  assert.equal(battle.drill, 1);
+  let guard = 0;
+  while (battle.active && guard++ < 4000) {
+    updateBattles(w, 0.05);
+    if (battle.clashed && battle.time > 8) break;
+  }
+  assert.ok(battle.clashed, '两军应已接战');
+  assert.ok(battle.drill < 0.35, `接战数秒后阵列约束应基本消散，当前 drill=${battle.drill}`);
+  const moving = battle.units.filter((u) => u.state === 'fight' && Math.hypot(u.vx || 0, u.vy || 0) > 0.02);
+  assert.ok(moving.length > 0, '个体应具有平滑速度向量（鸟群式游走）');
+  assert.ok(battle.luck && battle.luck.length === 2, '战役应带有双方气运随机因子');
+});
