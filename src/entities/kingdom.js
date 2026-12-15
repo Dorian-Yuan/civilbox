@@ -1,0 +1,231 @@
+// 国家/文明实体：名称、阶段、颜色、君主、皇族、城市、科技、国库、历史
+import { genKingdomName } from '../data/naming.js';
+import { nextKingdomColor } from '../data/colors.js';
+import { STAGE_DEFS, STAGE_FLOW, isKingdomStage } from '../data/stages.js';
+import { logEvent } from '../sim/events.js';
+import { foundClan, makeRoyalClan, addToClan } from './clan.js';
+
+export function createKingdom(world, opts = {}) {
+  const name = opts.name || genKingdomName(world.rng, (n) => world.isNameUsed('kingdom', n));
+  world.addName('kingdom', name);
+  const usedColors = world.kingdoms.filter((k) => k.alive).map((k) => k.color);
+  const color = opts.color ? { hex: opts.color, name: '' } : nextKingdomColor(usedColors);
+  const id = world.nextId('kingdom');
+  const k = {
+    id,
+    name,
+    stage: opts.stage || 'tribe',
+    stageSinceYear: world.year,
+    color: color.hex,
+    colorName: color.name,
+    foundedYear: world.year,
+    founderName: opts.founderName || '',
+    rulerId: null,
+    heirId: null,
+    royalClanId: null,
+    capitalCityId: null,
+    cities: [],
+    treasury: 80,
+    techs: [],
+    research: { current: null, progress: 0 },
+    prestige: 0,
+    stability: 60,
+    alive: true,
+    endedYear: null,
+    eraBase: null,
+    eraYear: 1,
+    hasFirstKingAscended: false,
+    reign: null,
+    history: {
+      kings: [],
+      capitalMoves: [],
+      glory: [],
+      wars: [],
+      eraUsed: [],
+      foundedYear: world.year,
+      founderName: opts.founderName || '',
+      endCause: null,
+    },
+    ai: {
+      aggression: world.rng.range(0.6, 1.4),
+      expansion: world.rng.range(0.7, 1.3),
+      diplomacy: world.rng.range(0.7, 1.3),
+    },
+  };
+  world.kingdoms.push(k);
+  world.kingdomById.set(id, k);
+  return k;
+}
+
+export function kingdomCities(world, k) {
+  return k.cities.map((id) => world.getCity(id)).filter((c) => c && c.alive);
+}
+
+export function kingdomPopulation(k) {
+  let p = 0;
+  for (const c of k.cities) {
+    // 通过运行时索引取城市对象
+    const city = k.__world?.getCity?.(c);
+    if (city) p += city.pop || 0;
+  }
+  return p;
+}
+
+export function kingdomPop(world, k) {
+  let p = 0;
+  for (const cid of k.cities) {
+    const c = world.getCity(cid);
+    if (c && c.alive) p += c.pop || 0;
+  }
+  return p;
+}
+
+export function kingdomArea(world, k) {
+  let n = 0;
+  for (const cid of k.cities) {
+    const c = world.getCity(cid);
+    if (c && c.alive) n += c.tiles.length;
+  }
+  return n;
+}
+
+export function kingdomCapital(world, k) {
+  return world.getCity(k.capitalCityId) || null;
+}
+
+export function kingdomRuler(world, k) {
+  return k.rulerId ? world.getPerson(k.rulerId) : null;
+}
+
+/** 加冕/指派君主：设置身份、皇族与世系 */
+export function crownKing(world, kingdom, person, opts = {}) {
+  if (!kingdom || !person) return;
+  const prev = kingdom.rulerId ? world.getPerson(kingdom.rulerId) : null;
+  if (prev && prev.id !== person.id && prev.alive) {
+    prev.role = 'citizen';
+  }
+  person.role = 'king';
+  person.kingdomId = kingdom.id;
+  person.notable = true;
+  // 君主移居都城（若原本不在都城）
+  const cap = world.getCity(kingdom.capitalCityId);
+  if (cap && cap.alive && person.cityId !== cap.id) {
+    const oldCity = person.cityId ? world.getCity(person.cityId) : null;
+    if (oldCity && oldCity.alive) oldCity.pop = Math.max(0, (oldCity.pop || 1) - 1);
+    cap.pop = (cap.pop || 0) + 1;
+    person.cityId = cap.id;
+  }
+  kingdom.rulerId = person.id;
+  kingdom.heirId = null;
+  // 皇族：优先沿用本国王朝；否则由君主自身家族/新立家族担任
+  if (kingdom.stage === 'kingdom' || kingdom.stage === 'empire' || opts.forceRoyal) {
+    let clan = kingdom.royalClanId ? world.getClan(kingdom.royalClanId) : null;
+    if (clan && !clan.alive) clan = null;
+    if (!clan) {
+      if (person.clanId) clan = world.getClan(person.clanId);
+      if (!clan) {
+        const city = world.getCity(kingdom.capitalCityId) || world.getCity(person.cityId);
+        clan = foundClan(world, person, city, { silent: true });
+      }
+      if (clan) makeRoyalClan(world, clan, kingdom, { silent: true });
+    } else if (person.clanId !== clan.id) {
+      addToClan(world, clan, person, { force: true });
+    }
+  }
+  return person;
+}
+
+export function setKingdomStage(world, kingdom, stage, opts = {}) {
+  if (!kingdom || kingdom.stage === stage) return;
+  const old = kingdom.stage;
+  kingdom.stage = stage;
+  kingdom.stageSinceYear = world.year;
+  // 府邸随阶段升级（上限三级）
+  const capital = world.getCity(kingdom.capitalCityId);
+  if (capital) {
+    const palace = capital.buildings.find((b) => b.type === 'palace');
+    if (palace) {
+      const desired = stage === 'tribe' ? 1 : stage === 'city' ? 1 : stage === 'kingdom' ? 2 : 3;
+      if (desired > palace.level) palace.level = desired;
+    }
+  }
+  if (stage === 'kingdom' && !kingdom.eraBase) {
+    // 王国建立时年号先以国都命名（若已存在），首位国王登基时确立“XX元年”
+  }
+  if (!opts.silent) {
+    logEvent(world, {
+      type: 'stage',
+      title: '文明演进',
+      text: `${kingdom.name}由${STAGE_DEFS[old]?.name || old}迈入${STAGE_DEFS[stage]?.name || stage}。`,
+      refs: { kingdomId: kingdom.id },
+      importance: 2,
+    });
+  }
+  world.emit('stage', { kingdomId: kingdom.id, old, stage });
+}
+
+export function usedEraBases(world, excludeKingdomId = null) {
+  const set = new Set();
+  for (const k of world.kingdoms) {
+    if (!k.alive || k.id === excludeKingdomId) continue;
+    if (k.eraBase) set.add(k.eraBase);
+  }
+  return set;
+}
+
+export function relationKey(a, b) {
+  return a < b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+export function getRelation(world, a, b) {
+  if (a === b) return 100;
+  return world.relations[relationKey(a, b)] ?? 0;
+}
+
+export function addRelation(world, a, b, delta) {
+  if (a === b) return 100;
+  const key = relationKey(a, b);
+  const v = Math.max(-100, Math.min(100, (world.relations[key] ?? 0) + delta));
+  world.relations[key] = v;
+  return v;
+}
+
+export function setRelation(world, a, b, value) {
+  if (a === b) return 100;
+  const v = Math.max(-100, Math.min(100, value));
+  world.relations[relationKey(a, b)] = v;
+  return v;
+}
+
+export function isAtWar(world, a, b) {
+  if (a === b) return false;
+  for (const w of world.wars) {
+    if (!w.active) continue;
+    if (w.attackers.includes(a) && w.defenders.includes(b)) return true;
+    if (w.attackers.includes(b) && w.defenders.includes(a)) return true;
+  }
+  return false;
+}
+
+export function isAllied(world, a, b) {
+  if (a === b) return true;
+  for (const al of world.alliances) {
+    if (al.active && al.members.includes(a) && al.members.includes(b)) return true;
+  }
+  return false;
+}
+
+export function getAllianceOf(world, kingdomId) {
+  return world.alliances.find((al) => al.active && al.members.includes(kingdomId)) || null;
+}
+
+export function stageNameOf(k) {
+  return STAGE_DEFS[k.stage]?.name || k.stage;
+}
+
+export function canAdvanceStage(k) {
+  const def = STAGE_DEFS[k.stage];
+  return def?.evolveTo || null;
+}
+
+export { STAGE_FLOW, isKingdomStage };

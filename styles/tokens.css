@@ -1,0 +1,109 @@
+/* ============================================================
+   Civilbox 像素游戏设计令牌（UI 颜色/字号/间距/边框必须引用变量）
+   ============================================================ */
+:root {
+  /* 像素字体（Fusion Pixel 12px Proportional SC，OFL-1.1，已本地内嵌） */
+  --font-pixel: "Fusion Pixel 12px Proportional Simplified Chinese", "Fusion Pixel 12px Monospaced Simplified Chinese", monospace;
+  --font-sans: var(--font-pixel);
+  --font-display: var(--font-pixel);
+
+  /* 色盘：羊皮纸 + 深木 + 鎏金 */
+  --c-bg: #162420;
+  --c-map-sea: #1f3336;
+  --c-surface: #f4e4bd;
+  --c-surface-soft: #ead4a4;
+  --c-surface-muted: #dcc08a;
+  --c-surface-glass: rgba(54, 36, 20, 0.96);
+  --c-ink: #2b1b10;
+  --c-ink-2: #5c4128;
+  --c-ink-3: #86684a;
+  --c-ink-inverse: #fff6da;
+  --c-panel-dark: #3a2717;
+  --c-panel-darker: #24160b;
+  --c-line: #b28f5f;
+  --c-line-strong: #6d4d2c;
+  --c-frame: #2d1c10;
+  --c-frame-shadow: #150d07;
+  --c-brand: #b47a26;
+  --c-brand-strong: #855412;
+  --c-brand-soft: #f2dba6;
+  --c-brand-softer: #f9eecb;
+  --c-gold: #e2ab3b;
+  --c-gold-soft: #f4dfa6;
+  --c-gold-strong: #7d5614;
+  --c-danger: #a83f34;
+  --c-danger-soft: #f1cfc1;
+  --c-info: #3d6b96;
+  --c-info-soft: #d6e3ee;
+  --c-purple: #6f5596;
+  --c-purple-soft: #e1d6ef;
+  --c-success: #3f8656;
+  --c-overlay: rgba(15, 10, 6, 0.62);
+  --c-shadow: 20, 14, 8;
+  --c-bevel-light: rgba(255, 248, 225, 0.6);
+  --c-bevel-dark: rgba(60, 38, 18, 0.16);
+
+  /* 字号：像素字体在 12 / 24 / 48 的整数倍下最清晰 */
+  --fs-xs: 12px;
+  --fs-sm: 12px;
+  --fs-base: 12px;
+  --fs-md: 12px;
+  --fs-lg: 12px;
+  --fs-xl: 24px;
+  --fs-2xl: 24px;
+  --fs-display: 24px;
+  --fs-hero: 48px;
+  --lh-tight: 1.2;
+  --lh-normal: 1.55;
+  --lh-relaxed: 1.7;
+  --fw-regular: 400;
+  --fw-medium: 400;
+  --fw-semibold: 400;
+  --fw-bold: 400;
+
+  /* 间距 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-7: 32px;
+  --sp-8: 40px;
+
+  /* 像素边框：不使用圆角 */
+  --r-sm: 0px;
+  --r-md: 0px;
+  --r-lg: 0px;
+  --r-xl: 0px;
+  --r-pill: 0px;
+
+  /* 阴影：硬像素偏移 */
+  --sh-sm: 0 2px 0 var(--c-frame-shadow);
+  --sh-md: 0 3px 0 var(--c-frame-shadow);
+  --sh-lg: 0 4px 0 var(--c-frame-shadow);
+  --sh-nav: 0 -3px 0 var(--c-frame-shadow);
+
+  /* 布局 */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --topbar-h: 60px;
+  --nav-h: 62px;
+  --sheet-h: clamp(320px, 56dvh, 640px);
+  --sheet-radius: 0px;
+  --tap: 44px;
+  --content-max: 720px;
+
+  /* 层级 */
+  --z-map: 1;
+  --z-topbar: 20;
+  --z-sheet: 30;
+  --z-nav: 40;
+  --z-modal: 60;
+  --z-toast: 80;
+
+  /* 动效：像素风以硬切为主 */
+  --ease: steps(2, end);
+  --dur-fast: 80ms;
+  --dur-base: 140ms;
+}
