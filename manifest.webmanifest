@@ -1,0 +1,15 @@
+{
+  "name": "Civilbox · 文明观察箱",
+  "short_name": "Civilbox",
+  "description": "观察人类文明从部落到帝国的演化",
+  "lang": "zh-CN",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#eef5ef",
+  "theme_color": "#2f8f6b",
+  "icons": [
+    { "src": "./assets/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

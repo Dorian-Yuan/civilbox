@@ -1,0 +1,605 @@
+// 神盒（GodBox）宏观控制能力：领土与城市、家族与王位、外交与战争、种族与文明，以及少量温和神力
+// 约束：不提供对普通个人的控制、不刷属性/装备、没有破坏性神力与怪物生成
+import { genCityName, genKingdomName, genAllianceName } from '../data/naming.js';
+import { STAGE_DEFS, STAGE_FLOW, isKingdomStage } from '../data/stages.js';
+import { BUILDING_BY_ID } from '../data/buildings.js';
+import { createKingdom, crownKing, kingdomPop, kingdomCities, getAllianceOf } from '../entities/kingdom.js';
+import {
+  createCityObject, foundCity, claimTile, releaseTile, cityAddBuilding, cityRemoveBuilding,
+  findBuildingTile, transferCity, citiesOfKingdom,
+} from '../entities/city.js';
+import { foundClan, addToClan, makeRoyalClan, pickClanChief } from '../entities/clan.js';
+import {
+  installRuler, assignRulerByGod, assignLordByGod, assignLord, chooseLord, chooseSuccessor,
+  designateHeir, startReign, assignLord as relabelLord,
+} from '../sim/succession.js';
+import { cedeCity, makePeace, setTruce, captureCity } from '../sim/war.js';
+import { formAlliance, joinAlliance, dissolveAlliance, setVassal, releaseVassal } from '../sim/diplomacy.js';
+import { stageCoup, personalUnion, startRebellion, sameRoyalClan } from '../sim/plots.js';
+import { spawnBand, nearestWalkableTile } from './creation.js';
+import { assignArmyTarget, ensureGarrison } from '../sim/armies.js';
+import { FORMATION_IDS, FORMATIONS } from '../sim/formation.js';
+import { logEvent } from '../sim/events.js';
+import { isWalkableAt, forNeighbors4 } from '../world/map_ops.js';
+import { clamp } from '../core/util.js';
+import { createPerson } from '../entities/person.js';
+
+function godEvent(world, title, text, refs = {}, importance = 2) {
+  return logEvent(world, { type: 'godbox', title, text, refs, importance });
+}
+
+// ---------------- 创世 / 温和神力 ----------------
+
+export function godSpawnPeople(world, tileIndex, count = 36) {
+  const band = spawnBand(world, tileIndex, clamp(Math.round(count), 4, 120), { timer: 10 });
+  if (band) {
+    godEvent(world, '撒下火种', `神意垂落，${band.personIds.length}名人类降于荒野，将于此地生息。`, {}, 1);
+  }
+  return band;
+}
+
+export function godBlessHarvest(world, city) {
+  if (!city || !city.alive) return false;
+  city.resources.food = (city.resources.food || 0) + 90;
+  city.morale = clamp((city.morale || 50) + 6, 0, 100);
+  city.local.blessedUntil = world.dayIndex + 360;
+  godEvent(world, '丰年之祝', `${city.name}蒙受丰年之祝，仓廪充实，民心大悦。`, { cityId: city.id, kingdomId: city.kingdomId }, 1);
+  return true;
+}
+
+export function godBlessPeace(world, city) {
+  if (!city || !city.alive) return false;
+  city.morale = clamp((city.morale || 50) + 16, 0, 100);
+  city.history.moraleBoost = world.year;
+  godEvent(world, '安民之祝', `${city.name}人心惶惶，忽得神意抚慰，众心乃安。`, { cityId: city.id, kingdomId: city.kingdomId }, 1);
+  return true;
+}
+
+export function godBlessInspiration(world, kingdom) {
+  if (!kingdom || !kingdom.alive) return false;
+  if (!kingdom.research) kingdom.research = { current: null, progress: 0, target: null };
+  kingdom.research.progress = (kingdom.research.progress || 0) + 70;
+  godEvent(world, '神启灵感', `${kingdom.name}学者忽有所悟，学问大进。`, { kingdomId: kingdom.id }, 1);
+  return true;
+}
+
+// ---------------- 领土与城市治理 ----------------
+
+export function godExpandCityTile(world, city, tileIndex) {
+  if (!city || !city.alive) return false;
+  if (!isWalkableAt(world.map, tileIndex)) return false;
+  if (world.map.owner[tileIndex] === city.id) return false;
+  claimTile(world, city, tileIndex, { steal: true });
+  city.history.tilePeak = Math.max(city.history.tilePeak || 0, city.tiles.length);
+  return true;
+}
+
+export function godShrinkCityTile(world, city, tileIndex) {
+  if (!city || !city.alive) return false;
+  if (world.map.owner[tileIndex] !== city.id) return false;
+  if (tileIndex === city.center) return false;
+  const map = world.map;
+  const bid = map.building[tileIndex];
+  if (bid != null && bid >= 0) {
+    const b = city.buildings.find((x) => x.id === bid || x.tile === tileIndex);
+    if (b) cityRemoveBuilding(world, city, b);
+  }
+  return releaseTile(world, city, tileIndex);
+}
+
+export function godSplitCity(world, city) {
+  if (!city || !city.alive) return null;
+  const kingdom = world.getKingdom(city.kingdomId);
+  if (!kingdom || !kingdom.alive) return null;
+  if (city.tiles.length < 12) return null;
+  const map = world.map;
+  const cx = city.center % map.width;
+  const cy = Math.floor(city.center / map.width);
+  // 以离旧中心最远的领地为新城中心
+  let far = city.center;
+  let fd = 0;
+  for (const i of city.tiles) {
+    const d = Math.hypot((i % map.width) - cx, Math.floor(i / map.width) - cy);
+    if (d > fd) { fd = d; far = i; }
+  }
+  if (far === city.center) return null;
+  const newCity = createCityObject(world, { kingdom, center: far, name: genCityName(world.rng, (n) => world.isNameUsed('city', n)), founderName: '神意分城' });
+  // 按最近中心划分领地
+  const fx = far % map.width;
+  const fy = Math.floor(far / map.width);
+  for (const i of city.tiles.slice()) {
+    if (i === city.center) continue;
+    const dOld = Math.hypot((i % map.width) - cx, Math.floor(i / map.width) - cy);
+    const dNew = Math.hypot((i % map.width) - fx, Math.floor(i / map.width) - fy);
+    if (dNew < dOld) claimTile(world, newCity, i, { steal: true });
+  }
+  if (newCity.tiles.length < 3) {
+    // 归还
+    for (const i of newCity.tiles.slice()) claimTile(world, city, i, { steal: true });
+    const idx = world.cities.indexOf(newCity);
+    if (idx >= 0) world.cities.splice(idx, 1);
+    world.cityById.delete(newCity.id);
+    kingdom.cities = kingdom.cities.filter((id) => id !== newCity.id);
+    return null;
+  }
+  if (map.building[newCity.center] >= 0) {
+    const oldB = city.buildings.find((b) => b.tile === newCity.center);
+    if (oldB) cityRemoveBuilding(world, city, oldB);
+  }
+  cityAddBuilding(world, newCity, 'palace', 1, newCity.center);
+  // 分迁居民
+  const movers = [];
+  for (const p of world.people) {
+    if (p.alive && p.cityId === city.id && !['king', 'lord', 'heir'].includes(p.role)) movers.push(p);
+  }
+  world.rng.shuffle(movers);
+  const half = Math.floor(movers.length * 0.45);
+  for (let k = 0; k < half; k++) {
+    const p = movers[k];
+    city.pop = Math.max(0, city.pop - 1);
+    p.cityId = newCity.id;
+    newCity.pop = (newCity.pop || 0) + 1;
+  }
+  const lord = chooseLord(world, newCity);
+  if (lord) assignLord(world, newCity, lord, { silent: true });
+  godEvent(world, '一城为二', `${city.name}析为二城，新城名曰${newCity.name}，仍属${kingdom.name}。`, { cityId: newCity.id, kingdomId: kingdom.id }, 2);
+  return newCity;
+}
+
+export function godTransferCity(world, city, toKingdomId) {
+  const k = world.getKingdom(toKingdomId);
+  if (!k || !k.alive) return false;
+  const ok = cedeCity(world, city, k);
+  return ok;
+}
+
+export function godMoveCapital(world, kingdom, city) {
+  if (!kingdom || !kingdom.alive || !city || !city.alive || city.kingdomId !== kingdom.id) return false;
+  if (kingdom.capitalCityId === city.id) return false;
+  kingdom.capitalCityId = city.id;
+  if (!kingdom.history.capitalMoves) kingdom.history.capitalMoves = [];
+  kingdom.history.capitalMoves.push({ fromCityId: null, toCityId: city.id, toCityName: city.name, year: world.year });
+  godEvent(world, '迁都', `${kingdom.name}迁都于${city.name}。`, { kingdomId: kingdom.id, cityId: city.id }, 2);
+  return true;
+}
+
+export function godFoundCity(world, tileIndex, kingdomId = null) {
+  const map = world.map;
+  const site = nearestWalkableTile(world, tileIndex, 5);
+  if (site < 0) return null;
+  if (map.owner[site] !== -1) return null;
+  let kingdom = kingdomId ? world.getKingdom(kingdomId) : null;
+  let founder = null;
+  let people = [];
+  if (kingdom) {
+    // 从最接近的城市招募自愿者
+    const cities = citiesOfKingdom(world, kingdom);
+    const src = cities.find((c) => c.alive);
+    if (!src) return null;
+    for (const p of world.people) {
+      if (p.alive && p.cityId === src.id && !['king', 'lord', 'heir', 'soldier', 'general'].includes(p.role) && p.age >= 16) {
+        people.push(p);
+        if (people.length >= 18) break;
+      }
+    }
+    founder = people[0] || null;
+  } else {
+    // 新立部落
+    const baseCount = 18;
+    for (let i = 0; i < baseCount; i++) {
+      const age = world.rng.int(16, 42);
+      const p = createPerson(world, { city: null, ageYears: age });
+      p.cityId = 0; p.kingdomId = 0;
+      people.push(p);
+    }
+    founder = people[0];
+    kingdom = createKingdom(world, { stage: 'tribe', founderName: founder.name });
+  }
+  if (!founder) return null;
+  founder.notable = true;
+  const city = foundCity(world, { kingdom, center: site, founderName: founder.name, radius: 2 });
+  for (const p of people) {
+    const old = p.cityId ? world.getCity(p.cityId) : null;
+    if (old) old.pop = Math.max(0, old.pop - 1);
+    p.cityId = city.id;
+    p.kingdomId = kingdom.id;
+    city.pop = (city.pop || 0) + 1;
+  }
+  if (!kingdom.rulerId) {
+    installRuler(world, kingdom, founder, { forceRoyal: true, newEra: true });
+    foundClan(world, founder, city, { silent: true });
+  }
+  if (!city.lordId) assignLord(world, city, founder, { silent: true });
+  godEvent(world, '神意筑城', `${founder.name}奉神意于${city.name}筑城而居${kingdom.cities.length === 1 ? `，${kingdom.name}始立` : `，仍奉${kingdom.name}`}。`, { cityId: city.id, kingdomId: kingdom.id }, 2);
+  return { kingdom, city };
+}
+
+export function godColonize(world, fromCity, tileIndex) {
+  if (!fromCity || !fromCity.alive) return null;
+  const kingdom = world.getKingdom(fromCity.kingdomId);
+  if (!kingdom || !kingdom.alive) return null;
+  const site = nearestWalkableTile(world, tileIndex, 6);
+  if (site < 0 || world.map.owner[site] !== -1) return null;
+  const movers = [];
+  for (const p of world.people) {
+    if (p.alive && p.cityId === fromCity.id && !['king', 'lord', 'heir', 'soldier', 'general'].includes(p.role) && !p.armyId && p.age >= 14) {
+      movers.push(p);
+      if (movers.length >= 22) break;
+    }
+  }
+  if (movers.length < 6) return null;
+  const founder = movers[0];
+  founder.notable = true;
+  const city = foundCity(world, { kingdom, center: site, founderName: founder.name, radius: 2 });
+  for (const p of movers) {
+    fromCity.pop = Math.max(0, fromCity.pop - 1);
+    p.cityId = city.id;
+    city.pop = (city.pop || 0) + 1;
+  }
+  assignLord(world, city, founder, { silent: true });
+  godEvent(world, '神意拓荒', `${founder.name}率${movers.length}户自${fromCity.name}迁于${city.name}，另辟新邑。`, { cityId: city.id, kingdomId: kingdom.id }, 1);
+  return city;
+}
+
+// ---------------- 家族与王位 ----------------
+
+export function godAssignKing(world, kingdom, person) {
+  assignRulerByGod(world, kingdom, person);
+  return true;
+}
+
+export function godAssignLord(world, city, person) {
+  assignLordByGod(world, city, person);
+  return true;
+}
+
+export function godDesignateHeir(world, kingdom, person, clear = false) {
+  if (clear) {
+    designateHeir(world, kingdom, null, { clear: true });
+    godEvent(world, '废黜储君', `${kingdom.name}储位暂虚。`, { kingdomId: kingdom.id }, 1);
+  } else {
+    designateHeir(world, kingdom, person);
+    godEvent(world, '册封王储', `${person.name}被册为${kingdom.name}储君。`, { kingdomId: kingdom.id, personId: person.id }, 1);
+  }
+  return true;
+}
+
+export function godSetRoyalClan(world, kingdom, clan) {
+  makeRoyalClan(world, clan, kingdom, { silent: true });
+  godEvent(world, '皇族更替', `${clan.name}受命为${kingdom.name}法定皇族。`, { kingdomId: kingdom.id, clanId: clan.id }, 2);
+  return true;
+}
+
+export function godCreateClan(world, person, city) {
+  if (!person || person.clanId) return null;
+  const clan = foundClan(world, person, city || world.getCity(person.cityId), { silent: true });
+  if (clan) godEvent(world, '开宗立族', `${person.name}承神意开宗立族，号${clan.name}。`, { clanId: clan.id, personId: person.id }, 1);
+  return clan;
+}
+
+export function godAddToClan(world, clan, person) {
+  const ok = addToClan(world, clan, person);
+  if (ok) godEvent(world, '归宗入族', `${person.name}归入${clan.name}。`, { clanId: clan.id, personId: person.id }, 1);
+  return ok;
+}
+
+export function godSetClanSuccessionLaw(world, clan, law) {
+  if (!clan) return false;
+  clan.successionLaw = law;
+  const names = { eldest: '长者为尊', wise: '智囊宗师', brave: '勇武首领', able: '贤能推举' };
+  godEvent(world, '族长继承法', `${clan.name}改定族长继承法为「${names[law] || law}」。`, { clanId: clan.id }, 1);
+  return true;
+}
+
+export function godSetBloodline(world, clan, on = true) {
+  if (!clan) return false;
+  clan.bloodline = !!on;
+  godEvent(world, '血脉遗传', `${clan.name}血脉之锁${on ? '开启：族人子嗣必承其天赋' : '关闭'}。`, { clanId: clan.id }, 1);
+  return true;
+}
+
+export function godSetKingdomSuccessionLaw(world, kingdom, law) {
+  kingdom.successionLaw = law;
+  const names = { eldest: '嫡长继承', able: '贤能推举', elective: '诸侯推举' };
+  godEvent(world, '王位继承法', `${kingdom.name}改定王位继承法为「${names[law] || law}」。`, { kingdomId: kingdom.id }, 1);
+  return true;
+}
+
+export function godInstigateRebellion(world, city) {
+  return startRebellion(world, city, {});
+}
+
+// ---------------- 外交与战争 ----------------
+
+export function godAlliance(world, aId, bId, sacred = false) {
+  const a = world.getKingdom(aId);
+  const b = world.getKingdom(bId);
+  if (!a || !b || !a.alive || !b.alive || a.id === b.id) return null;
+  const alA = getAllianceOf(world, aId);
+  const alB = getAllianceOf(world, bId);
+  if (alA && alB && alA.id === alB.id) return alA;
+  if (alA) { joinAlliance(world, alA, b); return alA; }
+  if (alB) { joinAlliance(world, alB, a); return alB; }
+  return formAlliance(world, a, b, { sacred: !!sacred, useCapital: true });
+}
+
+export function godDissolveAlliance(world, alliance) {
+  dissolveAlliance(world, alliance);
+  godEvent(world, '解散同盟', `${alliance.name}就此解散。`, {}, 1);
+}
+
+export function godSetVassal(world, vassalId, suzerainId) {
+  return setVassal(world, vassalId, suzerainId);
+}
+
+export function godReleaseVassal(world, vassalId) {
+  return releaseVassal(world, vassalId);
+}
+
+/** 裂土分封：指定非首都城市独立建国，成为本国藩属 */
+export function godEnfeoff(world, kingdom, city, ruler = null) {
+  if (!kingdom || !kingdom.alive || !city || !city.alive || city.kingdomId !== kingdom.id) return null;
+  if (city.id === kingdom.capitalCityId) return null;
+  const oldCities = citiesOfKingdom(world, kingdom);
+  if (oldCities.length < 2) return null;
+  let lord = ruler || (city.lordId ? world.getPerson(city.lordId) : null);
+  if (!lord || !lord.alive) {
+    lord = chooseLord(world, city);
+    if (lord) assignLord(world, city, lord, { silent: true });
+  }
+  if (!lord) return null;
+  const newStage = kingdom.stage === 'empire' ? 'kingdom' : kingdom.stage;
+  const newK = createKingdom(world, { stage: newStage, founderName: lord.name });
+  transferCity(world, city, newK, { cause: '裂土分封' });
+  newK.capitalCityId = city.id;
+  if (!lord.clanId) foundClan(world, lord, city, { silent: true });
+  installRuler(world, newK, lord, { forceRoyal: true, newEra: true });
+  setVassal(world, newK.id, kingdom.id);
+  godEvent(world, '裂土分封', `${kingdom.name}裂${city.name}以封${lord.name}，建${newK.name}，称藩于旧主。`, { kingdomId: newK.id, cityId: city.id, personId: lord.id }, 2);
+  return newK;
+}
+
+export function godForcePeace(world, war, keepOccupied = true) {
+  if (!war || !war.active) return false;
+  makePeace(world, war, { keepOccupied });
+  return true;
+}
+
+export function godCeasefire(world, aId, bId, years = 5) {
+  setTruce(world, aId, bId, years);
+  godEvent(world, '停战之约', `${world.getKingdom(aId)?.name || ''}与${world.getKingdom(bId)?.name || ''}约定停战${years}年。`, {}, 1);
+  return true;
+}
+
+export function godCoup(world, kingdom) {
+  return stageCoup(world, kingdom);
+}
+
+export function godPersonalUnion(world, bigId, smallId, reintegrate = false) {
+  return personalUnion(world, bigId, smallId, { reintegrate, force: reintegrate });
+}
+
+export function godCommandArmy(world, army, targetCityId) {
+  if (!army || !army.alive) return false;
+  const ok = assignArmyTarget(world, army, targetCityId, { defend: army.kingdomId === world.getCity(targetCityId)?.kingdomId });
+  if (ok) {
+    const c = world.getCity(targetCityId);
+    godEvent(world, '指挥军队', `${world.getKingdom(army.kingdomId)?.name || ''}军受命${army.kingdomId === c?.kingdomId ? '回防' : '进军'}${c?.name || '目标'}。`, { kingdomId: army.kingdomId, cityId: targetCityId }, 1);
+  }
+  return ok;
+}
+
+export function godSetArmyFormation(world, army, formation) {
+  if (!army || !FORMATION_IDS.includes(formation)) return false;
+  army.formation = formation;
+  godEvent(world, '变阵', `${world.getKingdom(army.kingdomId)?.name || ''}军改列为「${FORMATIONS[formation].name}」。`, { kingdomId: army.kingdomId }, 0);
+  return true;
+}
+
+// ---------------- 种族与文明 ----------------
+
+const RACE_LAW_RANGE = {
+  fertility: [0.3, 2.5],
+  growth: [0.3, 2.5],
+  research: [0.3, 2.5],
+  aggression: [0.1, 2.5],
+  expansion: [0.3, 2.5],
+  talentRate: [0.3, 2.5],
+  lifespan: [0.7, 1.5],
+};
+
+export const RACE_LAW_META = [
+  { key: 'fertility', name: '生育率', min: 0.3, max: 2.5, step: 0.1 },
+  { key: 'growth', name: '人口增长', min: 0.3, max: 2.5, step: 0.1 },
+  { key: 'research', name: '研究速度', min: 0.3, max: 2.5, step: 0.1 },
+  { key: 'aggression', name: '侵略倾向', min: 0.1, max: 2.5, step: 0.1 },
+  { key: 'expansion', name: '扩张倾向', min: 0.3, max: 2.5, step: 0.1 },
+  { key: 'talentRate', name: '天赋概率', min: 0.3, max: 2.5, step: 0.1 },
+  { key: 'lifespan', name: '寿命', min: 0.7, max: 1.5, step: 0.05 },
+];
+
+export function godSetRaceLaw(world, key, value) {
+  if (!world.raceLaws) world.raceLaws = {};
+  const range = RACE_LAW_RANGE[key];
+  if (!range) return false;
+  world.raceLaws[key] = clamp(Number(value), range[0], range[1]);
+  world.emit('raceLaw', { key, value: world.raceLaws[key] });
+  return true;
+}
+
+export function godResetRaceLaws(world) {
+  world.raceLaws = { fertility: 1, growth: 1, research: 1, aggression: 1, expansion: 1, talentRate: 1, lifespan: 1 };
+  world.emit('raceLaw', {});
+  return true;
+}
+
+export function godSetKingdomStage(world, kingdom, stage) {
+  if (!kingdom || !kingdom.alive || !STAGE_DEFS[stage]) return false;
+  if (kingdom.stage === stage) return false;
+  const old = kingdom.stage;
+  kingdom.stage = stage;
+  kingdom.stageSinceYear = world.year;
+  const capital = world.getCity(kingdom.capitalCityId);
+  if (capital) {
+    const palace = capital.buildings.find((b) => b.type === 'palace');
+    if (palace) {
+      const wanted = stage === 'kingdom' ? 2 : stage === 'empire' ? 3 : 1;
+      palace.level = Math.max(palace.level, wanted);
+    }
+  }
+  if (isKingdomStage(stage)) {
+    const ruler = kingdom.rulerId ? world.getPerson(kingdom.rulerId) : null;
+    if (ruler) {
+      crownKing(world, kingdom, ruler, { forceRoyal: true });
+      if (!kingdom.eraBase || !kingdom.reign) {
+        installRuler(world, kingdom, ruler, { forceRoyal: true, newEra: !kingdom.eraBase });
+      } else {
+        startReign(world, kingdom, ruler);
+      }
+    }
+  }
+  godEvent(world, '文明升降', `${kingdom.name}由${STAGE_DEFS[old].name}改为${STAGE_DEFS[stage].name}。`, { kingdomId: kingdom.id }, 2);
+  return true;
+}
+
+export function godSetKingdomColor(world, kingdom, hex) {
+  if (!kingdom || !hex) return false;
+  kingdom.color = hex;
+  world.__mapVersion = (world.__mapVersion || 0) + 100;
+  world.emit('recolor', { kingdomId: kingdom.id });
+  return true;
+}
+
+export function godRenameKingdom(world, kingdom, name) {
+  const clean = String(name || '').trim();
+  if (!kingdom || !clean || clean.length > 8) return false;
+  if (world.isNameUsed('kingdom', clean) && clean !== kingdom.name) return false;
+  const old = kingdom.name;
+  kingdom.name = clean;
+  world.addName('kingdom', clean);
+  logEvent(world, { type: 'godbox', title: '更名改号', text: `${old}更国号为${clean}。`, refs: { kingdomId: kingdom.id }, importance: 1 });
+  return true;
+}
+
+export function godRenameCity(world, city, name) {
+  const clean = String(name || '').trim();
+  if (!city || !clean || clean.length > 8) return false;
+  if (world.isNameUsed('city', clean) && clean !== city.name) return false;
+  const old = city.name;
+  city.name = clean;
+  world.addName('city', clean);
+  logEvent(world, { type: 'godbox', title: '城池更名', text: `${old}更名为${clean}。`, refs: { cityId: city.id, kingdomId: city.kingdomId }, importance: 1 });
+  return true;
+}
+
+export function godRenameClan(world, clan, name) {
+  const clean = String(name || '').trim();
+  if (!clan || !clean || clean.length > 16) return false;
+  const old = clan.name;
+  clan.name = clean;
+  logEvent(world, { type: 'godbox', title: '家族改号', text: `${old}改称${clean}。`, refs: { clanId: clan.id }, importance: 1 });
+  return true;
+}
+
+export function godRenamePerson(world, person, name) {
+  const clean = String(name || '').trim();
+  if (!person || !clean || clean.length > 8) return false;
+  const old = person.name;
+  person.name = clean;
+  const parts = clean.split(/\s+/);
+  if (parts.length >= 2) { person.surname = parts[0]; person.given = parts.slice(1).join(''); }
+  logEvent(world, { type: 'godbox', title: '赐名', text: `${old}蒙神赐名「${clean}」。`, refs: { personId: person.id }, importance: 1 });
+  return true;
+}
+
+export function godSetPersonTitle(world, person, title) {
+  if (!person) return false;
+  const clean = String(title || '').trim().slice(0, 12);
+  if (!clean) return false;
+  person.customTitle = clean;
+  logEvent(world, { type: 'godbox', title: '赐号', text: `${person.name}受赐尊号「${clean}」。`, refs: { personId: person.id }, importance: 1 });
+  return true;
+}
+
+/** 文明疆域画笔：把地块纳入该文明（最近城市）；返回 bool */
+export function godExpandKingdomTile(world, kingdom, tileIndex) {
+  if (!kingdom || !kingdom.alive) return false;
+  if (!isWalkableAt(world.map, tileIndex)) return false;
+  const owner = world.map.owner[tileIndex];
+  if (owner !== -1 && world.getCity(owner)?.kingdomId === kingdom.id) return false;
+  const cities = citiesOfKingdom(world, kingdom);
+  if (!cities.length) return false;
+  const map = world.map;
+  const tx = tileIndex % map.width;
+  const ty = Math.floor(tileIndex / map.width);
+  let best = cities[0];
+  let bd = Infinity;
+  for (const c of cities) {
+    const d = Math.hypot((c.center % map.width) - tx, Math.floor(c.center / map.width) - ty);
+    if (d < bd) { bd = d; best = c; }
+  }
+  // 需与本国已有领地相邻（或本就在其领内）
+  let adjacent = false;
+  forNeighbors4(map, tileIndex, (j) => {
+    const o = map.owner[j];
+    if (o !== -1 && world.getCity(o)?.kingdomId === kingdom.id) adjacent = true;
+  });
+  if (!adjacent) return false;
+  claimTile(world, best, tileIndex, { steal: true });
+  return true;
+}
+
+export function godShrinkKingdomTile(world, kingdom, tileIndex) {
+  if (!kingdom || !kingdom.alive) return false;
+  const owner = world.map.owner[tileIndex];
+  if (owner === -1) return false;
+  const city = world.getCity(owner);
+  if (!city || city.kingdomId !== kingdom.id) return false;
+  return godShrinkCityTile(world, city, tileIndex);
+}
+
+export const GODBOX = {
+  spawnPeople: godSpawnPeople,
+  blessHarvest: godBlessHarvest,
+  blessPeace: godBlessPeace,
+  blessInspiration: godBlessInspiration,
+  expandCityTile: godExpandCityTile,
+  shrinkCityTile: godShrinkCityTile,
+  splitCity: godSplitCity,
+  transferCity: godTransferCity,
+  moveCapital: godMoveCapital,
+  foundCity: godFoundCity,
+  colonize: godColonize,
+  assignKing: godAssignKing,
+  assignLord: godAssignLord,
+  designateHeir: godDesignateHeir,
+  setRoyalClan: godSetRoyalClan,
+  createClan: godCreateClan,
+  addToClan: godAddToClan,
+  setClanSuccessionLaw: godSetClanSuccessionLaw,
+  setBloodline: godSetBloodline,
+  setKingdomSuccessionLaw: godSetKingdomSuccessionLaw,
+  instigateRebellion: godInstigateRebellion,
+  alliance: godAlliance,
+  dissolveAlliance: godDissolveAlliance,
+  setVassal: godSetVassal,
+  releaseVassal: godReleaseVassal,
+  enfeoff: godEnfeoff,
+  forcePeace: godForcePeace,
+  ceasefire: godCeasefire,
+  coup: godCoup,
+  personalUnion: godPersonalUnion,
+  commandArmy: godCommandArmy,
+  setArmyFormation: godSetArmyFormation,
+  setRaceLaw: godSetRaceLaw,
+  resetRaceLaws: godResetRaceLaws,
+  setKingdomStage: godSetKingdomStage,
+  setKingdomColor: godSetKingdomColor,
+  renameKingdom: godRenameKingdom,
+  renameCity: godRenameCity,
+  renameClan: godRenameClan,
+  renamePerson: godRenamePerson,
+  setPersonTitle: godSetPersonTitle,
+  expandKingdomTile: godExpandKingdomTile,
+  shrinkKingdomTile: godShrinkKingdomTile,
+};

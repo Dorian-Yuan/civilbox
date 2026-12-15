@@ -1,0 +1,709 @@
+// 战役模拟：军队由个体点组成，不区分兵种；战力由每个人的属性/天赋、将领、阵型与局部遭遇决定
+// 局部以少胜多的可能来自：方阵内个体集中、长蛇阵只能逐段接敌、局部人数差导致士气崩溃
+import { baseBattleStats } from '../entities/person.js';
+import { techsUnlockedEffects } from '../data/techs.js';
+import { formationOffsets, placeOffsets, FORMATIONS } from './formation.js';
+import { killPerson } from './lifecycle.js';
+import { logEvent } from './events.js';
+import { clamp } from '../core/util.js';
+
+function sideMeta(world, army) {
+  const k = world.getKingdom(army.kingdomId);
+  const eff = techsUnlockedEffects(k?.techs || []);
+  const home = world.getCity(army.homeCityId);
+  const quality = home?.local?.armyQuality || 0;
+  const smith = home?.local?.armyAtk || 0;
+  const leaderP = army.leaderId ? world.getPerson(army.leaderId) : null;
+  return {
+    armyId: army.id,
+    kingdomId: k?.id || 0,
+    kingdomName: k?.name || '无主',
+    color: k?.color || '#888888',
+    leaderPid: leaderP?.id || null,
+    leaderName: leaderP?.name || '无将',
+    leaderWu: leaderP?.attr.wu || 40,
+    leaderZhi: leaderP?.attr.zhi || 40,
+    formation: army.formation || 'block',
+    eff, quality, smith,
+  };
+}
+
+function buildBattleUnits(world, army, sideIndex, centerX, centerY, angle, meta, offsets) {
+  const n = army.units.length;
+  const placed = placeOffsets(offsets, centerX, centerY, angle, 0.25, world.rng);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const au = army.units[i];
+    const p = world.getPerson(au.pid);
+    if (!p || !p.alive) continue;
+    const base = baseBattleStats(world, p);
+    const isLeader = !!au.isLeader || meta.leaderPid === p.id;
+    const atk = base.atk * (1 + (meta.eff.armyAtkMul || 0) + meta.quality + meta.smith) * (isLeader ? 1.15 : 1);
+    const def = base.def * (1 + (meta.eff.armyDefMul || 0) + meta.quality * 0.5) * (isLeader ? 1.1 : 1);
+    const maxHp = Math.round(base.maxHp * 0.62 * (isLeader ? 1.3 : 1));
+    out.push({
+      pid: p.id,
+      side: sideIndex,
+      isLeader,
+      slot: offsets[i] ? { dx: offsets[i].dx, dy: offsets[i].dy } : { dx: 0, dy: 0 },
+      x: placed[i]?.x ?? centerX,
+      y: placed[i]?.y ?? centerY,
+      hp: maxHp,
+      maxHp,
+      atk,
+      def,
+      wu: p.attr.wu,
+      morale: FORMATIONS[army.formation || 'block']?.morale ?? 95,
+      cd: world.rng.range(0, 0.6),
+      state: 'fight', // fight | rout | dead | escaped
+      flash: 0,
+    });
+  }
+  return out;
+}
+
+export function armyDisplayName(world, army) {
+  if (!army) return '';
+  const k = world.getKingdom(army.kingdomId);
+  const leader = army.leaderId ? world.getPerson(army.leaderId) : null;
+  const kindName = army.kind === 'garrison' ? '守军' : (leader ? `${leader.name}军` : '征军');
+  return `${k?.name || ''}·${kindName}`;
+}
+
+/** 开始战役 */
+export function startBattle(world, armyA, armyB, opts = {}) {
+  if (!armyA || !armyB || !armyA.alive || !armyB.alive) return null;
+  if (armyA.id === armyB.id) return null;
+  if (armyA.battleId || armyB.battleId) return null;
+  if (!armyA.units.length || !armyB.units.length) return null;
+  const rng = world.rng;
+
+  // 阵型按“前锋线相距约 1.1 格”布置：长蛇等纵深不会绕过对方，只会以正面接敌
+  const offsA = formationOffsets(armyA.units.length, armyA.formation || 'block');
+  const offsB = formationOffsets(armyB.units.length, armyB.formation || 'block');
+  const extent = (offs) => offs.reduce((m, o) => Math.max(m, o.dy), 0);
+  const maxDyA = extent(offsA);
+  const maxDyB = extent(offsB);
+  let mx0 = (armyA.x + armyB.x) / 2;
+  let my0 = (armyA.y + armyB.y) / 2;
+  // 战场中心若落在山脉/深水，挪到最近的可行走陆地
+  {
+    const mw = world.map.width;
+    const mh = world.map.height;
+    const cx0 = Math.max(0, Math.min(mw - 1, Math.floor(mx0)));
+    const cy0 = Math.max(0, Math.min(mh - 1, Math.floor(my0)));
+    const okTile = (i) => world.map.main[i] >= 3 && world.map.main[i] <= 6;
+    if (!okTile(cy0 * mw + cx0)) {
+      let found = false;
+      for (let r = 1; r <= 9 && !found; r++) {
+        for (let dy = -r; dy <= r && !found; dy++) {
+          for (let dx = -r; dx <= r && !found; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+            const nx = cx0 + dx;
+            const ny = cy0 + dy;
+            if (nx < 0 || ny < 0 || nx >= mw || ny >= mh) continue;
+            if (okTile(ny * mw + nx)) {
+              mx0 = nx + 0.5;
+              my0 = ny + 0.5;
+              found = true;
+            }
+          }
+        }
+      }
+    }
+  }
+  let d = Math.hypot(armyB.x - armyA.x, armyB.y - armyA.y);
+  let ux = 0;
+  let uy = 1;
+  if (d > 0.01) { ux = (armyB.x - armyA.x) / d; uy = (armyB.y - armyA.y) / d; }
+  const gap = 1.1;
+  const ax = mx0 - ux * (gap + maxDyA);
+  const ay = my0 - uy * (gap + maxDyA);
+  const bx = mx0 + ux * (gap + maxDyB);
+  const by = my0 + uy * (gap + maxDyB);
+  const angleA = Math.atan2(by - ay, bx - ax);
+  const angleB = angleA + Math.PI;
+  const metaA = sideMeta(world, armyA);
+  const metaB = sideMeta(world, armyB);
+  const unitsA = buildBattleUnits(world, armyA, 0, ax, ay, angleA, metaA, offsA);
+  const unitsB = buildBattleUnits(world, armyB, 1, bx, by, angleB, metaB, offsB);
+  if (!unitsA.length || !unitsB.length) return null;
+
+  armyA.x = ax; armyA.y = ay;
+  armyB.x = bx; armyB.y = by;
+  const battle = {
+    id: world.nextId('battle'),
+    aId: armyA.id,
+    bId: armyB.id,
+    cityId: opts.cityId || null,
+    ax, ay, bx, by,
+    centerX: (ax + bx) / 2,
+    centerY: (ay + by) / 2,
+    time: 0,
+    active: true,
+    sides: [
+      { ...metaA, startCount: unitsA.length, startSize: unitsA.length, angle: angleA, anchorX: ax, anchorY: ay },
+      { ...metaB, startCount: unitsB.length, startSize: unitsB.length, angle: angleB, anchorX: bx, anchorY: by },
+    ],
+    units: [...unitsA, ...unitsB],
+    wounds: [],
+  };
+  world.battles.push(battle);
+  world.battleById?.set(battle.id, battle);
+  armyA.state = 'fighting';
+  armyA.battleId = battle.id;
+  armyB.state = 'fighting';
+  armyB.battleId = battle.id;
+  const place = opts.cityId ? (world.getCity(opts.cityId)?.name || '城下') : '野外';
+  logEvent(world, {
+    type: 'battle',
+    title: '两军对垒',
+    text: `${armyDisplayName(world, armyA)}与${armyDisplayName(world, armyB)}在${place}列阵，战端遂启。`,
+    refs: { battleId: battle.id, kingdomId: metaA.kingdomId },
+    importance: 1,
+  });
+  world.emit('battleStart', battle);
+  return battle;
+}
+
+/** 每帧/定时推进所有战役；dt 为秒（战斗时间） */
+export function updateBattles(world, dt) {
+  if (!world.battles?.length) return;
+  const step = clamp(dt, 0.001, 0.08);
+  for (const battle of world.battles.slice()) {
+    if (battle.active) stepBattle(world, battle, step);
+  }
+}
+
+const CELL = 2.0;
+function cellKey(x, y) {
+  return (Math.floor(x / CELL) + 1024) * 4096 + (Math.floor(y / CELL) + 1024);
+}
+
+function forEachNear(grid, x, y, radius, fn) {
+  const x0 = Math.floor((x - radius) / CELL);
+  const x1 = Math.floor((x + radius) / CELL);
+  const y0 = Math.floor((y - radius) / CELL);
+  const y1 = Math.floor((y + radius) / CELL);
+  for (let cy = y0; cy <= y1; cy++) {
+    for (let cx = x0; cx <= x1; cx++) {
+      const arr = grid.get((cx + 1024) * 4096 + (cy + 1024));
+      if (arr) for (const u of arr) fn(u);
+    }
+  }
+}
+
+function stepBattle(world, battle, dt) {
+  const rng = world.rng;
+  const units = battle.units;
+  battle.time += dt;
+  const map = world.map;
+  const w = map.width;
+  const h = map.height;
+
+  let aliveCount = [0, 0];
+  let fighting = [0, 0];
+  let sumX = [0, 0];
+  let sumY = [0, 0];
+  const leaderPos = [null, null];
+  for (const u of units) {
+    if (u.state === 'fight' || u.state === 'rout') {
+      aliveCount[u.side]++;
+      sumX[u.side] += u.x;
+      sumY[u.side] += u.y;
+      if (u.state === 'fight') fighting[u.side]++;
+    }
+    if (u.isLeader && u.state === 'fight') leaderPos[u.side] = u;
+  }
+  if (!aliveCount[0] || !aliveCount[1]) {
+    endBattle(world, battle, aliveCount[0] ? 0 : 1);
+    return;
+  }
+
+  // 空间网格
+  const grid = new Map();
+  for (const u of units) {
+    if (u.state !== 'fight' && u.state !== 'rout') continue;
+    const key = cellKey(u.x, u.y);
+    let arr = grid.get(key);
+    if (!arr) { arr = []; grid.set(key, arr); }
+    arr.push(u);
+  }
+
+  const cohesionOf = (side) => (FORMATIONS[battle.sides[side].formation]?.cohesion ?? 0.4);
+  const centroid = (side) => ({ x: sumX[side] / aliveCount[side], y: sumY[side] / aliveCount[side] });
+
+  // —— 阵型锚点：两军接战后停驻；当前排阵亡出现空隙时，全阵缓步向前填补 ——
+  const CONTACT_DIST = 1.32;
+  const advSpeed = { block: 0.55, line: 0.45, column: 0.62, wedge: 0.58, circle: 0.32 };
+  const anchorInfo = [0, 1].map((si) => {
+    const side = battle.sides[si];
+    return { ax: side.anchorX, ay: side.anchorY, speed: advSpeed[side.formation] ?? 0.36 };
+  });
+  if (fighting[0] > 0 && fighting[1] > 0) {
+    let minDist = Infinity;
+    for (const u of units) {
+      if (u.state !== 'fight') continue;
+      forEachNear(grid, u.x, u.y, 2.4, (o) => {
+        if (o.side === u.side || o.state !== 'fight') return;
+        const d = Math.hypot(o.x - u.x, o.y - u.y);
+        if (d < minDist) minDist = d;
+      });
+      if (minDist <= CONTACT_DIST) break;
+    }
+    if (minDist > CONTACT_DIST) {
+      for (const si of [0, 1]) {
+        const own = anchorInfo[si];
+        const enemy = anchorInfo[1 - si];
+        const dx = enemy.ax - own.ax;
+        const dy = enemy.ay - own.ay;
+        const d = Math.hypot(dx, dy) || 1;
+        const step = own.speed * dt;
+        own.ax += (dx / d) * step;
+        own.ay += (dy / d) * step;
+      }
+    }
+  }
+  for (const si of [0, 1]) {
+    battle.sides[si].anchorX = anchorInfo[si].ax;
+    battle.sides[si].anchorY = anchorInfo[si].ay;
+  }
+
+  for (const u of units) {
+    if (u.state === 'dead' || u.state === 'escaped') continue;
+    if (u.flash > 0) u.flash = Math.max(0, u.flash - dt);
+
+    if (u.state === 'rout') {
+      // 溃兵向远离敌军方向逃散
+      const ec = centroid(1 - u.side);
+      let dx = u.x - ec.x;
+      let dy = u.y - ec.y;
+      const d = Math.hypot(dx, dy) || 1;
+      dx = dx / d; dy = dy / d;
+      const sp = 1.45;
+      u.x = clamp(u.x + dx * sp * dt, 0.5, w - 0.5);
+      u.y = clamp(u.y + dy * sp * dt, 0.5, h - 0.5);
+      if (Math.hypot(u.x - battle.centerX, u.y - battle.centerY) > 14) u.state = 'escaped';
+      continue;
+    }
+
+    if (u.cd > 0) u.cd -= dt;
+
+    // 搜索最近敌人与局部人数
+    let nearest = null;
+    let nd = Infinity;
+    let localAlly = 0;
+    let localEnemy = 0;
+    forEachNear(grid, u.x, u.y, 6.5, (o) => {
+      if (o === u || o.state === 'dead' || o.state === 'escaped') return;
+      const ddx = o.x - u.x;
+      const ddy = o.y - u.y;
+      const dd = ddx * ddx + ddy * ddy;
+      if (o.side === u.side) {
+        if (o.state === 'fight' && dd <= 2.6 * 2.6) localAlly++;
+      } else {
+        if (dd <= 2.6 * 2.6) localEnemy++;
+        if (o.state === 'fight' && dd < nd) { nd = dd; nearest = o; }
+      }
+    });
+
+    const sideMeta = battle.sides[u.side];
+    const anchor = anchorInfo[u.side];
+    const cosA = Math.cos(sideMeta.angle);
+    const sinA = Math.sin(sideMeta.angle);
+    const slot = u.slot || { dx: 0, dy: 0 };
+    // 阵型槽位世界坐标：横向 (-sin, cos)*dx + 纵深 (cos, sin)*dy
+    const desiredX = anchor.ax + slot.dx * -sinA + slot.dy * cosA;
+    const desiredY = anchor.ay + slot.dx * cosA + slot.dy * sinA;
+    const targetDist = nearest ? Math.hypot(nearest.x - u.x, nearest.y - u.y) : Infinity;
+    const attackRange = 1.45;
+
+    // 移动向量：以守住阵型槽位为主，长蛇/横阵的形状得以保持（只会以前锋接敌）
+    let mvx = 0;
+    let mvy = 0;
+    const coh = cohesionOf(u.side);
+    const sdx = desiredX - u.x;
+    const sdy = desiredY - u.y;
+    const sdist = Math.hypot(sdx, sdy) || 1;
+    if (sdist > 0.08) {
+      mvx += (sdx / sdist) * (0.55 + coh * 0.55);
+      mvy += (sdy / sdist) * (0.55 + coh * 0.55);
+    }
+    if (nearest && targetDist > attackRange * 0.9) {
+      const sway = 0.7;
+      mvx += ((nearest.x - u.x) / targetDist) * sway;
+      mvy += ((nearest.y - u.y) / targetDist) * sway;
+    }
+    // 体积分离：友军间避免挤叠，敌我之间不可穿透
+    forEachNear(grid, u.x, u.y, 0.55, (o) => {
+      if (o === u || o.state === 'dead' || o.state === 'escaped') return;
+      const ddx = u.x - o.x;
+      const ddy = u.y - o.y;
+      const dd = Math.hypot(ddx, ddy);
+      if (dd > 0.001 && dd < 0.5) {
+        const friendly = o.side === u.side;
+        if (!friendly && dd >= 0.42) return;
+        const push = (0.5 - dd) * (friendly ? 1.8 : 1.2);
+        mvx += (ddx / dd) * push;
+        mvy += (ddy / dd) * push;
+      }
+    });
+
+    const mvLen = Math.hypot(mvx, mvy);
+    if (mvLen > 0.01) {
+      let sp = 1.5;
+      const k = world.getKingdom(battle.sides[u.side].kingdomId);
+      if (k && (k.techs || []).includes('tactics')) sp *= 1.02;
+      const nx = u.x + (mvx / mvLen) * sp * dt;
+      const ny = u.y + (mvy / mvLen) * sp * dt;
+      const ti = Math.floor(ny) * w + Math.floor(nx);
+      if (nx > 0.4 && ny > 0.4 && nx < w - 0.4 && ny < h - 0.4 && map.main[ti] !== 7) {
+        u.x = nx;
+        u.y = ny;
+      } else {
+        // 贴边滑行
+        const nx2 = u.x + (mvx / mvLen) * sp * dt;
+        const ti2 = Math.floor(u.y) * w + Math.floor(nx2);
+        if (map.main[ti2] !== 7) u.x = clamp(nx2, 0.4, w - 0.4);
+      }
+    }
+
+    // 攻击
+    if (nearest && targetDist <= attackRange && u.cd <= 0) {
+      u.cd = 0.85 + rng.range(-0.12, 0.12);
+      const lpAtk = leaderPos[u.side];
+      const inAuraAtk = lpAtk && lpAtk !== u && Math.hypot(lpAtk.x - u.x, lpAtk.y - u.y) <= 7;
+      let atkMul = 1;
+      if (inAuraAtk) {
+        const meta = battle.sides[u.side];
+        atkMul += 0.08 + meta.leaderWu * 0.0022;
+      }
+      const dmg = Math.max(1, (u.atk * atkMul * 1.15 - nearest.def * 0.3) * rng.range(0.85, 1.15));
+      nearest.hp -= dmg;
+      nearest.flash = 0.18;
+      u.morale = clamp(u.morale + 0.3, 0, 100);
+      if (nearest.hp <= 0 && nearest.state !== 'dead') {
+        nearest.state = 'dead';
+        const p = world.getPerson(nearest.pid);
+        if (p) {
+          killPerson(world, p, '阵亡', { silent: true });
+        }
+        battle.sides[nearest.side].dead = (battle.sides[nearest.side].dead || 0) + 1;
+        // 附近友军见同伴阵亡而丧气，敌军则士气一振
+        forEachNear(grid, nearest.x, nearest.y, 3.5, (o) => {
+          if (o === nearest || o.state !== 'fight') return;
+          if (o.side === nearest.side) o.morale = clamp(o.morale - 8.0, 0, 100);
+          else o.morale = clamp(o.morale + 2.5, 0, 100);
+        });
+        // 全军闻丧：同侧所有仍在奋战者士气微挫；敌方则士气小振
+        for (const o of units) {
+          if (o.state !== 'fight') continue;
+          if (o.side === nearest.side) o.morale = clamp(o.morale - 0.45, 0, 100);
+          else o.morale = clamp(o.morale + 0.35, 0, 100);
+        }
+        if (nearest.isLeader) {
+          logEvent(world, {
+            type: 'battle',
+            title: '将星陨落',
+            text: `${battle.sides[nearest.side].leaderName}战死阵中，${battle.sides[nearest.side].kingdomName}军士气大挫。`,
+            refs: { battleId: battle.id, kingdomId: battle.sides[nearest.side].kingdomId, personId: nearest.pid },
+            importance: 2,
+          });
+          for (const o of units) {
+            if (o.side === nearest.side && (o.state === 'fight' || o.state === 'rout')) {
+              o.morale = clamp(o.morale - 26, 0, 100);
+              if (o.state === 'fight' && o.morale <= 0) o.state = 'rout';
+            }
+          }
+        }
+      }
+    }
+
+    // 士气：局部劣势、友军伤亡、主将存亡都会影响
+    if (u.state === 'fight') {
+      let md = 0;
+      const lp = leaderPos[u.side];
+      const diff = localEnemy - localAlly;
+      if (diff > 0) md -= (1.1 + 0.85 * diff) * dt;
+      if (localEnemy >= 3 && localEnemy >= localAlly * 1.6) md -= 2.0 * dt;
+      if (localAlly > localEnemy + 0.5) md += 0.4 * dt;
+      const inAura = lp && Math.hypot(lp.x - u.x, lp.y - u.y) <= 7;
+      if (inAura) md += 0.4 * dt;
+      else md -= 0.35 * dt;
+      const ratio = fighting[u.side] / Math.max(1, fighting[1 - u.side]);
+      if (ratio < 0.62) md -= 0.75 * dt;
+      if (u.hp / u.maxHp < 0.35) md -= 0.8 * dt;
+      if (u.isLeader) md += 0.25 * dt;
+      u.morale = clamp(u.morale + md, 0, 100);
+      if (u.morale <= 0) {
+        u.state = 'rout';
+        battle.sides[u.side].routed = (battle.sides[u.side].routed || 0) + 1;
+        // 邻近友军见之丧胆，全军亦为之一沮
+        forEachNear(grid, u.x, u.y, 3.2, (o) => {
+          if (o !== u && o.side === u.side && o.state === 'fight') o.morale = clamp(o.morale - 3.5, 0, 100);
+        });
+        for (const o of units) {
+          if (o !== u && o.side === u.side && o.state === 'fight') o.morale = clamp(o.morale - 1.6, 0, 100);
+        }
+      }
+    }
+  }
+
+  // 重新统计
+  let f0 = 0;
+  let f1 = 0;
+  let e0 = 0;
+  let e1 = 0;
+  for (const u of units) {
+    if (u.state === 'fight') {
+      if (u.side === 0) f0++; else f1++;
+      if (u.side === 0) e0++; else e1++;
+    } else if (u.state === 'rout') {
+      if (u.side === 0) e0 += 0.25; else e1 += 0.25;
+    }
+  }
+  const timeout = battle.time > 50;
+  if (f0 === 0 || f1 === 0 || timeout) {
+    let winner = e0 >= e1 ? 0 : 1;
+    if (f0 === 0 && f1 === 0) winner = e0 >= e1 ? 0 : 1;
+    endBattle(world, battle, winner, timeout ? 'timeout' : 'rout');
+  }
+}
+
+/** 结束战役：结算伤亡、撤退、战报与战争分数 */
+export function endBattle(world, battle, winnerSide, reason = '') {
+  if (!battle.active) return;
+  battle.active = false;
+  const idx = world.battles.indexOf(battle);
+  if (idx >= 0) world.battles.splice(idx, 1);
+  world.battleById?.delete(battle.id);
+
+  const sideKingdoms = [battle.sides[0].kingdomId, battle.sides[1].kingdomId];
+  const dead = [0, 0];
+  const routed = [0, 0];
+  const seenDead = new Set();
+  for (const u of battle.units) {
+    if (u.state === 'dead') {
+      if (!seenDead.has(u.pid)) {
+        seenDead.add(u.pid);
+        dead[u.side]++;
+      }
+    } else if (u.state === 'rout' || u.state === 'escaped') routed[u.side]++;
+  }
+  // 同步双方军队
+  for (let si = 0; si < 2; si++) {
+    const meta = battle.sides[si];
+    const army = world.getArmy(meta.armyId);
+    if (!army || !army.alive) continue;
+    army.x = battle.sides[si].anchorX ?? army.x;
+    army.y = battle.sides[si].anchorY ?? army.y;
+    army.units = army.units.filter((au) => {
+      const p = world.getPerson(au.pid);
+      return p && p.alive;
+    });
+    army.battleId = null;
+    const won = winnerSide === si;
+    if (won) {
+      if (army.kind === 'garrison') {
+        army.state = 'garrison';
+        army.objective = 'garrison';
+        army.targetCityId = null;
+      } else {
+        army.state = 'idle';
+        army.objective = 'defend';
+      }
+    } else {
+      if (army.kind === 'garrison') {
+        // 守军溃败：解散守军（幸存者回归平民）
+        for (const au of army.units) {
+          const p = world.getPerson(au.pid);
+          if (p) {
+            p.armyId = null;
+            if (!['king', 'lord', 'heir', 'general'].includes(p.role)) p.role = 'citizen';
+          }
+        }
+        army.units = [];
+        army.alive = false;
+        army.state = 'routed';
+        removeArmy(world, army);
+      } else {
+        // 征军败退：退回本国都城/最近城市
+        army.state = 'marching';
+        army.objective = 'return';
+        const k = world.getKingdom(army.kingdomId);
+        const homeCity = world.getCity(k?.capitalCityId) || world.getCity(army.homeCityId);
+        if (homeCity && homeCity.alive && k && k.alive) {
+          const path = findRetreatPath(world, army, homeCity.center);
+          if (path && path.length) {
+            army.path = path;
+            army.pathIdx = 1;
+            army.targetCityId = homeCity.id;
+          } else {
+            disbandArmy(world, army);
+            continue;
+          }
+        } else {
+          disbandArmy(world, army);
+          continue;
+        }
+      }
+    }
+    // 将领阵亡：从幸存者中推举新将
+    const leader = army.leaderId ? world.getPerson(army.leaderId) : null;
+    if (army.units.length && (!leader || !leader.alive)) {
+      const living = army.units.map((au) => world.getPerson(au.pid)).filter((p) => p && p.alive);
+      if (living.length) {
+        living.sort((a, b) => b.attr.wu + b.attr.jian - (a.attr.wu + a.attr.jian));
+        const next = living[0];
+        for (const au of army.units) au.isLeader = au.pid === next.id;
+        army.leaderId = next.id;
+        next.notable = true;
+        if (!['king', 'lord', 'heir'].includes(next.role)) next.role = 'general';
+      } else {
+        army.leaderId = null;
+      }
+    }
+    if (army.kind === 'field' && army.units.length === 0) {
+      removeArmy(world, army);
+      continue;
+    }
+    if (army.kind === 'field' && !army.leaderId) {
+      // 无将之军
+      if (army.units.length < 3) {
+        disbandArmy(world, army);
+        continue;
+      }
+    }
+  }
+
+  // 战报
+  const metaA = battle.sides[0];
+  const metaB = battle.sides[1];
+  const kA = world.getKingdom(metaA.kingdomId);
+  const kB = world.getKingdom(metaB.kingdomId);
+  const winnerMeta = battle.sides[winnerSide];
+  const loserMeta = battle.sides[1 - winnerSide];
+  const winnerK = winnerSide === 0 ? kA : kB;
+  const loserK = winnerSide === 0 ? kB : kA;
+  const city = battle.cityId ? world.getCity(battle.cityId) : null;
+  const place = city ? city.name : '野外';
+  const report = {
+    id: battle.id,
+    warId: null,
+    year: world.year,
+    month: world.month,
+    day: world.day,
+    cityId: battle.cityId,
+    x: Math.round(battle.centerX),
+    y: Math.round(battle.centerY),
+    place,
+    sides: [
+      { armyId: metaA.armyId, kingdomId: metaA.kingdomId, kingdomName: metaA.kingdomName, color: metaA.color, leaderName: metaA.leaderName, start: metaA.startSize, dead: dead[0] },
+      { armyId: metaB.armyId, kingdomId: metaB.kingdomId, kingdomName: metaB.kingdomName, color: metaB.color, leaderName: metaB.leaderName, start: metaB.startSize, dead: dead[1] },
+    ],
+    winnerSide,
+    winnerKingdomId: winnerK?.id || 0,
+    winnerName: winnerK?.name || '',
+    loserName: loserK?.name || '',
+    duration: Math.round(battle.time * 10) / 10,
+    reason,
+  };
+
+  // 关联战争：更新战争分数与伤亡
+  let war = null;
+  if (kA && kB && kA.id !== kB.id) {
+    for (const w of world.wars) {
+      if (!w.active) continue;
+      const aIn = w.attackers.includes(kA.id) || w.defenders.includes(kA.id);
+      const bIn = w.attackers.includes(kB.id) || w.defenders.includes(kB.id);
+      const kaAtt = w.attackers.includes(kA.id);
+      const kaDef = w.defenders.includes(kA.id);
+      const kbAtt = w.attackers.includes(kB.id);
+      const kbDef = w.defenders.includes(kB.id);
+      if ((kaAtt && kbDef) || (kaDef && kbAtt)) { war = w; break; }
+    }
+  }
+  if (war) {
+    report.warId = war.id;
+    war.battles.push(report);
+    war.casualties[kA.id] = (war.casualties[kA.id] || 0) + dead[0];
+    war.casualties[kB.id] = (war.casualties[kB.id] || 0) + dead[1];
+    const kaIsAttacker = war.attackers.includes(kA.id);
+    const winnerIsA = winnerSide === 0;
+    const winnerIsAttacker = winnerIsA ? kaIsAttacker : !kaIsAttacker;
+    const delta = 6 + Math.min(6, Math.abs(dead[0] - dead[1]) * 0.15);
+    war.score = clamp((war.score || 0) + (winnerIsAttacker ? delta : -delta), -120, 120);
+  }
+  // 君主治世统计
+  const wk = winnerK;
+  const lk = loserK;
+  if (wk && wk.reign) wk.reign.battlesWon = (wk.reign.battlesWon || 0) + 1;
+  if (lk && lk.reign) lk.reign.battlesLost = (lk.reign.battlesLost || 0) + 1;
+
+  if (!world.history.battles) world.history.battles = [];
+  world.history.battles.push(report);
+
+  logEvent(world, {
+    type: 'battle',
+    title: '战役',
+    text: `${winnerK ? winnerK.name : winnerMeta.kingdomName}与${loserK ? loserK.name : loserMeta.kingdomName}战于${place}：${winnerMeta.leaderName}所部获胜，双方阵亡 ${dead[0]} / ${dead[1]} 人。`,
+    refs: { battleId: battle.id, warId: war?.id, kingdomId: winnerK?.id },
+    importance: 2,
+  });
+  world.emit('battleEnd', report);
+}
+
+function findRetreatPath(world, army, targetTile) {
+  const map = world.map;
+  const sx = clamp(Math.round(army.x), 0, map.width - 1);
+  const sy = clamp(Math.round(army.y), 0, map.height - 1);
+  const startTile = sy * map.width + sx;
+  // 找附近可走格
+  let st = startTile;
+  if (!(map.main[st] >= 3 && map.main[st] <= 6)) {
+    let best = -1;
+    let bd = 1e9;
+    for (let dy = -3; dy <= 3; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        const nx = sx + dx;
+        const ny = sy + dy;
+        if (nx < 0 || ny < 0 || nx >= map.width || ny >= map.height) continue;
+        const i = ny * map.width + nx;
+        if (map.main[i] < 3 || map.main[i] > 6) continue;
+        const d = dx * dx + dy * dy;
+        if (d < bd) { bd = d; best = i; }
+      }
+    }
+    if (best >= 0) st = best;
+  }
+  const k = world.getKingdom(army.kingdomId);
+  const allowSea = !!(k && (k.techs || []).includes('sailing'));
+  // 动态引入避免循环依赖问题（pathfinding 无循环）
+  return findPathLocal(map, st, targetTile, allowSea);
+}
+
+import { findPath } from '../world/pathfinding.js';
+function findPathLocal(map, a, b, allowSea) {
+  const r = findPath(map, a, b, { allowSea, maxCost: 200, maxExpand: 8000 });
+  return r?.path || null;
+}
+
+export function removeArmy(world, army) {
+  army.alive = false;
+  const i = world.armies.indexOf(army);
+  if (i >= 0) world.armies.splice(i, 1);
+  world.armyById?.delete(army.id);
+}
+
+export function disbandArmy(world, army) {
+  if (!army) return;
+  for (const au of army.units) {
+    const p = world.getPerson(au.pid);
+    if (p && p.alive) {
+      p.armyId = null;
+      if (!['king', 'lord', 'heir'].includes(p.role)) p.role = 'citizen';
+    }
+  }
+  army.units = [];
+  removeArmy(world, army);
+}

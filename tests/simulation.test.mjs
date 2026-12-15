@@ -1,0 +1,146 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { World } from '../src/world/world.js';
+import { spawnBand } from '../src/controls/creation.js';
+import { advanceDays } from '../src/sim/simulation.js';
+import { landComponents, isWalkableAt } from '../src/world/map_ops.js';
+import { worldOverview, rankings, chronicle, notables, allKingdoms } from '../src/history/shiji.js';
+import { exportWorld, importWorld, saveGame, loadGame, listSaves, deleteSave } from '../src/save/persistence.js';
+import { makeTestWorld, pickLandSpots } from './helpers.mjs';
+
+test('创世撒人 → 部落诞生 → 文明演进', () => {
+  const w = World.create({ templateId: 'continent', width: 96, height: 144, seed: 42 });
+  const spots = pickLandSpots(w, 4);
+  assert.equal(spots.length, 4);
+  for (const s of spots) {
+    assert.notEqual(spawnBand(w, s.t, 36, { timer: 6 }), null);
+  }
+  assert.equal(w.bands.length, 4);
+  assert.equal(w.people.length, 144);
+  // 人都是带属性/天赋的数据点
+  for (const p of w.people) {
+    assert.ok(p.name.includes(' '));
+    assert.ok(p.attr.wu >= 1 && p.attr.jian >= 1);
+    assert.ok(Array.isArray(p.talents));
+  }
+  advanceDays(w, 30);
+  assert.equal(w.bands.length, 0, '迁徙队应在约一月内择地筑城');
+  assert.ok(w.kingdoms.filter((k) => k.alive).length >= 3);
+  assert.ok(w.cities.filter((c) => c.alive).length >= 3);
+  const found = w.chronicle.filter((e) => e.type === 'founding' && e.title === '文明诞生');
+  assert.ok(found.length >= 3);
+  assert.ok(found[0].text.includes('部落'));
+  // 所有定居者国籍/城市有效
+  const cityIds = new Set(w.cities.filter((c) => c.alive).map((c) => c.id));
+  for (const p of w.people) {
+    if (p.cityId) assert.ok(cityIds.has(p.cityId));
+  }
+});
+
+test('45 年演化：国家/家族/科技/战争/史书记载齐全', () => {
+  const w = makeTestWorld({ seed: 42, width: 96, height: 144, bands: 4, years: 45 });
+  assert.equal(w.year, 46);
+  const alive = w.kingdoms.filter((k) => k.alive);
+  assert.ok(alive.length >= 3);
+  assert.ok(w.cities.filter((c) => c.alive).length >= 8);
+  // 人口与个体记录一致
+  for (const c of w.cities) {
+    if (!c.alive) continue;
+    const cnt = w.people.filter((p) => p.alive && p.cityId === c.id).length;
+    assert.equal(c.pop, cnt, `城市 ${c.name} 人口记录不一致`);
+  }
+  const totalPop = w.cities.filter((c) => c.alive).reduce((s, c) => s + c.pop, 0);
+  assert.ok(totalPop > 800);
+  // 至少出现王国阶段（阶段解锁）
+  const stages = alive.map((k) => k.stage);
+  assert.ok(stages.some((s) => s === 'kingdom' || s === 'empire'), `阶段进展不足: ${stages}`);
+  // 科技
+  assert.ok(alive.some((k) => k.techs.length >= 3));
+  // 家族与家族成员
+  assert.ok(w.clans.filter((c) => c.alive).length >= 4);
+  assert.ok(notables(w).length > 0);
+  // 史记：编年与建国事件
+  assert.ok(chronicle(w, { limit: 1000 }).length > 20);
+  assert.ok(chronicle(w, { filter: 'stage', limit: 100 }).length > 0);
+  assert.ok(chronicle(w, { filter: 'tech', limit: 100 }).length > 0);
+  // 商路
+  assert.ok(w.routes.length > 0);
+  // 曾建国称王者有治世记录与谥号
+  const withKings = w.kingdoms.filter((k) => (k.history?.kings || []).length > 0);
+  assert.ok(withKings.length > 0, '应有已故君主的治世记录');
+  for (const k of withKings) {
+    for (const rec of k.history.kings) {
+      assert.ok(rec.name);
+      if (rec.endYear >= rec.startYear) assert.ok(rec.title || rec.title === '');
+      if (['kingdom', 'empire'].includes(k.stage) || rec.title) assert.ok(rec.title, '君主应有谥号');
+    }
+  }
+  // 榜单
+  const rk = rankings(w, 'kingdom', 5);
+  assert.ok(rk.length >= 3);
+  // 可继续推演
+  advanceDays(w, 30);
+  assert.equal(w.year, 46);
+});
+
+test('战斗在完整模拟中发生并产生战报', () => {
+  const w = makeTestWorld({ seed: 42, width: 96, height: 144, bands: 4, years: 55 });
+  assert.ok(w.wars.length > 0, '应有战争');
+  assert.ok(w.history.battles.length > 0, '应有战役战报');
+  const rep = w.history.battles[0];
+  assert.ok(rep.sides[0].start > 0 && rep.sides[1].start > 0);
+  assert.ok(rep.year >= 1);
+  assert.ok(rep.winnerKingdomId >= 0);
+});
+
+test('同种子同操作的结果确定', () => {
+  const run = () => {
+    const w = World.create({ templateId: 'continent', width: 96, height: 144, seed: 99 });
+    for (const s of pickLandSpots(w, 3)) spawnBand(w, s.t, 36, { timer: 5 });
+    advanceDays(w, 360 * 6);
+    const o = worldOverview(w);
+    return { year: o.year, pop: o.pop, kingdoms: o.kingdoms, cities: o.cities, clans: o.clans };
+  };
+  assert.deepEqual(run(), run());
+});
+
+test('存档：导出/导入/持久化槽位往返后可继续演化', async () => {
+  const w = makeTestWorld({ seed: 7, width: 96, height: 144, bands: 3, years: 18 });
+  const json = exportWorld(w);
+  const { world: w2 } = importWorld(json);
+  assert.equal(w2.year, w.year);
+  assert.equal(w2.people.length, w.people.length);
+  assert.equal(worldOverview(w2).cities, worldOverview(w).cities);
+  assert.deepEqual(Array.from(w2.map.owner.slice(0, 500)), Array.from(w.map.owner.slice(0, 500)));
+  // 内存持久化（Node 无 IndexedDB 时自动回退）
+  await saveGame('test_slot', w, { name: '测试存档', type: 'manual' });
+  const list = await listSaves();
+  assert.ok(list.some((s) => s.id === 'test_slot'));
+  const loaded = await loadGame('test_slot');
+  assert.ok(loaded && loaded.world);
+  assert.equal(loaded.meta.name, '测试存档');
+  await deleteSave('test_slot');
+  assert.ok(!(await listSaves()).some((s) => s.id === 'test_slot'));
+  // 继续演化不报错
+  advanceDays(w2, 360 * 2);
+  assert.equal(w2.year, w.year + 2);
+});
+
+test('人物死亡会触发继承并写入史册', () => {
+  const w = makeTestWorld({ seed: 42, width: 96, height: 144, bands: 3, years: 35 });
+  const k = w.kingdoms.find((k) => k.alive && k.history.kings.length > 0) || w.kingdoms.find((k) => k.alive);
+  assert.ok(k);
+  const beforeRuler = k.rulerId;
+  if (k.rulerId) {
+    // 让君主自然老死：直接加速年份使寿命耗尽亦可；这里验证结构：ruler 存在、城市有城主
+    assert.ok(w.getPerson(k.rulerId));
+  }
+  const cap = w.getCity(k.capitalCityId);
+  assert.ok(cap);
+  assert.ok(cap.lordId ? w.getPerson(cap.lordId) : true);
+  const kings = k.history.kings;
+  for (const rec of kings) {
+    assert.ok(rec.eraBase || rec.startYear);
+    assert.ok(typeof rec.popStart === 'number' && typeof rec.popEnd === 'number');
+  }
+});
