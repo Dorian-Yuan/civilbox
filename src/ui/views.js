@@ -156,6 +156,7 @@ export function renderTopbar(app) {
         <button class="speed-btn play-btn ${paused ? 'paused' : ''}" data-action="toggle-pause" aria-label="${paused ? '继续' : '暂停'}">${icon(paused ? 'play' : 'pause')}</button>
         ${[1, 2, 4, 8].map((s) => `<button class="speed-btn ${!paused && speed === s ? 'active' : ''}" data-action="speed-set" data-speed="${s}">${s}x</button>`).join('')}
       </div>
+      <button class="wake-btn top-fab ${app.wakeRequested ? 'active' : ''}" data-action="toggle-wake" aria-label="屏幕常亮" aria-pressed="${app.wakeRequested ? 'true' : 'false'}" title="屏幕常亮：${app.wakeRequested ? '开' : '关'}">${icon('wake')}</button>
     </div>
     <div class="map-modes">
       ${[['political', '国家'], ['city', '城市'], ['clan', '家族'], ['alliance', '联盟'], ['terrain', '地形'], ['trade', '贸易'], ['war', '战争']].map(([id, name]) => `<button class="map-mode-btn ${app.ui.mapMode === id ? 'active' : ''}" data-action="map-mode" data-mode="${id}">${name}</button>`).join('')}

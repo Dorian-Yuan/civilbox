@@ -164,6 +164,10 @@ h1, h2, h3, h4, strong, b { font-weight: var(--fw-regular); }
 .speed-btn.play-btn { color: #f6e6bd; min-width: 34px; }
 .speed-btn.play-btn.paused { background: var(--c-gold); color: #2b1b10; }
 .speed-btn .ic { width: 14px; height: 14px; }
+.top-fab { width: 36px; height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.top-fab .ic { width: 18px; height: 18px; color: #dcbf87; }
+.wake-btn.active { background: var(--c-gold); color: #2b1b10; }
+.wake-btn.active .ic { color: #2b1b10; }
 .topbar .map-modes { width: 100%; box-sizing: border-box; align-self: stretch; display: flex; padding: 2px; gap: 2px; }
 .map-mode-btn { flex: 1 1 0; min-width: 0; border-radius: 0; height: 28px; padding: 0; color: #dcbf87; font-size: var(--fs-base); }
 .map-mode-btn.active { background: var(--c-gold); color: #2b1b10; }

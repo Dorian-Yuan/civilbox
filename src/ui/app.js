@@ -60,6 +60,9 @@ export class App {
     this.sheetKey = null;
     this._lastTap = { time: 0, x: 0, y: 0 };
     this._toastTimer = null;
+    this.wakeLock = null;
+    this.wakeRequested = false;
+    try { this.wakeRequested = localStorage.getItem('civilbox_wake') === '1'; } catch (e) { /* ignore */ }
     this._buildTools();
     this._bind();
     this.showStart();
@@ -84,6 +87,11 @@ export class App {
     document.addEventListener('click', (e) => this._onClick(e));
     document.addEventListener('input', (e) => this._onInput(e));
     document.addEventListener('change', (e) => this._onChange(e));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && this.wakeRequested && this.screen === 'game' && !this.wakeLock) {
+        this.acquireWakeLock();
+      }
+    });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         if (this.modal) this.modalCancel();
@@ -109,6 +117,7 @@ export class App {
   // ============================================================
   showStart() {
     this.screen = 'start';
+    this.releaseWakeLock();
     this.startEl.classList.remove('hidden');
     this.gameUi.classList.add('hidden');
     this.startEl.innerHTML = renderStart(this);
@@ -189,6 +198,72 @@ export class App {
       this.gameUi.classList.remove('creation-mode');
       this.renderAll();
     }
+    if (this.wakeRequested) this.acquireWakeLock();
+  }
+
+  // ------------------------------------------------------------
+  // 屏幕常亮（Screen Wake Lock API；iOS 16.4+ Safari/PWA 支持）
+  // ------------------------------------------------------------
+  _refreshWakeButton() {
+    const b = this.topbarEl?.querySelector('.wake-btn');
+    if (!b) return;
+    b.classList.toggle('active', !!this.wakeRequested);
+    b.title = `屏幕常亮：${this.wakeRequested ? '开' : '关'}`;
+    b.setAttribute('aria-pressed', this.wakeRequested ? 'true' : 'false');
+  }
+
+  async acquireWakeLock() {
+    if (!('wakeLock' in navigator)) return false;
+    try {
+      if (this.wakeLock) return true;
+      const sentinel = await navigator.wakeLock.request('screen');
+      this.wakeLock = sentinel;
+      try {
+        sentinel.addEventListener('release', () => {
+          if (this.wakeLock === sentinel) {
+            this.wakeLock = null;
+            this._refreshWakeButton();
+          }
+        });
+      } catch (e) { /* ignore */ }
+      this._refreshWakeButton();
+      return true;
+    } catch (e) {
+      this.wakeLock = null;
+      this._refreshWakeButton();
+      return false;
+    }
+  }
+
+  releaseWakeLock() {
+    if (this.wakeLock) {
+      try { this.wakeLock.release(); } catch (e) { /* ignore */ }
+      this.wakeLock = null;
+    }
+    this._refreshWakeButton();
+  }
+
+  toggleWakeLock() {
+    if (this.wakeRequested) {
+      this.wakeRequested = false;
+      try { localStorage.setItem('civilbox_wake', '0'); } catch (e) { /* ignore */ }
+      this.releaseWakeLock();
+      this.toast('屏幕常亮已关闭');
+      return;
+    }
+    if (!('wakeLock' in navigator)) { this.toast('当前浏览器不支持屏幕常亮'); return; }
+    this.wakeRequested = true;
+    try { localStorage.setItem('civilbox_wake', '1'); } catch (e) { /* ignore */ }
+    this.acquireWakeLock().then((ok) => {
+      if (ok) {
+        this.toast('屏幕常亮已开启');
+      } else {
+        this.wakeRequested = false;
+        try { localStorage.setItem('civilbox_wake', '0'); } catch (e) { /* ignore */ }
+        this.toast('屏幕常亮不可用（需 HTTPS 且系统支持）');
+        this._refreshWakeButton();
+      }
+    });
   }
 
   showEventBanner(e) {
@@ -1195,6 +1270,9 @@ export class App {
       // —— 顶栏/导航 ——
       case 'open-tab':
         this.openTab(ds.tab);
+        break;
+      case 'toggle-wake':
+        this.toggleWakeLock();
         break;
       case 'map-mode':
         this.ui.mapMode = ds.mode;
