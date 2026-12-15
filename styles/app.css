@@ -11,16 +11,11 @@
 }
 .start-wrap { max-width: var(--content-max); margin: 0 auto; padding: calc(var(--safe-top) + 28px) var(--sp-4) calc(var(--safe-bottom) + 32px); }
 .start-hero { text-align: center; margin-bottom: var(--sp-6); }
-.start-badge {
-  display: inline-flex; align-items: center; gap: 6px; padding: 4px 14px; border-radius: var(--r-pill);
-  background: var(--c-brand-soft); color: var(--c-brand-strong); font-size: var(--fs-sm); font-weight: var(--fw-semibold); letter-spacing: 0.12em;
-}
 .start-title {
   font-family: var(--font-display); font-size: var(--fs-hero); font-weight: var(--fw-bold); color: var(--c-ink);
   letter-spacing: 0.02em; margin: var(--sp-3) 0 var(--sp-2); line-height: 1.05;
 }
 .start-title em { font-style: normal; color: var(--c-brand); }
-.start-tagline { font-size: var(--fs-md); color: var(--c-ink-2); line-height: var(--lh-relaxed); max-width: 420px; margin: 0 auto; }
 .start-panel {
   background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(16px);
   border: 1px solid var(--c-line); border-radius: var(--r-xl); padding: var(--sp-4);
@@ -48,7 +43,6 @@
 .start-seed-row .search-box { flex: 1; }
 .start-panel .btn-lg { margin-top: var(--sp-4); }
 .start-panel .btn-ghost { margin-top: var(--sp-2); }
-.start-foot { text-align: center; color: var(--c-ink-3); font-size: var(--fs-sm); margin-top: var(--sp-5); letter-spacing: 0.06em; }
 
 /* ---------- 地图工具条 ---------- */
 .tool-bar {

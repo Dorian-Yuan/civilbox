@@ -70,9 +70,7 @@ export function renderStart(app) {
   return `
   <div class="start-wrap">
     <header class="start-hero">
-      <div class="start-badge">${icon('crown')}文明观察箱</div>
       <h1 class="start-title">CIVIL<em>BOX</em></h1>
-      <p class="start-tagline">撒下人类的火种，静观部落成邦、家族兴替、列国争雄。</p>
     </header>
     <section class="start-panel">
       <div class="start-step"><span class="step-no">1</span><h2>选择世界模板</h2></div>
@@ -95,7 +93,6 @@ export function renderStart(app) {
       <button class="btn btn-primary btn-lg" data-action="start-generate">${icon('sparkle')}生成世界</button>
       <button class="btn btn-ghost btn-block" data-action="start-open-saves">${icon('save')}读取已有存档</button>
     </section>
-    <footer class="start-foot">纯观察 · 不破坏 · 只作人类文明的见证者</footer>
   </div>`;
 }
 

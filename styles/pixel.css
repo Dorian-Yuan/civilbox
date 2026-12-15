@@ -378,18 +378,12 @@ details.accordion .acc-body { padding: 0 8px 8px; }
 }
 .start-wrap { max-width: 680px; padding: calc(var(--safe-top) + 22px) 14px calc(var(--safe-bottom) + 28px); }
 .start-hero { margin-bottom: 16px; }
-.start-badge {
-  border-radius: 0; border: 2px solid #140c06; background: var(--c-panel-dark); color: var(--c-gold);
-  padding: 4px 10px; box-shadow: 0 2px 0 #0d0804; letter-spacing: 2px; display: inline-flex; align-items: center; gap: 6px;
-}
-.start-badge .ic { width: 14px; height: 14px; }
 .start-title {
   font-family: var(--font-pixel); font-size: var(--fs-hero); color: var(--c-gold);
   letter-spacing: 3px; line-height: 1.1; margin: 12px 0 8px;
   text-shadow: 3px 3px 0 #3c2814, 6px 6px 0 rgba(8, 5, 2, 0.45);
 }
 .start-title em { font-style: normal; color: #f8eac4; }
-.start-tagline { color: #d8c194; font-size: var(--fs-base); line-height: var(--lh-relaxed); max-width: 380px; }
 .start-panel {
   background: var(--c-surface);
   background-image: linear-gradient(rgba(120, 86, 42, 0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(120, 86, 42, 0.05) 1px, transparent 1px);
@@ -413,10 +407,11 @@ details.accordion .acc-body { padding: 0 8px 8px; }
 .template-card.active { border-color: var(--c-gold); background: #f8ebc4; box-shadow: 0 0 0 2px var(--c-gold), 0 3px 0 var(--c-frame); }
 .template-preview { border: 2px solid var(--c-frame); border-radius: 0; }
 .template-name { font-size: var(--fs-base); font-weight: var(--fw-regular); color: var(--c-ink); }
-.start-seed-row { gap: 6px; margin-top: 6px; }
-.start-panel .btn-lg { margin-top: 12px; }
-.start-panel .btn-ghost { margin-top: 8px; }
-.start-foot { color: #9f875f; letter-spacing: 2px; margin-top: 16px; }
+.start-seed-row { gap: 6px; margin-top: 6px; align-items: center; }
+.start-seed-row .search-box { min-width: 0; }
+.start-seed-row .btn { margin-top: 0; min-height: 36px; }
+.start-panel > .btn-lg { margin-top: 12px; }
+.start-panel > .btn-ghost { margin-top: 8px; }
 
 /* ---------- 宽屏适配 ---------- */
 @media (min-width: 760px) {
