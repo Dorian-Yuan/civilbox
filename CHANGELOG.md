@@ -2,6 +2,12 @@
 
 本项目遵循 `A.B.C` 版本：C 修复/优化/微调 +1，B 较大功能或 UI 升级 +1，A 重大重构 +1。
 
+## v0.6.2（2026-12-15）PWA 像素图标
+
+- 新增像素风 PWA 图标（金色王冠 + 绿岛 + 海洋 + 深木金边）：`assets/icons/icon-32.png`、`icon-192.png`、`icon-512.png`、`maskable-512.png`、`apple-touch-icon.png`（180×180）。
+- `manifest.webmanifest` 补充 192/512/maskable PNG 图标；`index.html` 增加 favicon PNG 与 `apple-touch-icon`（iOS 添加到主屏幕时显示）；Service Worker 预缓存图标并升级缓存版本 `civilbox-v0.6.2-1`。
+- 版本号同步至 0.6.2；已重新部署 GitHub Pages。
+
 ## v0.6.1（2026-12-15）屏幕常亮与 GitHub Pages 部署
 
 - 顶部速度栏右侧新增屏幕常亮开关（Screen Wake Lock API，像素太阳图标）：可保持前台屏幕不熄灭、游戏持续演化；记住偏好，切回前台自动重新申请；不支持/非 HTTPS 时给出提示。
