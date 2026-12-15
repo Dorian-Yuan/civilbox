@@ -1,4 +1,4 @@
-# Civilbox · 文明观察箱 v0.10.0
+# Civilbox · 文明观察箱 v0.11.0
 
 基于 Web（移动端优先，可 PWA 离线安装）的人类文明观察模拟游戏。灵感与机制参考 WorldBox，
 但**只保留人类种族**、**去掉破坏性神力与怪物生成**、**去掉对普通个人的控制**，
@@ -17,7 +17,7 @@ python -m http.server 5173
 手机与电脑处于同一局域网时，访问 `http://<电脑IP>:5173/` 即可游玩；支持添加到主屏幕离线运行。
 
 ```bash
-npm test           # Node 内置测试运行器，52 项测试
+npm test           # Node 内置测试运行器，58 项测试
 ```
 
 ## 怎么玩
@@ -51,6 +51,10 @@ npm test           # Node 内置测试运行器，52 项测试
 - **科技与学术**：4 阶 40 项科技（农桑/民生/武备/商贸/学术五分支），研究速度由全国人口、繁荣、经济（国库/商路）、学堂、君主智谋与科技加成共同决定；理论最快约 2000 年研完全部科技。国家分裂/独立时，新国约回退最先进的三成科技并独立攀升，旧国科技不变但速度随人口经济流失而变慢。
 - **文明阶段驱动解锁**：部落 → 城邦 → 王国 → 帝国，由人口、城市、科技、年数与威望推动；
   进入王国阶段确立皇族与年号，进入帝国阶段君主称帝。
+- **谋划预警（参考原版 Plot 密谋）**：宣战、结盟、自立都须先历经 24 个月谋划期，期满才真正发动；
+  谋划期间君主都城（自立则在起事城主之城）上方悬着呼吸动态的像素气泡图标——刀剑为整军备战、握手为密议结盟、
+  火种为密谋自立；谋划完成或中止时短暂显示对勾/叉号再淡出。首领身故、失城、易国、目标覆灭、另结同盟等都会令谋划中止；
+  国家/城市面板「谋划」栏可查看进度与剩余月数，地图气泡可直接点击查看对应国家或城市。
 - **人是个体数据点**：每个人有姓名（中文姓氏 + 名）、六维属性（武力/智谋/政务/魅力/野心/健康）、
   天赋词条、家族与亲缘；普通居民以城市/国家聚合统计展示，不提供控制；显赫者（君主、城主、
   王储、将军、家族成员）可在名录中逐一查看并接受有限政治操作。
@@ -77,7 +81,8 @@ npm test           # Node 内置测试运行器，52 项测试
 - 像素中文字体：**Fusion Pixel Font 12px Proportional Simplified Chinese**（SIL OFL 1.1，本地内嵌于
   `assets/fonts/fusion-pixel-12px/`，许可证见 `OFL.txt`）。
 - 12×12 像素图标系统（`src/ui/icons.js`，并用于 Canvas 战役标记）；海上另有 16×13 像素船图标
-  （`src/render/ships.js`）：军队运输船与商船外形、帆色、徽记与尾迹各不相同。
+  （`src/render/ships.js`）：军队运输船与商船外形、帆色、徽记与尾迹各不相同；
+  地图上的谋划气泡（`src/render/plot_bubbles.js`）以羊皮纸、深木描边与鎏金内框呈现，并带呼吸缩放与金色脉冲光晕。
 - 羊皮纸 + 深木 + 鎏金像素框架、硬边阴影、像素按钮/标签/棋盘格纹理；移动端竖屏 HUD：
   顶部木质状态条与地图模式页签、底部像素功能栏、羊皮纸游戏面板、事件卷轴横幅。
 - 设计令牌集中在 `styles/tokens.css`，像素主题覆盖在 `styles/pixel.css`；所有 UI 颜色/字体/间距引用变量。
@@ -96,15 +101,15 @@ civilbox/
 │   ├── world/         world · mapgen · map_ops · pathfinding
 │   ├── entities/      person · clan · city · kingdom
 │   ├── sim/           simulation · economy · demography · building_ai · city_ai · research · stages ·
-│   │                  trade · diplomacy · armies · battle · formation · war · plots · succession · lifecycle · events
+│   │                  trade · diplomacy · armies · battle · formation · war · plots · plot_shared · succession · lifecycle · events
 │   ├── history/       posthumous（谥号评议）· shiji（史记查询）
 │   ├── controls/      creation（撒人/落地）· godbox（神盒能力）
-│   ├── render/        camera · terrain · sprites · ships · renderer
+│   ├── render/        camera · terrain · sprites · ships · plot_bubbles · renderer
 │   ├── save/          codec · persistence
 │   ├── ui/            app · views · icons
 │   └── main.js
 ├── scripts/           serve-v0.1.0.mjs · extract_naming-v0.1.0.mjs（命名数据提取）
-├── tests/             52 项单元/集成测试
+├── tests/             58 项单元/集成测试
 └── docs/              设计与架构文档
 ```
 
@@ -116,4 +121,4 @@ civilbox/
 
 ## 版本
 
-0.10.0（2026-12-15）——灭国止战结算不再误记「罢兵言和」；军队渡海与海上商队改用不同像素船图标，详见 [CHANGELOG.md](CHANGELOG.md)。
+0.11.0（2026-12-15）——宣战/结盟/自立加入 24 个月谋划期与国王都城呼吸气泡图标，期满才发动，详见 [CHANGELOG.md](CHANGELOG.md)。

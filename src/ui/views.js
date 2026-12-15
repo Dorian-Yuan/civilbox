@@ -23,6 +23,7 @@ import { FORMATIONS, FORMATION_IDS } from '../sim/formation.js';
 import { getBuildingSprite } from '../render/sprites.js';
 import { RACE_LAW_META } from '../controls/godbox.js';
 import { TITLE_INFO, ANCESTOR_TITLES } from '../data/titles.js';
+import { plotAnchorCityIds, plotProgress, plotMonthsLeft, plotAccentColor } from '../sim/plot_shared.js';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (n) => formatInt(Number.isFinite(n) ? n : 0);
@@ -695,7 +696,47 @@ function renderKingdomSheet(app, sheet) {
     if (eff.armyDefMul) mods.push(`军防 ${signed(eff.armyDefMul * 100, 0)}%`);
     if (eff.siegeMul) mods.push(`攻城 ${signed(eff.siegeMul * 100, 0)}%`);
     if (eff.cityDefenseMul) mods.push(`城防 ${signed(eff.cityDefenseMul * 100, 0)}%`);
-    const plots = (w.plots || []).filter((p) => p.state === 'active' && p.type === 'rebellion' && p.initiatorKingdomId === k.id);
+    // 谋划：本国发起的宣战/结盟/自立，以及他国针对本国的宣战、邀盟
+    const plots = (w.plots || []).filter((p) => {
+      if (!p || p.state !== 'active') return false;
+      if (p.type === 'rebellion') return p.initiatorKingdomId === k.id;
+      return p.initiatorKingdomId === k.id || p.targetKingdomId === k.id;
+    });
+    const plotsHtml = plots.length ? `<div class="section">
+        <div class="section-title">谋划<span class="aside">${plots.length} 项</span></div>
+        <div class="card card-soft" style="padding:4px 14px"><div class="row-list">
+          ${plots.map((p) => {
+            const monthsLeft = plotMonthsLeft(w, p);
+            const pct = Math.round(plotProgress(w, p) * 100);
+            const initK = w.getKingdom(p.initiatorKingdomId);
+            const targetK = p.targetKingdomId != null ? w.getKingdom(p.targetKingdomId) : null;
+            let title = '谋划';
+            let sub = `约${monthsLeft}月后发动`;
+            if (p.type === 'war') {
+              if (p.targetKingdomId === k.id && p.initiatorKingdomId !== k.id) {
+                title = '敌国备战';
+                sub = `${initK?.name || '邻国'}厉兵秣马，图谋本国 · 约${monthsLeft}月后来犯`;
+              } else {
+                title = '整军备战';
+                sub = `图谋${targetK?.name || '?'} · 约${monthsLeft}月后举兵`;
+              }
+            } else if (p.type === 'alliance') {
+              title = '密议结盟';
+              sub = `${initK?.name || '?'}与${targetK?.name || '?'}会盟 · 约${monthsLeft}月后缔结`;
+            } else if (p.type === 'rebellion') {
+              const pc = w.getCity(p.initiatorCityId);
+              const pl = w.getPerson(p.initiatorPersonId);
+              title = '密谋自立';
+              sub = `${pc?.name || '?'} · ${pl?.name || '?'} · 约${monthsLeft}月后举事`;
+            }
+            return `<div class="row">
+              <span class="dot" style="background:${plotAccentColor(p.type)}"></span>
+              <div class="row-main"><div class="row-title">${esc(title)}</div><div class="row-sub">${esc(sub)}</div></div>
+              <span class="row-aside">${pct}%</span>
+            </div>`;
+          }).join('')}
+        </div></div>
+      </div>` : '';
     body = `
       <div class="stat-grid cols-4">
         <div class="stat"><div class="stat-value">${formatPop(pop)}</div><div class="stat-label">人口</div></div>
@@ -709,6 +750,7 @@ function renderKingdomSheet(app, sheet) {
       </div>
       ${currentResearchHtml(k, w)}
       ${mods.length ? `<div class="section"><div class="section-title">国策加成</div><div class="action-row" style="margin-top:0">${mods.map((m) => `<span class="badge badge-good">${esc(m)}</span>`).join('')}</div></div>` : ''}
+      ${plotsHtml}
       <div class="section">
         <div class="section-title">治下城市<span class="aside">${cities.length} 城</span></div>
         <div class="card card-soft" style="padding:4px 14px"><div class="row-list">
@@ -724,24 +766,6 @@ function renderKingdomSheet(app, sheet) {
           }).join('') : `<div class="empty">暂无城市</div>`}
         </div></div>
       </div>
-      ${plots.length ? `<div class="section">
-        <div class="section-title">密谋<span class="aside">${plots.length} 起</span></div>
-        <div class="card card-soft" style="padding:4px 14px"><div class="row-list">
-          ${plots.map((p) => {
-            const pc = w.getCity(p.initiatorCityId);
-            const pl = w.getPerson(p.initiatorPersonId);
-            const elapsed = Math.max(0, w.dayIndex - p.createdDay);
-            const maxDays = Math.max(1, p.progressMaxDays || 720);
-            const pct = Math.round(clamp((elapsed / maxDays) * 100, 0, 100));
-            const monthsLeft = Math.max(0, Math.ceil((maxDays - elapsed) / 30));
-            return `<div class="row">
-              <span class="dot" style="background:var(--c-gold-strong)"></span>
-              <div class="row-main"><div class="row-title">${esc(pc?.name || '?')} · ${esc(pl?.name || '?')}</div><div class="row-sub">密谋自立 · 约${monthsLeft}月后举事</div></div>
-              <span class="row-aside">${pct}%</span>
-            </div>`;
-          }).join('')}
-        </div></div>
-      </div>` : ''}
       `;
   } else if (tab === 'diplomacy') {
     const activeWars = w.wars.filter((x) => x.active && (x.attackers.includes(k.id) || x.defenders.includes(k.id)));
@@ -973,11 +997,25 @@ function renderCitySheet(app, sheet) {
     const capBy = city.beingCapturedBy ? w.getKingdom(city.beingCapturedBy) : null;
     const siegeArmy = w.armies.find((a) => a.alive && a.state === 'sieging' && a.targetCityId === city.id);
     const cityBattle = (w.battles || []).find((b) => b.active && b.cityId === city.id);
-    const activePlot = (w.plots || []).find((p) => p.state === 'active' && p.type === 'rebellion' && p.initiatorCityId === city.id);
-    const plotElapsed = activePlot ? Math.max(0, w.dayIndex - activePlot.createdDay) : 0;
-    const plotMax = activePlot ? Math.max(1, activePlot.progressMaxDays || 720) : 720;
-    const plotPct = activePlot ? clamp((plotElapsed / plotMax) * 100, 0, 100) : 0;
-    const plotMonthsLeft = activePlot ? Math.max(0, Math.ceil((plotMax - plotElapsed) / 30)) : 0;
+    const activePlots = (w.plots || []).filter((p) => p.state === 'active' && plotAnchorCityIds(w, p).includes(city.id));
+    const plotHints = activePlots.map((p) => {
+      const pct = Math.round(plotProgress(w, p) * 100);
+      const monthsLeft = plotMonthsLeft(w, p);
+      const pl = w.getPerson(p.initiatorPersonId);
+      if (p.type === 'rebellion' && p.initiatorCityId === city.id) {
+        return `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('fire')}城主${esc(pl?.name || '')}密谋自立（${pct}%），约${monthsLeft}月后举事。</div>`;
+      }
+      if (p.type === 'war' && p.initiatorCityId === city.id) {
+        const tk = w.getKingdom(p.targetKingdomId);
+        return `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('sword')}国君${esc(pl?.name || '')}整军备战，图谋${esc(tk?.name || '邻国')}（${pct}%），约${monthsLeft}月后举兵。</div>`;
+      }
+      if (p.type === 'alliance') {
+        const kA = w.getKingdom(p.initiatorKingdomId);
+        const kB = w.getKingdom(p.targetKingdomId);
+        return `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('handshake')}${esc(kA?.name || '?')}与${esc(kB?.name || '?')}密议结盟（${pct}%），约${monthsLeft}月后缔结。</div>`;
+      }
+      return '';
+    }).join('');
     const housingCap = Math.max(0, Math.floor(cityBuildingEffects(city).housing || 0));
     body = `
       <div class="stat-grid cols-4">
@@ -993,9 +1031,8 @@ function renderCitySheet(app, sheet) {
       ${city.foodShortage > 0 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('info')}城中缺粮，恐生饥荒。</div>` : ''}
       ${capTicks > 0 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('sword')}${esc(capBy?.name || '敌军')}占领中（${capTicks}%），城防告急！</div>` : ''}
       ${capTicks <= 0 && (siegeArmy || cityBattle) ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('sword')}敌军兵临城下，城防告急！</div>` : ''}
-      ${activePlot
-        ? `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('fire')}城主${esc(lord?.name || '')}密谋自立（${Math.round(plotPct)}%），约${plotMonthsLeft}月后举事。</div>`
-        : (city.loyalty != null && city.loyalty < 48 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('fire')}城中人心思变，城主或有异志，恐生叛乱。</div>` : '')}
+      ${plotHints}
+      ${!activePlots.length && city.loyalty != null && city.loyalty < 48 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('fire')}城中人心思变，城主或有异志，恐生叛乱。</div>` : ''}
       <div class="section">
         <div class="section-title">物资库存<span class="aside">${esc(season)} · 每月净额</span></div>
         <div class="res-grid">

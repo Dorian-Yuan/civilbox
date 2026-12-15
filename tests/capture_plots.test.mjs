@@ -259,7 +259,7 @@ test('叛乱密谋：城主需 500 影响力发起，谋划 24 个月（720 日�
   // 影响力不足 500 时不发起密谋
   lord.influence = 100;
   updatePlots(w);
-  assert.equal(w.plots.length, 0, '影响力不足不应发起密谋');
+  assert.equal(w.plots.filter((p) => p.type === 'rebellion').length, 0, '影响力不足不应发起密谋');
   // 影响力足够：发起密谋、扣除 500、暂不独立
   lord.influence = 4000;
   const beforeKingdoms = w.kingdoms.length;
@@ -307,10 +307,10 @@ test('叛乱密谋：首领身故/失城/易国则密谋中止', () => {
   const before = w.kingdoms.length;
   const plot = createRebellionPlot(w, city, lord);
   assert.ok(plot);
-  assert.equal(w.plots.length, 1);
+  assert.equal(w.plots.filter((p) => p.type === 'rebellion').length, 1);
   lord.alive = false;
   stepPlotsDaily(w);
-  assert.equal(w.plots.length, 0, '首领身故应中止密谋');
+  assert.equal(w.plots.filter((p) => p.type === 'rebellion').length, 0, '首领身故应中止密谋');
   assert.equal(w.kingdoms.length, before, '中止后不应新建国家');
   assert.equal(city.kingdomId, k.id);
 });
