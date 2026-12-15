@@ -674,7 +674,9 @@ function renderKingdomSheet(app, sheet) {
   const capital = w.getCity(k.capitalCityId);
   const alive = k.alive;
   const tabs = [
-    { id: 'overview', name: '概览' }, { id: 'tech', name: '科技' }, { id: 'history', name: '历代君主' },
+    { id: 'overview', name: '概览' },
+    ...(alive ? [{ id: 'diplomacy', name: '外交' }] : []),
+    { id: 'tech', name: '科技' }, { id: 'history', name: '历代君主' },
     ...(alive ? [{ id: 'godbox', name: '神盒' }] : []),
   ];
   let body = '';
@@ -693,18 +695,6 @@ function renderKingdomSheet(app, sheet) {
     if (eff.armyDefMul) mods.push(`军防 ${signed(eff.armyDefMul * 100, 0)}%`);
     if (eff.siegeMul) mods.push(`攻城 ${signed(eff.siegeMul * 100, 0)}%`);
     if (eff.cityDefenseMul) mods.push(`城防 ${signed(eff.cityDefenseMul * 100, 0)}%`);
-    const others = allKingdoms(w, false).filter((x) => x.id !== k.id);
-    const relRows = others.map((o) => {
-      const rel = getRel(w, k.id, o.id);
-      const atWar = w.wars.some((x) => x.active && ((x.attackers.includes(k.id) && x.defenders.includes(o.id)) || (x.defenders.includes(k.id) && x.attackers.includes(o.id))));
-      const allied = w.alliances.some((a) => a.active && a.members.includes(k.id) && a.members.includes(o.id));
-      const vassalOf = w.vassals?.[o.id]?.suzerainId === k.id;
-      const suzerainOf = w.vassals?.[k.id]?.suzerainId === o.id;
-      const trade = (w.tradeAgreements || []).includes(pairKey(k.id, o.id));
-      const marriage = (w.marriages || []).some((m) => (m.a === k.id && m.b === o.id) || (m.a === o.id && m.b === k.id));
-      return { o, rel, atWar, allied, vassalOf, suzerainOf, trade, marriage };
-    }).sort((a, b) => (b.atWar ? 1 : 0) - (a.atWar ? 1 : 0) || b.rel - a.rel);
-    const wars = w.wars.filter((x) => x.active && (x.attackers.includes(k.id) || x.defenders.includes(k.id)));
     const plots = (w.plots || []).filter((p) => p.state === 'active' && p.type === 'rebellion' && p.initiatorKingdomId === k.id);
     body = `
       <div class="stat-grid cols-4">
@@ -752,7 +742,49 @@ function renderKingdomSheet(app, sheet) {
           }).join('')}
         </div></div>
       </div>` : ''}
-      ${wars.length ? `<div class="section"><div class="section-title">交战中</div>${wars.map((war) => warCardHtml(app, war, false)).join('')}</div>` : ''}
+      `;
+  } else if (tab === 'diplomacy') {
+    const activeWars = w.wars.filter((x) => x.active && (x.attackers.includes(k.id) || x.defenders.includes(k.id)));
+    const al = (w.alliances || []).find((a) => a.active && a.members.includes(k.id)) || null;
+    let allianceHtml = '';
+    if (al) {
+      const members = al.members.map((id) => w.getKingdom(id)).filter((m) => m && m.alive);
+      const popOf = (m) => m.cities.reduce((s, cid) => { const c = w.getCity(cid); return s + (c && c.alive ? (c.pop || 0) : 0); }, 0);
+      const totalPop = members.reduce((s, m) => s + popOf(m), 0);
+      const totalCities = members.reduce((s, m) => s + m.cities.filter((cid) => w.getCity(cid)?.alive).length, 0);
+      allianceHtml = `<div class="section">
+        <div class="section-title">同盟<span class="aside">${members.length} 国</span></div>
+        <div class="card card-soft" style="padding:4px 14px">
+          <button class="row" style="width:100%;text-align:left" data-action="open" data-kind="alliance" data-id="${al.id}">
+            <div class="row-main">
+              <div class="row-title">${icon('handshake')} ${esc(al.name)} ${al.sacred ? '<span class="badge badge-gold">神圣同盟</span>' : '<span class="badge badge-info">同盟</span>'}</div>
+              <div class="row-sub">${al.foundedYear || '—'}年缔结 · ${formatPop(totalPop)}人 · ${totalCities} 城</div>
+            </div>
+            <span class="row-chevron">${icon('chevron')}</span>
+          </button>
+          <div class="action-row" style="margin:4px 0 8px">${members.map((m) => `<span class="badge ${m.id === k.id ? 'badge-gold' : ''}">${esc(m.name)}</span>`).join('')}</div>
+        </div>
+      </div>`;
+    }
+    const others = allKingdoms(w, false).filter((x) => x.alive && x.id !== k.id);
+    const relRows = others.map((o) => {
+      const rel = getRel(w, k.id, o.id);
+      const atWar = activeWars.some((x) => (x.attackers.includes(k.id) && x.defenders.includes(o.id)) || (x.defenders.includes(k.id) && x.attackers.includes(o.id)));
+      const allied = !!(al && al.members.includes(o.id));
+      const vassalOf = w.vassals?.[o.id]?.suzerainId === k.id;
+      const suzerainOf = w.vassals?.[k.id]?.suzerainId === o.id;
+      const trade = (w.tradeAgreements || []).includes(pairKey(k.id, o.id));
+      const marriage = (w.marriages || []).some((m) => (m.a === k.id && m.b === o.id) || (m.a === o.id && m.b === k.id));
+      return { o, rel, atWar, allied, vassalOf, suzerainOf, trade, marriage };
+    }).sort((a, b) => (b.atWar ? 1 : 0) - (a.atWar ? 1 : 0) || (b.allied ? 1 : 0) - (a.allied ? 1 : 0) || b.rel - a.rel);
+    body = `
+      <div class="section" style="margin-top:0">
+        <div class="section-title">战事<span class="aside">${activeWars.length ? `${activeWars.length} 场进行中` : '太平'}</span></div>
+        ${activeWars.length
+          ? activeWars.map((war) => warCardHtml(app, war, true)).join('')
+          : `<div class="empty">${icon('dove')}四境无事，暂无战事</div>`}
+      </div>
+      ${allianceHtml}
       <div class="section">
         <div class="section-title">外交关系<span class="aside">${others.length} 国</span></div>
         <div class="card card-soft" style="padding:4px 14px"><div class="row-list">
