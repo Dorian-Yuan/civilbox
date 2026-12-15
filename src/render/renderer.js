@@ -356,16 +356,17 @@ export class Renderer {
       cityInfos.push({ city, k, sx, sy, color, isCap, isSel });
     }
 
-    // 都城/国家合并标签（仅政治地图显示）：非像素宋体、国色、标题无描边；人口/军队以小图标表示
-    const f1 = scale >= 4.6 ? 18 : 15;
+    // 都城/国家合并标签（仅国家地图显示）：非像素宋体、国色、无黑描边；人口/军队以小图标表示
+    // 标识分级：空间足够时显示带底板的完整标签；拥挤时退为无底板国名文字（不遮挡地图），放不下则省略，放大后可见
+    const f1 = scale >= 4.6 ? 17 : 14;
     const f2 = scale >= 4.6 ? 12 : 11;
-    const bandW = 5;
-    const padX = 8;
-    const padR = 8;
+    const bandW = 4;
+    const padX = 6;
+    const padR = 6;
     const iconPix = 1;
     const ICON_SZ = Math.ceil(12 * iconPix);
-    const subH = 15;
-    const capTitleOf = (info) => `${info.k.name} · ${info.city.name}`;
+    const subH = 14;
+    const capTitleOf = (info) => `${info.k.name}·${info.city.name}`;
     const capSubOf = (info) => {
       const { city, k } = info;
       const popTxt = formatPop(city.pop || 0);
@@ -381,15 +382,15 @@ export class Renderer {
       if (m.flagTxt) w += 7 + ctx.measureText(m.flagTxt).width;
       return w;
     };
-    const drawCapTag = (info, compact, rect) => {
+    const drawCapTag = (info, rect) => {
       const { color, isSel } = info;
       const title = capTitleOf(info);
       const m = capSubOf(info);
       const { x: bx, y: by, w: tagW, h: tagH } = rect;
       this.labelHits.push({ x: bx, y: by, w: tagW, h: tagH, kind: 'kingdom', id: info.k.id });
-      ctx.fillStyle = 'rgba(12,7,3,0.38)';
+      ctx.fillStyle = 'rgba(12,7,3,0.35)';
       ctx.fillRect(bx + 2, by + 2, tagW, tagH);
-      ctx.fillStyle = 'rgba(252,246,229,0.97)';
+      ctx.fillStyle = 'rgba(252,246,229,0.95)';
       ctx.fillRect(bx, by, tagW, tagH);
       ctx.lineWidth = 2;
       ctx.strokeStyle = isSel ? '#e2ab3b' : '#2d1c10';
@@ -401,49 +402,77 @@ export class Renderer {
       ctx.textBaseline = 'middle';
       ctx.font = `700 ${f1}px ${MAP_FONT}`;
       ctx.fillStyle = color;
-      ctx.fillText(title, tx, by + 5 + f1 / 2);
-      if (!compact) {
-        const sy = by + 5 + f1 + 3 + subH / 2;
-        let cx0 = tx;
-        drawPixelIcon(ctx, 'pop', cx0 + ICON_SZ / 2, sy - 0.5, iconPix, '#5a3f24', null);
-        cx0 += ICON_SZ + 3;
-        ctx.font = `600 ${f2}px ${TAG_FONT}`;
-        ctx.fillStyle = '#3c2a18';
-        ctx.fillText(m.popTxt, cx0, sy + 0.5);
-        cx0 += ctx.measureText(m.popTxt).width + 9;
-        drawPixelIcon(ctx, 'army', cx0 + ICON_SZ / 2, sy - 0.5, iconPix, '#5a3f24', null);
-        cx0 += ICON_SZ + 3;
-        ctx.fillText(m.armyTxt, cx0, sy + 0.5);
-        if (m.flagTxt) {
-          cx0 += ctx.measureText(m.armyTxt).width + 7;
-          ctx.fillStyle = m.flagTxt === '围城中' ? '#b5453a' : '#a05a1e';
-          ctx.fillText(m.flagTxt, cx0, sy + 0.5);
-        }
+      ctx.fillText(title, tx, by + 4 + f1 / 2);
+      const sy = by + 4 + f1 + 2 + subH / 2;
+      let cx0 = tx;
+      drawPixelIcon(ctx, 'pop', cx0 + ICON_SZ / 2, sy - 0.5, iconPix, '#5a3f24', null);
+      cx0 += ICON_SZ + 3;
+      ctx.font = `600 ${f2}px ${TAG_FONT}`;
+      ctx.fillStyle = '#3c2a18';
+      ctx.fillText(m.popTxt, cx0, sy + 0.5);
+      cx0 += ctx.measureText(m.popTxt).width + 8;
+      drawPixelIcon(ctx, 'army', cx0 + ICON_SZ / 2, sy - 0.5, iconPix, '#5a3f24', null);
+      cx0 += ICON_SZ + 3;
+      ctx.fillText(m.armyTxt, cx0, sy + 0.5);
+      if (m.flagTxt) {
+        cx0 += ctx.measureText(m.armyTxt).width + 6;
+        ctx.fillStyle = m.flagTxt === '围城中' ? '#b5453a' : '#a05a1e';
+        ctx.fillText(m.flagTxt, cx0, sy + 0.5);
       }
       ctx.textAlign = 'start';
       ctx.textBaseline = 'alphabetic';
     };
     if (mode === 'political') {
       const caps = cityInfos.filter((i) => i.isCap)
-        .sort((a, b) => (b.isSel - a.isSel) || (kPopOf(b.k) - kPopOf(a.k)) || (b.city.pop || 0) - (a.city.pop || 0));
+        .sort((a, b) => (b.isSel - a.isSel) || (b.k.cities?.length || 0) - (a.k.cities?.length || 0) || (kPopOf(b.k) - kPopOf(a.k)) || (b.city.pop || 0) - (a.city.pop || 0));
+      // 概览缩放（<4.2）只给少数重点国家（多城/高威望/高人口）完整底板标签，其余用轻量国名文字；放大后全部可显示完整标签
+      const majorIds = new Set();
+      if (scale < 4.2) {
+        const ranked = caps.slice().sort((a, b) =>
+          ((b.k.cities?.length || 0) - (a.k.cities?.length || 0))
+          || ((b.k.prestige || 0) - (a.k.prestige || 0))
+          || (kPopOf(b.k) - kPopOf(a.k)));
+        for (let i = 0; i < Math.min(4, ranked.length); i++) majorIds.add(ranked[i].k.id);
+      }
+      const nameFs = scale >= 4.6 ? 15 : 12;
+      const gap = scale * 0.85 + 9;
       for (const info of caps) {
-        const { sx, sy, isSel } = info;
+        const { sx, sy, isSel, color } = info;
         const title = capTitleOf(info);
         const m = capSubOf(info);
         ctx.font = `700 ${f1}px ${MAP_FONT}`;
         const w1 = ctx.measureText(title).width;
-        const w2 = capSubWidth(m);
-        const tagW = Math.ceil(Math.max(w1, w2)) + bandW + padX + padR;
-        const tagH = 5 + f1 + 3 + subH + 5;
-        const compactW = Math.ceil(w1) + bandW + padX + padR;
-        const compactH = f1 + 12;
-        let rect = placeBox(tagW, tagH, sx, sy, scale * 0.9 + 10, isSel);
-        if (rect) { drawCapTag(info, false, rect); continue; }
-        rect = placeBox(compactW, compactH, sx, sy, scale * 0.9 + 10, isSel);
-        if (rect) { drawCapTag(info, true, rect); continue; }
-        // 最后兜底：允许轻微压叠的一行国名标签，保证每个存活国家都能在政治地图辨认
-        rect = placeBox(compactW, compactH, sx, sy, scale * 0.9 + 10, true);
-        if (rect) drawCapTag(info, true, rect);
+        const canFull = isSel || scale >= 4.2 || majorIds.has(info.k.id);
+        if (canFull) {
+          const w2 = capSubWidth(m);
+          const tagW = Math.ceil(Math.max(w1, w2)) + bandW + padX + padR;
+          const tagH = 4 + f1 + 2 + subH + 4;
+          const rect = placeBox(tagW, tagH, sx, sy, gap, isSel);
+          if (rect) { drawCapTag(info, rect); continue; }
+        }
+        // 非重点国家或空间不足时：无底板国名文字（轻量，不遮挡地图）；选中目标保证显示
+        const fw = Math.ceil(w1 * (nameFs / f1)) + 14;
+        const fh = nameFs + 8;
+        const freeRect = placeBox(fw, fh, sx, sy, gap, isSel);
+        if (!freeRect) continue;
+        this.labelHits.push({ x: freeRect.x, y: freeRect.y, w: freeRect.w, h: freeRect.h, kind: 'kingdom', id: info.k.id });
+        const ly = freeRect.y + freeRect.h / 2;
+        const dx = freeRect.x + 8;
+        ctx.fillStyle = 'rgba(12,7,3,0.55)';
+        ctx.fillRect(dx - 3, Math.round(ly) - 3, 7, 7);
+        ctx.fillStyle = color;
+        ctx.fillRect(dx - 2, Math.round(ly) - 2, 5, 5);
+        ctx.font = `700 ${nameFs}px ${MAP_FONT}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = 'rgba(252,246,229,0.88)';
+        ctx.lineWidth = 3;
+        ctx.strokeText(title, dx + 8, ly);
+        ctx.fillStyle = color;
+        ctx.fillText(title, dx + 8, ly);
+        ctx.textAlign = 'start';
+        ctx.textBaseline = 'alphabetic';
       }
     }
 
