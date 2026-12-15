@@ -72,12 +72,9 @@ export function checkRebellions(world) {
       const lord = city.lordId ? world.getPerson(city.lordId) : null;
       if (!lord || !lord.alive || lord.role !== 'lord') continue;
       const sameClan = !!(lord.clanId && k.royalClanId && lord.clanId === k.royalClanId);
-      let loyalty = (city.morale || 50) * 0.45 + (k.stability || 50) * 0.3 + (sameClan ? 22 : 0);
-      loyalty -= Math.max(0, lord.attr.ye - 55) * 0.55;
-      const far = Math.hypot((city.center % world.map.width) - (world.getCity(k.capitalCityId) ? world.getCity(k.capitalCityId).center % world.map.width : 0), 0);
-      if (far > 12) loyalty -= 4;
-      if (loyalty < 27) {
-        const chance = 0.008 * aggr * (0.5 + lord.attr.ye / 130) * (sameClan ? 0.35 : 1);
+      const loyalty = city.loyalty != null ? city.loyalty : 60;
+      if (loyalty < 48) {
+        const chance = 0.0045 * aggr * (0.5 + lord.attr.ye / 80) * (1 + (48 - loyalty) / 18) * (sameClan ? 0.3 : 1);
         if (world.rng.chance(chance)) {
           if (startRebellion(world, city)) started = true;
         }

@@ -25,6 +25,7 @@ function sideMeta(world, army) {
     leaderZhi: leaderP?.attr.zhi || 40,
     formation: army.formation || 'block',
     eff, quality, smith,
+    supply: army.supply ?? 60,
   };
 }
 
@@ -41,6 +42,7 @@ function buildBattleUnits(world, army, sideIndex, centerX, centerY, angle, meta,
     const atk = base.atk * (1 + (meta.eff.armyAtkMul || 0) + meta.quality + meta.smith) * (isLeader ? 1.15 : 1);
     const def = base.def * (1 + (meta.eff.armyDefMul || 0) + meta.quality * 0.5) * (isLeader ? 1.1 : 1);
     const maxHp = Math.round(base.maxHp * 0.62 * (isLeader ? 1.3 : 1));
+    const startMorale = Math.max(35, (FORMATIONS[army.formation || 'block']?.morale ?? 95) - (meta.supply <= 0 ? 22 : 0));
     out.push({
       pid: p.id,
       side: sideIndex,
@@ -48,12 +50,15 @@ function buildBattleUnits(world, army, sideIndex, centerX, centerY, angle, meta,
       slot: offsets[i] ? { dx: offsets[i].dx, dy: offsets[i].dy } : { dx: 0, dy: 0 },
       x: placed[i]?.x ?? centerX,
       y: placed[i]?.y ?? centerY,
+      fx: Math.cos(angle),
+      fy: Math.sin(angle),
       hp: maxHp,
       maxHp,
       atk,
       def,
       wu: p.attr.wu,
-      morale: FORMATIONS[army.formation || 'block']?.morale ?? 95,
+      stamina: 100,
+      morale: startMorale,
       cd: world.rng.range(0, 0.6),
       state: 'fight', // fight | rout | dead | escaped
       flash: 0,
@@ -146,6 +151,7 @@ export function startBattle(world, armyA, armyB, opts = {}) {
       { ...metaB, startCount: unitsB.length, startSize: unitsB.length, angle: angleB, anchorX: bx, anchorY: by },
     ],
     units: [...unitsA, ...unitsB],
+    fx: [],
     wounds: [],
   };
   world.battles.push(battle);
@@ -171,7 +177,25 @@ export function updateBattles(world, dt) {
   if (!world.battles?.length) return;
   const step = clamp(dt, 0.001, 0.08);
   for (const battle of world.battles.slice()) {
-    if (battle.active) stepBattle(world, battle, step);
+    if (!battle.active) continue;
+    // 军队已被解散/移除的战役直接结算，避免残留“幽灵战役”
+    const armyA = world.getArmy(battle.aId);
+    const armyB = world.getArmy(battle.bId);
+    const okA = !!(armyA && armyA.alive);
+    const okB = !!(armyB && armyB.alive);
+    if (!okA || !okB) {
+      let f0 = 0;
+      let f1 = 0;
+      for (const u of battle.units) {
+        if (u.state === 'fight') { if (u.side === 0) f0++; else f1++; }
+      }
+      let winner = f0 >= f1 ? 0 : 1;
+      if (okA && !okB) winner = 0;
+      else if (!okA && okB) winner = 1;
+      endBattle(world, battle, winner, 'disband');
+      continue;
+    }
+    stepBattle(world, battle, step);
   }
 }
 
@@ -197,6 +221,10 @@ function stepBattle(world, battle, dt) {
   const rng = world.rng;
   const units = battle.units;
   battle.time += dt;
+  if (battle.fx?.length) {
+    for (const f of battle.fx) f.t -= dt;
+    battle.fx = battle.fx.filter((f) => f.t > 0);
+  }
   const map = world.map;
   const w = map.width;
   const h = map.height;
@@ -280,7 +308,7 @@ function stepBattle(world, battle, dt) {
       let dy = u.y - ec.y;
       const d = Math.hypot(dx, dy) || 1;
       dx = dx / d; dy = dy / d;
-      const sp = 1.45;
+      const sp = 1.75;
       u.x = clamp(u.x + dx * sp * dt, 0.5, w - 0.5);
       u.y = clamp(u.y + dy * sp * dt, 0.5, h - 0.5);
       if (Math.hypot(u.x - battle.centerX, u.y - battle.centerY) > 14) u.state = 'escaped';
@@ -289,9 +317,11 @@ function stepBattle(world, battle, dt) {
 
     if (u.cd > 0) u.cd -= dt;
 
-    // 搜索最近敌人与局部人数
+    // 搜索最近敌人与局部人数（正规军优先；无正规目标时追击附近溃兵）
     let nearest = null;
     let nd = Infinity;
+    let nearRout = null;
+    let nrd = Infinity;
     let localAlly = 0;
     let localEnemy = 0;
     forEachNear(grid, u.x, u.y, 6.5, (o) => {
@@ -302,10 +332,12 @@ function stepBattle(world, battle, dt) {
       if (o.side === u.side) {
         if (o.state === 'fight' && dd <= 2.6 * 2.6) localAlly++;
       } else {
-        if (dd <= 2.6 * 2.6) localEnemy++;
+        if (o.state === 'fight' && dd <= 2.6 * 2.6) localEnemy++;
         if (o.state === 'fight' && dd < nd) { nd = dd; nearest = o; }
+        else if (o.state === 'rout' && dd < nrd && dd <= 3.6 * 3.6) { nrd = dd; nearRout = o; }
       }
     });
+    if (!nearest && nearRout) { nearest = nearRout; nd = nrd; }
 
     const sideMeta = battle.sides[u.side];
     const anchor = anchorInfo[u.side];
@@ -318,6 +350,16 @@ function stepBattle(world, battle, dt) {
     const targetDist = nearest ? Math.hypot(nearest.x - u.x, nearest.y - u.y) : Infinity;
     const attackRange = 1.45;
 
+    // 朝向目标（受击/攻击时更新）
+    if (nearest) {
+      const fdx = nearest.x - u.x;
+      const fdy = nearest.y - u.y;
+      const fl = Math.hypot(fdx, fdy) || 1;
+      u.fx = fdx / fl;
+      u.fy = fdy / fl;
+    }
+    // 疲劳：激战越久气力越衰，攻击与移动略微下降
+    u.stamina = Math.max(0, (u.stamina ?? 100) - 0.35 * dt);
     // 移动向量：以守住阵型槽位为主，长蛇/横阵的形状得以保持（只会以前锋接敌）
     let mvx = 0;
     let mvy = 0;
@@ -378,9 +420,26 @@ function stepBattle(world, battle, dt) {
         const meta = battle.sides[u.side];
         atkMul += 0.08 + meta.leaderWu * 0.0022;
       }
-      const dmg = Math.max(1, (u.atk * atkMul * 1.15 - nearest.def * 0.3) * rng.range(0.85, 1.15));
+      // 疲劳与饥饿
+      atkMul *= 0.82 + 0.18 * ((u.stamina ?? 100) / 100);
+      const sideSupply = battle.sides[u.side].supply;
+      if (sideSupply != null && sideSupply <= 0) atkMul *= 0.82;
+      // 侧翼 / 背后攻击加成（相对目标朝向）
+      if (nearest.state !== 'rout') {
+        const tx = u.x - nearest.x;
+        const ty = u.y - nearest.y;
+        const tl = Math.hypot(tx, ty) || 1;
+        const dot = (tx / tl) * (nearest.fx ?? 0) + (ty / tl) * (nearest.fy ?? 0);
+        if (dot < -0.45) atkMul *= 1.28;
+        else if (dot < 0.25) atkMul *= 1.14;
+      } else {
+        atkMul *= 1.2;
+      }
+      const defEff = nearest.state === 'rout' ? nearest.def * 0.5 : nearest.def;
+      const dmg = Math.max(1, (u.atk * atkMul * 1.15 - defEff * 0.3) * rng.range(0.85, 1.15));
       nearest.hp -= dmg;
       nearest.flash = 0.18;
+      if (battle.fx.length < 140) battle.fx.push({ x: nearest.x, y: nearest.y, t: 0.22 });
       u.morale = clamp(u.morale + 0.3, 0, 100);
       if (nearest.hp <= 0 && nearest.state !== 'dead') {
         nearest.state = 'dead';

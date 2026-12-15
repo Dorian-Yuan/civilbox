@@ -157,7 +157,7 @@ export function renderTopbar(app) {
       </div>
     </div>
     <div class="map-modes">
-      ${[['political', '政治'], ['terrain', '地形'], ['trade', '贸易'], ['war', '战争']].map(([id, name]) => `<button class="map-mode-btn ${app.ui.mapMode === id ? 'active' : ''}" data-action="map-mode" data-mode="${id}">${name}</button>`).join('')}
+      ${[['political', '政治'], ['clan', '家族'], ['alliance', '联盟'], ['terrain', '地形'], ['trade', '贸易'], ['war', '战争']].map(([id, name]) => `<button class="map-mode-btn ${app.ui.mapMode === id ? 'active' : ''}" data-action="map-mode" data-mode="${id}">${name}</button>`).join('')}
     </div>`;
 }
 
@@ -171,7 +171,7 @@ export function renderNav(app) {
   ];
   const active = app.ui.tab;
   return tabs.map(([id, name, ic]) => `
-    <button class="nav-item ${active === id ? 'active' : ''} ${id === 'godbox' ? 'godbox-nav' : ''}" data-action="open-tab" data-tab="${id}">
+    <button class="nav-item ${active === id ? 'active' : ''} ${id === 'godbox' ? 'godbox-nav' : ''}" data-tab="${id}" data-action="open-tab">
       ${icon(ic)}<span>${name}</span>
     </button>`).join('');
 }
@@ -295,6 +295,19 @@ function renderWorldTab(app) {
         </button>`;
       }).join('') : `<div class="hint-line">${icon('dove')}天下暂无战事，列国各安其境。</div>`}
     </div>
+    ${(() => {
+      const als = w.alliances.filter((a) => a.active);
+      const vas = Object.entries(w.vassals || {}).filter(([vid]) => w.getKingdom(Number(vid))?.alive);
+      if (!als.length && !vas.length) return '';
+      const names = (ids) => ids.map((id) => w.getKingdom(id)?.name || '?').join('、');
+      return `<div class="section">
+        <div class="section-title">同盟与宗藩<span class="aside">${als.length} 盟 · ${vas.length} 藩</span></div>
+        <div class="action-row" style="margin-top:0">
+          ${als.map((a) => `<span class="badge badge-info">${a.sacred ? '神圣同盟' : '同盟'}「${esc(a.name)}」：${esc(names(a.members))}</span>`).join('')}
+          ${vas.map(([vid, v]) => `<span class="badge badge-gold">${esc(w.getKingdom(Number(vid))?.name || '?')} 藩属于 ${esc(w.getKingdom(v.suzerainId)?.name || '?')}</span>`).join('')}
+        </div>
+      </div>`;
+    })()}
     <div class="section">
       <div class="section-title">近事</div>
       ${timelineHtml(recent)}
@@ -909,9 +922,11 @@ function renderCitySheet(app, sheet) {
         <div class="stat"><div class="stat-value">${garrison ? garrison.units.length : 0}</div><div class="stat-label">守军</div></div>
         <div class="stat"><div class="stat-value">${num(city.local?.armyCap || 0)}</div><div class="stat-label">兵营兵额</div></div>
         <div class="stat"><div class="stat-value">${routes.length}</div><div class="stat-label">商路</div></div>
-        <div class="stat"><div class="stat-value">${Math.round(city.local?.defense ? (city.local.defense || 0) * 100 : 0)}%</div><div class="stat-label">城防</div></div>
+        <div class="stat"><div class="stat-value">${city.loyalty != null ? city.loyalty : '—'}</div><div class="stat-label">忠诚</div></div>
       </div>
       ${city.foodShortage > 0 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('info')}城中缺粮，恐生饥荒。</div>` : ''}
+      ${(() => { const sa = w.armies.find((a) => a.alive && a.state === 'sieging' && a.targetCityId === city.id); return sa ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('sword')}敌军围城（${Math.round((sa.siegeProgress || 0) * 100)}%），城防告急！</div>` : ''; })()}
+      ${city.loyalty != null && city.loyalty < 48 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('fire')}城中人心思变，城主或有异志，恐生叛乱。</div>` : ''}
       <div class="section">
         <div class="section-title">物资库存<span class="aside">${esc(season)} · 每月净额</span></div>
         <div class="res-grid">
@@ -1241,6 +1256,7 @@ function renderArmySheet(app, sheet) {
       <div class="kv"><span class="k">主将</span><span class="v">${leader ? link('person', leader.id, leader.name) : '无将'}</span></div>
       <div class="kv"><span class="k">驻地</span><span class="v">${home ? link('city', home.id, home.name) : '—'}</span></div>
       <div class="kv"><span class="k">目标</span><span class="v">${target ? `${a.objective === 'defend' ? '回防 ' : '进军 '}${link('city', target.id, target.name)}` : '无'}</span></div>
+      ${a.kind === 'field' ? `<div class="kv"><span class="k">补给</span><span class="v" style="color:${(a.supply ?? 60) <= 10 ? 'var(--c-danger)' : 'var(--c-ink)'}">${Math.round(a.supply ?? 60)} / ${a.maxSupply ?? 60} 日</span></div>` : ''}
       ${a.kind === 'field' && a.objective === 'attack' && a.siegeProgress > 0 ? `<div class="kv"><span class="k">围城进度</span><span class="v">${Math.round(a.siegeProgress * 100)}%</span></div>` : ''}
     </div>
     ${battleHtml}
@@ -1256,7 +1272,8 @@ function renderArmySheet(app, sheet) {
         <button class="god-btn" data-action="tool-start" data-tool="commandArmy" data-prefill-kind="army" data-prefill-id="${a.id}">${icon('target')}<span>指定进军目标</span></button>
         ${k && a.kind === 'field' ? `<button class="god-btn" data-action="open" data-kind="kingdom" data-id="${k.id}" data-tab="overview">${icon('crown')}<span>所属国家</span></button>` : ''}
       </div>
-      <div class="hint-line" style="margin-top:10px">${icon('info')}军队由个体士兵与主将组成，阵型只决定他们在战场上的站位；以少胜多取决于局部遭遇、士气与将才。</div>
+      ${a.kind === 'field' && (a.supply ?? 60) <= 0 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('info')}粮草已尽！士卒开始逃散，速返本国城池或领土就粮。</div>` : ''}
+      <div class="hint-line" style="margin-top:10px">${icon('info')}军队由个体士兵与主将组成，行军速度受地形与本国道路影响，深入敌境会消耗补给；以少胜多取决于局部遭遇、士气、侧翼与将才。</div>
     </div>`;
   return sheetFrame({
     titleHtml: `${crest((k?.name || '军').slice(0, 1), k?.color || '#888')}<span>${esc(k?.name || '')}${a.kind === 'garrison' ? '守军' : (leader ? leader.name + '军' : '征军')}</span> <span class="badge ${a.kind === 'garrison' ? '' : 'badge-good'}">${a.kind === 'garrison' ? '守军' : '征军'}</span>`,

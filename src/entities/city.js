@@ -95,31 +95,67 @@ export function releaseTile(world, city, i, opts = {}) {
 /** 从中心向外 BFS 圈地 */
 export function claimInitialTerritory(world, city, radius = 2) {
   const map = world.map;
-  const cx = city.center % map.width;
-  const cy = Math.floor(city.center / map.width);
-  const visited = new Set([city.center]);
-  const queue = [{ i: city.center, d: 0 }];
-  // 中心若不可走（理论上不会），仍尝试强制占领
+  const w = map.width;
+  const h = map.height;
+  const freeAround = (i, r) => {
+    const ix = i % w;
+    const iy = Math.floor(i / w);
+    let n = 0;
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (!dx && !dy) continue;
+        const nx = ix + dx;
+        const ny = iy + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const j = ny * w + nx;
+        if (map.owner[j] === -1 && isWalkableAt(map, j)) n++;
+      }
+    }
+    return n;
+  };
+  // 中心若不可走（理论上不会），仍尝试强制占领：找最近陆地
   if (!isWalkableAt(map, city.center)) {
-    // 找最近陆地
+    const cx0 = city.center % w;
+    const cy0 = Math.floor(city.center / w);
     let best = -1;
     let bd = 1e9;
-    for (let y = 0; y < map.height; y++) {
-      for (let x = 0; x < map.width; x++) {
-        const i = y * map.width + x;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
         if (!isLandAt(map, i)) continue;
-        const d = Math.hypot(x - cx, y - cy);
+        const d = Math.hypot(x - cx0, y - cy0);
         if (d < bd) { bd = d; best = i; }
       }
     }
-    if (best >= 0) {
-      city.center = best;
-      visited.clear();
-      visited.add(best);
-      queue.length = 0;
-      queue.push({ i: best, d: 0 });
-    }
+    if (best >= 0) city.center = best;
   }
+  // 建城地点若几乎被既有领土包围（近邻筑城 / 狭窄飞地），就近另寻一块开阔的无主之地，避免“一格城市”
+  if (freeAround(city.center, 2) < 5) {
+    const cx0 = city.center % w;
+    const cy0 = Math.floor(city.center / w);
+    let best = city.center;
+    let bestN = freeAround(city.center, 2);
+    for (let r = 1; r <= 6; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const nx = cx0 + dx;
+          const ny = cy0 + dy;
+          if (nx < 2 || ny < 2 || nx >= w - 2 || ny >= h - 2) continue;
+          const i = ny * w + nx;
+          if (map.owner[i] !== -1 || !isWalkableAt(map, i) || !isLandAt(map, i)) continue;
+          const n = freeAround(i, 2);
+          if (n > bestN) { bestN = n; best = i; }
+        }
+      }
+      if (bestN >= 10) break;
+    }
+    if (bestN > freeAround(city.center, 2)) city.center = best;
+  }
+  const cx = city.center % w;
+  const cy = Math.floor(city.center / w);
+  const visited = new Set([city.center]);
+  const queue = [{ i: city.center, d: 0 }];
   if (map.owner[city.center] === -1) claimTile(world, city, city.center);
   while (queue.length) {
     const { i, d } = queue.shift();
@@ -127,8 +163,8 @@ export function claimInitialTerritory(world, city, radius = 2) {
       if (visited.has(j)) return;
       if (!isWalkableAt(map, j)) return;
       if (map.owner[j] !== -1) return;
-      const nx = j % map.width;
-      const ny = Math.floor(j / map.width);
+      const nx = j % w;
+      const ny = Math.floor(j / w);
       const dist = Math.hypot(nx - cx, ny - cy);
       const r = radius + (city.ai?.expansionBias || 1) * 0.35;
       if (dist > r) return;

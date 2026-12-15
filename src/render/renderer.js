@@ -1,19 +1,47 @@
-// 主渲染器：地形、领土、边界、建筑、标签、军队、战役、贸易路线与选中/工具提示
+// 主渲染器 v0.2：清晰政治/家族/联盟遮罩、非像素国名与都城标签、军队/围城/战役可视化
 import { Camera } from './camera.js';
 import { getTerrainCanvas } from './terrain.js';
 import { getBuildingSprite } from './sprites.js';
 import { formationOffsets, placeOffsets } from '../sim/formation.js';
-import { rgba } from '../data/colors.js';
-import { drawPixelIcon } from '../ui/icons.js';
+import { rgba, KINGDOM_COLORS, mixHex } from '../data/colors.js';
 import { formatPop, clamp } from '../core/util.js';
+import { drawPixelIcon } from '../ui/icons.js';
+import { fieldArmyCap, garrisonTarget } from '../sim/armies.js';
 
-const FONT = '"Fusion Pixel 12px Proportional Simplified Chinese", monospace';
-const SERIF = FONT;
+// 地图标签采用非像素字体（宋体系），与像素 UI 形成层次
+const MAP_FONT = '"Songti SC", "Noto Serif SC", "STSong", "SimSun", serif';
+const TAG_FONT = '"PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif';
+
+const MODE_TINT_ALPHA = { political: 150, clan: 142, alliance: 150, war: 88, trade: 94 };
 
 function hexToRgbArr(hex) {
   const h = (hex || '#888888').replace('#', '');
   const v = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
   return [parseInt(v.slice(0, 2), 16), parseInt(v.slice(2, 4), 16), parseInt(v.slice(4, 6), 16)];
+}
+
+function clanColorOf(clan) {
+  return KINGDOM_COLORS[(clan.id * 7 + 3) % KINGDOM_COLORS.length].hex;
+}
+function allianceColorOf(alliance) {
+  return KINGDOM_COLORS[(alliance.id * 5 + 2) % KINGDOM_COLORS.length].hex;
+}
+
+/** 当前地图模式下的某城市代表色 */
+export function modeColorOfCity(world, city, mode) {
+  const k = world.getKingdom(city.kingdomId);
+  if (!k) return '#8b7a63';
+  if (mode === 'clan') {
+    const lord = city.lordId ? world.getPerson(city.lordId) : null;
+    let clan = lord?.clanId ? world.getClan(lord.clanId) : null;
+    if (!clan && k.royalClanId) clan = world.getClan(k.royalClanId);
+    return clan ? (clan.color || clanColorOf(clan)) : '#8b7a63';
+  }
+  if (mode === 'alliance') {
+    const al = world.alliances.find((a) => a.active && a.members.includes(k.id));
+    return al ? allianceColorOf(al) : '#8b7a63';
+  }
+  return k.color;
 }
 
 export class Renderer {
@@ -24,8 +52,6 @@ export class Renderer {
     this.world = null;
     this.dpr = 1;
     this.overlay = null;
-    this.lastFrame = 0;
-    this.fps = 60;
     this.resize();
   }
 
@@ -47,14 +73,17 @@ export class Renderer {
     this.overlay = null;
   }
 
-  // ---------- 政治覆盖层缓存 ----------
+  // ---------- 领土遮罩/边界缓存 ----------
   buildOverlay(world, mode) {
     const w = world.width;
     const h = world.height;
     const ver = world.__mapVersion || 0;
-    const sig = world.kingdoms.map((k) => `${k.id}:${k.color}`).join(',') + '|' + world.cities.length + '|' + world.cities.filter((c) => c.alive).length;
+    let sig = world.kingdoms.map((k) => `${k.id}:${k.color}`).join(',') + '|' + world.cities.filter((c) => c.alive).length;
+    if (mode === 'clan') sig += '|' + world.cities.filter((c) => c.alive).map((c) => c.lordId || 0).join('.');
+    if (mode === 'alliance') sig += '|' + world.alliances.filter((a) => a.active).map((a) => `${a.id}:${a.members.join('.')}`).join(';');
     const key = `${ver}|${sig}|${mode}`;
     if (this.overlay && this.overlay.key === key) return this.overlay;
+
     const tint = document.createElement('canvas');
     tint.width = w;
     tint.height = h;
@@ -62,14 +91,23 @@ export class Renderer {
     const img = tctx.createImageData(w, h);
     const data = img.data;
     const groups = new Map();
-    const labels = new Map();
+    const colorCache = new Map();
+    const colOf = (owner) => {
+      let col = colorCache.get(owner);
+      if (col === undefined) {
+        const city = world.getCity(owner);
+        col = city && city.alive ? modeColorOfCity(world, city, mode) : '#8b7a63';
+        colorCache.set(owner, col);
+      }
+      return col;
+    };
     const addSeg = (x1, y1, x2, y2, color, kind) => {
       const k = `${color}|${kind}`;
       let arr = groups.get(k);
       if (!arr) { arr = []; groups.set(k, arr); }
       arr.push(x1, y1, x2, y2);
     };
-    const tintAlpha = mode === 'war' ? 34 : mode === 'trade' ? 34 : 44;
+    const alpha = MODE_TINT_ALPHA[mode] ?? 72;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const i = y * w + x;
@@ -77,55 +115,27 @@ export class Renderer {
         if (owner === -1) continue;
         const city = world.getCity(owner);
         if (!city || !city.alive) continue;
-        const k = world.getKingdom(city.kingdomId);
-        if (!k) continue;
-        const rgb = hexToRgbArr(k.color);
-        // 领土淡色填充
+        const color = colOf(owner);
+        const rgb = hexToRgbArr(color);
         const o = i * 4;
-        data[o] = rgb[0]; data[o + 1] = rgb[1]; data[o + 2] = rgb[2]; data[o + 3] = tintAlpha;
-        // 标签累计（按城市人口加权）
-        if (city.center === i) {
-          const info = labels.get(k.id) || { id: k.id, x: 0, y: 0, w: 0, color: k.color, name: k.name, capital: null, pop: 0 };
-          const wgt = Math.max(12, city.pop || 0);
-          info.x += x * wgt;
-          info.y += y * wgt;
-          info.w += wgt;
-          info.pop += city.pop || 0;
-          if (city.id === k.capitalCityId) info.capital = { x, y };
-          labels.set(k.id, info);
-        }
-        // 边界
+        data[o] = rgb[0]; data[o + 1] = rgb[1]; data[o + 2] = rgb[2]; data[o + 3] = alpha;
         const check = (nx, ny, isRight) => {
           if (nx >= w || ny >= h) return;
           const j = ny * w + nx;
           const no = world.map.owner[j];
           if (no === owner) return;
-          if (no === -1) {
-            if (isRight) addSeg(x + 1, y, x + 1, y + 1, k.color, 'outer');
-            else addSeg(x, y + 1, x + 1, y + 1, k.color, 'outer');
-            return;
-          }
-          const c2 = world.getCity(no);
-          if (!c2 || !c2.alive) return;
-          if (c2.kingdomId !== city.kingdomId) {
-            if (isRight) addSeg(x + 1, y, x + 1, y + 1, k.color, 'kingdom');
-            else addSeg(x, y + 1, x + 1, y + 1, k.color, 'kingdom');
-          } else {
-            if (isRight) addSeg(x + 1, y, x + 1, y + 1, k.color, 'city');
-            else addSeg(x, y + 1, x + 1, y + 1, k.color, 'city');
-          }
+          const edge = isRight ? [x + 1, y, x + 1, y + 1] : [x, y + 1, x + 1, y + 1];
+          if (no === -1) { addSeg(edge[0], edge[1], edge[2], edge[3], color, 'outer'); return; }
+          const nc = colOf(no);
+          if (nc !== color) addSeg(edge[0], edge[1], edge[2], edge[3], color, 'kingdom');
+          else addSeg(edge[0], edge[1], edge[2], edge[3], color, 'city');
         };
         check(x + 1, y, true);
         check(x, y + 1, false);
       }
     }
     tctx.putImageData(img, 0, 0);
-    const labelList = [];
-    for (const info of labels.values()) {
-      if (info.w > 0) labelList.push({ ...info, x: info.x / info.w, y: info.y / info.w });
-      else if (info.capital) labelList.push(info);
-    }
-    this.overlay = { key, tint, groups, labels: labelList };
+    this.overlay = { key, tint, groups };
     return this.overlay;
   }
 
@@ -137,7 +147,7 @@ export class Renderer {
     const vh = camera.vh;
     const scale = camera.scale;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = '#bfe2e6';
+    ctx.fillStyle = '#16262a';
     ctx.fillRect(0, 0, vw, vh);
     if (!world) return;
 
@@ -150,63 +160,51 @@ export class Renderer {
     ctx.drawImage(tc, 0, 0, tc.width, tc.height, p0.x, p0.y, wpx, hpx);
 
     const vis = camera.visibleTiles();
+    const sxOf = (wx) => p0.x + wx * scale;
+    const syOf = (wy) => p0.y + wy * scale;
 
-    // 领土淡彩 + 边界
     let overlay = null;
     if (mode !== 'terrain') {
       overlay = this.buildOverlay(world, mode);
-      ctx.imageSmoothingEnabled = true;
-      ctx.globalAlpha = mode === 'terrain' ? 0 : 1;
+      // 领土淡彩（像素对齐，不模糊）
       ctx.drawImage(overlay.tint, 0, 0, overlay.tint.width, overlay.tint.height, p0.x, p0.y, wpx, hpx);
-      ctx.globalAlpha = 1;
-      ctx.imageSmoothingEnabled = false;
-      // 边界
+      // 边界：加深遮罩后，仅以细而清晰的国色深线勾边，不再使用粗重描边
+      const minX = vis.x0 - 1, maxX = vis.x1 + 1, minY = vis.y0 - 1, maxY = vis.y1 + 1;
       for (const [k, arr] of overlay.groups) {
         const [color, kind] = k.split('|');
-        if (kind === 'city') {
-          if (scale < 3.6) continue;
-          ctx.strokeStyle = rgba(color, 0.42);
-          ctx.lineWidth = clamp(scale * 0.1, 0.7, 1.5);
-          ctx.setLineDash([3, 3]);
-        } else {
-          ctx.strokeStyle = rgba(color, kind === 'outer' ? 0.85 : 0.92);
-          ctx.lineWidth = clamp(scale * (kind === 'outer' ? 0.18 : 0.26), 1.1, 3.6);
-          ctx.setLineDash([]);
-        }
-        ctx.lineCap = 'round';
+        if (kind === 'city' && scale < 4.8) continue;
         ctx.beginPath();
-        const minX = vis.x0 - 1;
-        const maxX = vis.x1 + 1;
-        const minY = vis.y0 - 1;
-        const maxY = vis.y1 + 1;
         for (let i = 0; i < arr.length; i += 4) {
-          const x1 = arr[i];
-          const y1 = arr[i + 1];
-          const x2 = arr[i + 2];
-          const y2 = arr[i + 3];
+          const x1 = arr[i], y1 = arr[i + 1], x2 = arr[i + 2], y2 = arr[i + 3];
           if (Math.min(x1, x2) < minX || Math.max(x1, x2) > maxX || Math.min(y1, y2) < minY || Math.max(y1, y2) > maxY) continue;
           ctx.moveTo(p0.x + x1 * scale, p0.y + y1 * scale);
           ctx.lineTo(p0.x + x2 * scale, p0.y + y2 * scale);
+        }
+        if (kind === 'city') {
+          ctx.strokeStyle = rgba(mixHex(color, '#1a0f08', 0.35), 0.4);
+          ctx.lineWidth = 1;
+          ctx.setLineDash([2, 3]);
+          ctx.lineCap = 'butt';
+        } else {
+          ctx.strokeStyle = rgba(mixHex(color, '#140b05', 0.38), 0.95);
+          ctx.lineWidth = clamp(scale * 0.3, 1.5, 2.4);
+          ctx.setLineDash([]);
+          ctx.lineCap = 'square';
         }
         ctx.stroke();
       }
       ctx.setLineDash([]);
     }
 
-    // 可选：淡化非地图区网格（无）
-    const sxOf = (wx) => p0.x + wx * scale;
-    const syOf = (wy) => p0.y + wy * scale;
-
     // 贸易路线
     if (mode === 'trade') {
       for (const route of world.routes) {
         if (!route.active || !route.path || route.path.length < 2) continue;
-        const kmp = mode === 'trade';
-        ctx.strokeStyle = route.sea ? 'rgba(56,130,190,0.85)' : 'rgba(196,142,52,0.85)';
-        ctx.lineWidth = clamp(scale * 0.22, 1.5, 3);
-        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = route.sea ? 'rgba(40,112,176,0.95)' : 'rgba(176,118,32,0.95)';
+        ctx.lineWidth = clamp(scale * 0.26, 1.8, 3.2);
+        ctx.setLineDash([7, 5]);
         ctx.beginPath();
-        const stepN = Math.max(1, Math.floor(route.path.length / 48));
+        const stepN = Math.max(1, Math.floor(route.path.length / 56));
         let started = false;
         for (let i = 0; i < route.path.length; i += stepN) {
           const t = route.path[i];
@@ -221,43 +219,16 @@ export class Renderer {
       ctx.setLineDash([]);
     }
 
-    // 王国大字标签（置于城市标签上方，先画以免遮挡城市名）
-    if (overlay && scale >= 2.0 && mode === 'political') {
-      for (const info of overlay.labels) {
-        const sx = sxOf(info.x + 0.5);
-        const sy = syOf(info.y + 0.5);
-        if (sx < -80 || sy < -60 || sx > vw + 80 || sy > vh + 60) continue;
-        const k = world.getKingdom(info.id);
-        if (!k || !k.alive) continue;
-        const fs = scale >= 4.5 ? 24 : 12;
-        const yOff = scale >= 4.5 ? 46 : 40;
-        ctx.font = `400 ${fs}px ${SERIF}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-        ctx.lineWidth = fs >= 24 ? 4 : 3;
-        ctx.strokeText(info.name, sx, sy - yOff);
-        ctx.fillStyle = rgba(info.color, 0.92);
-        ctx.fillText(info.name, sx, sy - yOff);
-        ctx.textAlign = 'start';
-        ctx.textBaseline = 'alphabetic';
-      }
-    }
-
-    // 建筑（缩放到一定比例才显示细节）
+    // 建筑
     if (scale >= 4.2) {
       const draws = [];
-      const margin = 30;
       for (const city of world.cities) {
         if (!city.alive) continue;
         const k = world.getKingdom(city.kingdomId);
         if (!k) continue;
-        const cx = city.center % world.width;
-        const cy = Math.floor(city.center / world.width);
-        const scx = sxOf(cx + 0.5);
-        const scy = syOf(cy + 0.5);
-        if (scx < -80 || scy < -80 || scx > vw + 80 || scy > vh + 80) continue;
+        const cx = city.center % world.width, cy = Math.floor(city.center / world.width);
+        const scx = sxOf(cx + 0.5), scy = syOf(cy + 0.5);
+        if (scx < -90 || scy < -90 || scx > vw + 90 || scy > vh + 90) continue;
         for (const b of city.buildings) {
           if (b.x > vis.x1 + 2 || b.x < vis.x0 - 2 || b.y > vis.y1 + 2 || b.y < vis.y0 - 2) continue;
           const isPalace = b.type === 'palace';
@@ -272,64 +243,249 @@ export class Renderer {
       }
     }
 
-    // 城市标记与标签
+    // 战况预计算：围城中的城市、各国兵力/兵力上限
+    const besieged = new Map();
+    for (const a of world.armies) {
+      if (a.alive && a.state === 'sieging' && a.targetCityId) besieged.set(a.targetCityId, a.siegeProgress || 0);
+    }
+    const armyNow = new Map();
+    for (const a of world.armies) {
+      if (!a.alive) continue;
+      armyNow.set(a.kingdomId, (armyNow.get(a.kingdomId) || 0) + a.units.length);
+    }
+    const armyMaxCache = new Map();
+    const armyMaxOf = (k) => {
+      if (!k) return 0;
+      if (armyMaxCache.has(k.id)) return armyMaxCache.get(k.id);
+      let mx = fieldArmyCap(world, k);
+      for (const cid of k.cities) {
+        const c = world.getCity(cid);
+        if (c && c.alive) mx += garrisonTarget(world, c, k);
+      }
+      armyMaxCache.set(k.id, mx);
+      return mx;
+    };
+
+    // 标签避让排版：优先保证都城/选中标签，再放城市名与军队标签
+    const safeTop = Math.max(0, uiState.labelTop ?? 0);
+    const safeBottom = Math.min(vh, uiState.labelBottom ?? vh);
+    const occupied = [];
+    const overlaps = (a, b) => a.x < b.x + b.w + 4 && a.x + a.w + 4 > b.x && a.y < b.y + b.h + 3 && a.y + a.h + 3 > b.y;
+    const placeBox = (w, h, cx, cy, gap = 12, allowOverlap = false) => {
+      const cands = [
+        [0, -(gap + h / 2)], [0, gap + h / 2],
+        [gap + w / 2, 0], [-(gap + w / 2), 0],
+        [w * 0.35 + gap, -(gap + h / 2)], [-(w * 0.35 + gap), -(gap + h / 2)],
+        [w * 0.35 + gap, gap + h / 2], [-(w * 0.35 + gap), gap + h / 2],
+        [0, -(gap + h * 1.5 + 8)], [0, gap + h * 1.5 + 8],
+        [0, -(gap + h * 2.5 + 18)], [0, gap + h * 2.5 + 18],
+      ];
+      for (const [dx, dy] of cands) {
+        const x = Math.max(4, Math.min(vw - w - 4, Math.round(cx + dx - w / 2)));
+        const y = Math.max(safeTop, Math.min(safeBottom - h, Math.round(cy + dy - h / 2)));
+        if (x < 4 || y < safeTop || x + w > vw - 4 || y + h > safeBottom) continue;
+        const rect = { x, y, w, h };
+        if (!occupied.some((o) => overlaps(rect, o))) { occupied.push(rect); return rect; }
+      }
+      if (!allowOverlap) return null;
+      const x = Math.max(4, Math.min(vw - w - 4, Math.round(cx - w / 2)));
+      const y = Math.max(safeTop, Math.min(safeBottom - h, Math.round(cy - gap - h)));
+      const rect = { x, y, w, h };
+      occupied.push(rect);
+      return rect;
+    };
+    const reserve = (x, y, w, h) => { occupied.push({ x: x - w / 2, y: y - h / 2, w, h }); };
+
+    // 预占位：战役面板、战场/征军标记（避免被城市名遮盖）
+    for (const battle of world.battles) {
+      if (!battle.active) continue;
+      const bx = sxOf(battle.centerX);
+      const by = syOf(battle.centerY);
+      if (bx < -80 || by < -80 || bx > vw + 80 || by > vh + 80) continue;
+      reserve(bx, by, 16, 16);
+      const barW = clamp(scale * 7, 56, 108);
+      occupied.push({ x: Math.round(bx - barW / 2) - 10, y: Math.round(by - scale * 2.2 - 36) - 32, w: barW + 20, h: 54 });
+    }
+
+    // 国家人口缓存
+    const kPopCache = new Map();
+    const kPopOf = (k) => {
+      if (kPopCache.has(k.id)) return kPopCache.get(k.id);
+      let s = 0;
+      for (const cid of k.cities) { const c = world.getCity(cid); if (c && c.alive) s += c.pop || 0; }
+      kPopCache.set(k.id, s);
+      return s;
+    };
+
+    // 收集城市信息并绘制标记
     const selected = uiState.selection || null;
+    const cityInfos = [];
     for (const city of world.cities) {
       if (!city.alive) continue;
+      const k = world.getKingdom(city.kingdomId);
+      if (!k) continue;
       const cx = city.center % world.width;
       const cy = Math.floor(city.center / world.width);
       const sx = sxOf(cx + 0.5);
       const sy = syOf(cy + 0.5);
-      if (sx < -40 || sy < -40 || sx > vw + 40 || sy > vh + 40) continue;
-      const k = world.getKingdom(city.kingdomId);
-      const color = k?.color || '#888';
-      const isCap = k && k.capitalCityId === city.id;
-      const isSel = selected && ((selected.kind === 'city' && selected.id === city.id) || (selected.kind === 'kingdom' && selected.id === city.kingdomId));
-      // 小地图标点时画圆点
+      if (sx < -70 || sy < -70 || sx > vw + 70 || sy > vh + 70) continue;
+      const color = modeColorOfCity(world, city, mode);
+      const isCap = k.capitalCityId === city.id;
+      const isSel = !!(selected && ((selected.kind === 'city' && selected.id === city.id) || (selected.kind === 'kingdom' && selected.id === city.kingdomId)));
+      const r = Math.max(3, scale * 0.55);
       if (scale < 4.2) {
-        ctx.beginPath();
-        ctx.arc(sx, sy, Math.max(2, scale * 0.38), 0, Math.PI * 2);
         ctx.fillStyle = color;
-        ctx.fill();
-        ctx.lineWidth = 1.2;
-        ctx.strokeStyle = 'rgba(255,255,255,0.92)';
-        ctx.stroke();
+        ctx.fillRect(Math.round(sx - r / 2), Math.round(sy - r / 2), Math.round(r), Math.round(r));
+        ctx.strokeStyle = '#1d120a';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(Math.round(sx - r / 2) - 0.5, Math.round(sy - r / 2) - 0.5, Math.round(r) + 1, Math.round(r) + 1);
         if (isCap) {
-          ctx.fillStyle = '#fff7dc';
-          ctx.beginPath();
-          ctx.arc(sx, sy, Math.max(1, scale * 0.14), 0, Math.PI * 2);
-          ctx.fill();
+          ctx.fillStyle = '#ffe59a';
+          ctx.fillRect(Math.round(sx) - 1, Math.round(sy) - 1, 3, 3);
         }
       }
-      // 标签
-      const showLabel = scale >= 3.1 || isCap && scale >= 2.3 || isSel;
-      if (showLabel) {
-        const fs = 12;
-        let text = `${isCap ? '★ ' : ''}${city.name}`;
-        if (scale >= 6.2) text += ` · ${formatPop(city.pop || 0)}`;
-        ctx.font = `600 ${fs}px ${FONT}`;
-        const tw = ctx.measureText(text).width;
-        const padX = 5;
-        const dotW = 8;
-        const bw = tw + padX * 2 + dotW;
-        const bh = 18;
-        const bx = sx - bw / 2;
-        const by = sy - scale * 0.9 - bh - (scale >= 4.2 ? 6 : 2);
-        ctx.fillStyle = 'rgba(244,228,189,0.94)';
-        ctx.fillRect(Math.round(bx), Math.round(by), Math.round(bw), bh);
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = isSel ? rgba(color, 0.95) : '#2d1c10';
-        ctx.strokeRect(Math.round(bx) + 0.5, Math.round(by) + 0.5, Math.round(bw) - 1, bh - 1);
-        ctx.fillStyle = color;
-        ctx.fillRect(Math.round(bx + padX - 1), Math.round(by + bh / 2 - 3), 6, 6);
-        ctx.strokeStyle = '#2d1c10';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(Math.round(bx + padX - 1) + 0.5, Math.round(by + bh / 2 - 3) + 0.5, 5, 5);
-        ctx.fillStyle = '#17342d';
-        ctx.textAlign = 'left';
+      if (isCap && mode === 'political') drawPixelIcon(ctx, 'crown', sx, sy - r - 7, scale >= 3.4 ? 1.3 : 1, '#ffe08a', '#2d1c10');
+      cityInfos.push({ city, k, sx, sy, color, isCap, isSel });
+    }
+
+    // 都城/国家合并标签（仅政治地图显示）：非像素宋体、国色、标题无描边；人口/军队以小图标表示
+    const f1 = scale >= 4.6 ? 18 : 15;
+    const f2 = scale >= 4.6 ? 12 : 11;
+    const bandW = 5;
+    const padX = 8;
+    const padR = 8;
+    const iconPix = 1;
+    const ICON_SZ = Math.ceil(12 * iconPix);
+    const subH = 15;
+    const capTitleOf = (info) => `${info.k.name} · ${info.city.name}`;
+    const capSubOf = (info) => {
+      const { city, k } = info;
+      const popTxt = formatPop(city.pop || 0);
+      const armyTxt = `${armyNow.get(k.id) || 0}/${armyMaxOf(k)}`;
+      let flagTxt = '';
+      if (besieged.has(city.id)) flagTxt = '围城中';
+      else if (city.loyalty != null && city.loyalty < 45) flagTxt = '人心思变';
+      return { popTxt, armyTxt, flagTxt };
+    };
+    const capSubWidth = (m) => {
+      ctx.font = `600 ${f2}px ${TAG_FONT}`;
+      let w = ICON_SZ + 3 + ctx.measureText(m.popTxt).width + 9 + ICON_SZ + 3 + ctx.measureText(m.armyTxt).width;
+      if (m.flagTxt) w += 7 + ctx.measureText(m.flagTxt).width;
+      return w;
+    };
+    const drawCapTag = (info, compact, rect) => {
+      const { color, isSel } = info;
+      const title = capTitleOf(info);
+      const m = capSubOf(info);
+      const { x: bx, y: by, w: tagW, h: tagH } = rect;
+      ctx.fillStyle = 'rgba(12,7,3,0.38)';
+      ctx.fillRect(bx + 2, by + 2, tagW, tagH);
+      ctx.fillStyle = 'rgba(252,246,229,0.97)';
+      ctx.fillRect(bx, by, tagW, tagH);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = isSel ? '#e2ab3b' : '#2d1c10';
+      ctx.strokeRect(bx + 1, by + 1, tagW - 2, tagH - 2);
+      ctx.fillStyle = color;
+      ctx.fillRect(bx + 2, by + 2, bandW, tagH - 4);
+      const tx = bx + bandW + padX;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = `700 ${f1}px ${MAP_FONT}`;
+      ctx.fillStyle = color;
+      ctx.fillText(title, tx, by + 5 + f1 / 2);
+      if (!compact) {
+        const sy = by + 5 + f1 + 3 + subH / 2;
+        let cx0 = tx;
+        drawPixelIcon(ctx, 'pop', cx0 + ICON_SZ / 2, sy - 0.5, iconPix, '#5a3f24', null);
+        cx0 += ICON_SZ + 3;
+        ctx.font = `600 ${f2}px ${TAG_FONT}`;
+        ctx.fillStyle = '#3c2a18';
+        ctx.fillText(m.popTxt, cx0, sy + 0.5);
+        cx0 += ctx.measureText(m.popTxt).width + 9;
+        drawPixelIcon(ctx, 'army', cx0 + ICON_SZ / 2, sy - 0.5, iconPix, '#5a3f24', null);
+        cx0 += ICON_SZ + 3;
+        ctx.fillText(m.armyTxt, cx0, sy + 0.5);
+        if (m.flagTxt) {
+          cx0 += ctx.measureText(m.armyTxt).width + 7;
+          ctx.fillStyle = m.flagTxt === '围城中' ? '#b5453a' : '#a05a1e';
+          ctx.fillText(m.flagTxt, cx0, sy + 0.5);
+        }
+      }
+      ctx.textAlign = 'start';
+      ctx.textBaseline = 'alphabetic';
+    };
+    if (mode === 'political') {
+      const caps = cityInfos.filter((i) => i.isCap)
+        .sort((a, b) => (b.isSel - a.isSel) || (kPopOf(b.k) - kPopOf(a.k)) || (b.city.pop || 0) - (a.city.pop || 0));
+      for (const info of caps) {
+        const { sx, sy, isSel } = info;
+        const title = capTitleOf(info);
+        const m = capSubOf(info);
+        ctx.font = `700 ${f1}px ${MAP_FONT}`;
+        const w1 = ctx.measureText(title).width;
+        const w2 = capSubWidth(m);
+        const tagW = Math.ceil(Math.max(w1, w2)) + bandW + padX + padR;
+        const tagH = 5 + f1 + 3 + subH + 5;
+        const compactW = Math.ceil(w1) + bandW + padX + padR;
+        const compactH = f1 + 12;
+        let rect = placeBox(tagW, tagH, sx, sy, scale * 0.9 + 10, isSel);
+        if (rect) { drawCapTag(info, false, rect); continue; }
+        rect = placeBox(compactW, compactH, sx, sy, scale * 0.9 + 10, isSel);
+        if (rect) { drawCapTag(info, true, rect); continue; }
+        // 最后兜底：允许轻微压叠的一行国名标签，保证每个存活国家都能在政治地图辨认
+        rect = placeBox(compactW, compactH, sx, sy, scale * 0.9 + 10, true);
+        if (rect) drawCapTag(info, true, rect);
+      }
+    }
+
+    // 征军军旗标签（优先于普通城市名，但让位于都城标签）
+    const armyLabels = new Map();
+    for (const army of world.armies) {
+      if (!army.alive || army.kind !== 'field' || army.battleId) continue;
+      const sfx = sxOf(army.x), sfy = syOf(army.y);
+      if (sfx < -50 || sfy < -50 || sfx > vw + 50 || sfy > vh + 50) continue;
+      const k = world.getKingdom(army.kingdomId);
+      const leader = army.leaderId ? world.getPerson(army.leaderId) : null;
+      const isSel = selected && selected.kind === 'army' && selected.id === army.id;
+      const label = `${leader ? leader.name : (k?.name || '') + '征军'} · ${army.units.length}`;
+      ctx.font = `700 12px ${TAG_FONT}`;
+      const tw = ctx.measureText(label).width;
+      const bw = Math.ceil(tw) + 20;
+      const bh = 22;
+      const showSupply = isSel || scale >= 5.5;
+      const rect = placeBox(bw, bh + (showSupply ? 7 : 0), sfx, sfy, Math.max(12, scale * 1.4 + 8), isSel);
+      if (rect) armyLabels.set(army.id, { rect, label, bw, bh, showSupply });
+    }
+
+    // 城市地名：非像素宋体、国色、浅色柔边（不用黑描边）；其他地图模式显示全部城市，政治模式显示非首都城市
+    if (scale >= 2.3) {
+      const fs = scale >= 5 ? 14 : 12;
+      const names = cityInfos.filter((i) => mode !== 'political' || !i.isCap)
+        .sort((a, b) => (b.isSel - a.isSel) || (b.isCap - a.isCap) || (b.city.pop || 0) - (a.city.pop || 0));
+      for (const info of names) {
+        const { city, sx, sy, color, isSel } = info;
+        let label = city.name;
+        if (scale >= 7) label += ` · ${formatPop(city.pop || 0)}`;
+        ctx.font = `700 ${fs}px ${MAP_FONT}`;
+        const tw = ctx.measureText(label).width;
+        const rect = placeBox(Math.ceil(tw) + 6, fs + 7, sx, sy, scale * 0.7 + 8, isSel);
+        if (!rect) continue;
+        const lx = rect.x + rect.w / 2;
+        const ly = rect.y + rect.h / 2;
+        ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(text, bx + padX + dotW, by + bh / 2 + 0.5);
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = 'rgba(252,246,229,0.86)';
+        ctx.lineWidth = 3;
+        ctx.strokeText(label, lx, ly);
+        ctx.fillStyle = color;
+        ctx.fillText(label, lx, ly);
+        if (besieged.has(city.id)) {
+          ctx.fillStyle = '#b5453a';
+          ctx.fillRect(Math.round(lx + tw / 2 + 4), Math.round(ly - 4), 8, 8);
+        }
         ctx.textAlign = 'start';
+        ctx.textBaseline = 'alphabetic';
       }
     }
 
@@ -343,28 +499,26 @@ export class Renderer {
         if (!p || !p.alive) continue;
         const px = sxOf((p.x ?? bx) + 0.5);
         const py = syOf((p.y ?? by) + 0.5);
-        ctx.beginPath();
-        ctx.arc(px, py, clamp(scale * 0.16, 1.2, 2.8), 0, Math.PI * 2);
         ctx.fillStyle = '#efe2c2';
-        ctx.fill();
-        ctx.lineWidth = 0.9;
-        ctx.strokeStyle = '#7a6a50';
-        ctx.stroke();
+        ctx.fillRect(Math.round(px - 1.5), Math.round(py - 1.5), 3, 3);
+        ctx.strokeStyle = '#5c4630';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(Math.round(px - 1.5) - 0.5, Math.round(py - 1.5) - 0.5, 4, 4);
       }
-      // 提示圈
       if (scale >= 2.4) {
-        ctx.font = `400 12px ${FONT}`;
-        const label = '流民';
-        const tw = ctx.measureText(label).width;
         const sx0 = sxOf(bx + 0.5);
-        const sy0 = syOf(by + 0.5) - scale * 1.3 - 16;
-        ctx.fillStyle = 'rgba(255,250,236,0.92)';
-        this.roundRect(ctx, sx0 - tw / 2 - 6, sy0 - 8, tw + 12, 16, 8);
-        ctx.fill();
-        ctx.fillStyle = '#7a6744';
+        const sy0 = syOf(by + 0.5) - scale * 1.4 - 14;
+        ctx.font = `600 12px ${TAG_FONT}`;
+        const tw = ctx.measureText('流民').width;
+        ctx.fillStyle = 'rgba(244,228,189,0.94)';
+        ctx.fillRect(Math.round(sx0 - tw / 2 - 5), Math.round(sy0 - 9), Math.round(tw + 10), 18);
+        ctx.strokeStyle = '#2d1c10';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(Math.round(sx0 - tw / 2 - 5) + 0.5, Math.round(sy0 - 9) + 0.5, Math.round(tw + 10) - 1, 17);
+        ctx.fillStyle = '#5c4128';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, sx0, sy0 + 0.5);
+        ctx.fillText('流民', sx0, sy0 + 0.5);
         ctx.textAlign = 'start';
         ctx.textBaseline = 'alphabetic';
       }
@@ -372,122 +526,152 @@ export class Renderer {
 
     // 行军路线（征军）
     for (const army of world.armies) {
-      if (!army.alive || army.kind !== 'field' || !army.path || !army.path.length) continue;
-      if (army.state !== 'marching' && army.state !== 'idle') continue;
-      if (army.battleId) continue;
+      if (!army.alive || army.kind !== 'field' || army.battleId) continue;
       const isSel = selected && selected.kind === 'army' && selected.id === army.id;
       if (!isSel && mode !== 'war') continue;
-      ctx.strokeStyle = isSel ? 'rgba(255,255,255,0.95)' : 'rgba(255,255,255,0.55)';
-      ctx.lineWidth = clamp(scale * 0.16, 1.2, 2.4);
-      ctx.setLineDash([2, 5]);
-      ctx.beginPath();
-      ctx.moveTo(sxOf(army.x), syOf(army.y));
-      for (let i = Math.max(0, army.pathIdx); i < army.path.length; i += Math.max(1, Math.floor(army.path.length / 40))) {
-        const t = army.path[i];
-        ctx.lineTo(sxOf((t % world.width) + 0.5), syOf(Math.floor(t / world.width) + 0.5));
-      }
-      ctx.stroke();
+      if (!army.path || army.pathIdx >= army.path.length) continue;
+      const drawPath = (color, width, dash) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.setLineDash(dash);
+        ctx.beginPath();
+        ctx.moveTo(sxOf(army.x), syOf(army.y));
+        for (let i = Math.max(0, army.pathIdx); i < army.path.length; i += Math.max(1, Math.floor(army.path.length / 40))) {
+          const t = army.path[i];
+          ctx.lineTo(sxOf((t % world.width) + 0.5), syOf(Math.floor(t / world.width) + 0.5));
+        }
+        const last = army.path[army.path.length - 1];
+        ctx.lineTo(sxOf((last % world.width) + 0.5), syOf(Math.floor(last / world.width) + 0.5));
+        ctx.stroke();
+      };
+      drawPath('rgba(20,12,6,0.5)', clamp(scale * 0.2, 2, 3.4), [7, 5]);
+      drawPath(isSel ? 'rgba(255,235,170,0.98)' : 'rgba(255,248,225,0.9)', clamp(scale * 0.12, 1.4, 2), [7, 5]);
       ctx.setLineDash([]);
     }
 
-    // 征军（非战斗状态）
+    // 围城标记
+    for (const [cityId, prog] of besieged) {
+      const city = world.getCity(cityId);
+      if (!city || !city.alive) continue;
+      const sx = sxOf((city.center % world.width) + 0.5);
+      const sy = syOf(Math.floor(city.center / world.width) + 0.5);
+      const r = Math.max(18, scale * 4.2);
+      ctx.strokeStyle = 'rgba(20,12,6,0.6)';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#e2ab3b';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const bw = 56, bh = 12;
+      const bx = Math.round(sx - bw / 2);
+      const by = Math.round(sy + r + 6);
+      ctx.fillStyle = '#2d1c10';
+      ctx.fillRect(bx - 2, by - 2, bw + 4, bh + 4);
+      ctx.fillStyle = '#d9bf88';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.fillStyle = '#e2ab3b';
+      ctx.fillRect(bx, by, Math.round(bw * clamp(prog, 0, 1)), bh);
+      ctx.font = `700 12px ${TAG_FONT}`;
+      ctx.textAlign = 'center';
+      const txt = `围城 ${Math.round(prog * 100)}%`;
+      ctx.strokeStyle = 'rgba(20,12,6,0.85)';
+      ctx.lineWidth = 3;
+      ctx.strokeText(txt, sx, by - 6);
+      ctx.fillStyle = '#fff3d0';
+      ctx.fillText(txt, sx, by - 6);
+      ctx.textAlign = 'start';
+    }
+
+    // 征军（行军/围城/待命，未进入战役的）
     for (const army of world.armies) {
       if (!army.alive || army.kind !== 'field' || army.battleId) continue;
       const sfx = sxOf(army.x);
       const sfy = syOf(army.y);
-      if (sfx < -40 || sfy < -40 || sfx > vw + 40 || sfy > vh + 40) continue;
+      if (sfx < -50 || sfy < -50 || sfx > vw + 50 || sfy > vh + 50) continue;
       const k = world.getKingdom(army.kingdomId);
       const color = k?.color || '#888';
       const leader = army.leaderId ? world.getPerson(army.leaderId) : null;
       const isSel = selected && selected.kind === 'army' && selected.id === army.id;
-      // 朝向：沿路径方向
       let angle = 0;
       if (army.path && army.pathIdx < army.path.length) {
         const t = army.path[army.pathIdx];
-        const tx = (t % world.width) + 0.5;
-        const ty = Math.floor(t / world.width) + 0.5;
-        angle = Math.atan2(ty - army.y, tx - army.x);
+        angle = Math.atan2(Math.floor(t / world.width) + 0.5 - army.y, (t % world.width) + 0.5 - army.x);
       } else if (army.targetCityId) {
         const c = world.getCity(army.targetCityId);
         if (c) angle = Math.atan2(Math.floor(c.center / world.width) + 0.5 - army.y, (c.center % world.width) + 0.5 - army.x);
       }
-      if (scale >= 3.2) {
+      if (scale >= 3.4) {
         const offsets = formationOffsets(army.units.length, army.formation || 'block');
         const placed = placeOffsets(offsets, army.x, army.y, angle, 0, null);
         for (let i = 0; i < army.units.length; i++) {
           const au = army.units[i];
           const pt = placed[i];
           if (!pt) continue;
-          const ux = sxOf(pt.x);
-          const uy = syOf(pt.y);
-          ctx.beginPath();
-          ctx.arc(ux, uy, (au.isLeader ? 1.5 : 1) * clamp(scale * 0.17, 1.3, 3), 0, Math.PI * 2);
-          ctx.fillStyle = au.isLeader ? '#fff2c8' : color;
-          ctx.fill();
-          ctx.lineWidth = au.isLeader ? 1.4 : 0.8;
-          ctx.strokeStyle = au.isLeader ? color : 'rgba(20,40,35,0.55)';
-          ctx.stroke();
+          const ux = sxOf(pt.x), uy = syOf(pt.y);
+          const r = (au.isLeader ? 1.5 : 1) * clamp(scale * 0.19, 1.4, 3);
+          ctx.fillStyle = au.isLeader ? '#ffe6a0' : color;
+          ctx.fillRect(Math.round(ux - r), Math.round(uy - r), Math.round(r * 2), Math.round(r * 2));
+          ctx.strokeStyle = au.isLeader ? '#2d1c10' : 'rgba(20,12,6,0.65)';
+          ctx.lineWidth = au.isLeader ? 1.6 : 0.8;
+          ctx.strokeRect(Math.round(ux - r) - 0.5, Math.round(uy - r) - 0.5, Math.round(r * 2) + 1, Math.round(r * 2) + 1);
         }
       } else {
-        ctx.beginPath();
-        ctx.arc(sfx, sfy, clamp(scale * 0.5, 2.4, 4.5), 0, Math.PI * 2);
+        const r = clamp(scale * 0.55, 2.5, 4.5);
         ctx.fillStyle = color;
-        ctx.fill();
-        ctx.lineWidth = 1.2;
-        ctx.strokeStyle = '#fff';
-        ctx.stroke();
+        ctx.fillRect(Math.round(sfx - r), Math.round(sfy - r), Math.round(r * 2), Math.round(r * 2));
+        ctx.strokeStyle = '#fff3d0';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(Math.round(sfx - r) - 0.5, Math.round(sfy - r) - 0.5, Math.round(r * 2) + 1, Math.round(r * 2) + 1);
       }
-      // 军旗与兵力徽标
-      const fs = 12;
-      const badge = `${army.units.length}`;
-      ctx.font = `700 ${fs}px ${FONT}`;
-      const tw = ctx.measureText(badge).width;
-      const bx = sfx - (tw + 18) / 2;
-      const by = sfy - scale * 1.6 - 24;
-      ctx.fillStyle = color;
-      this.roundRect(ctx, bx, by, tw + 18, fs + 7, (fs + 7) / 2);
-      ctx.fill();
-      ctx.strokeStyle = isSel ? '#ffe9a6' : 'rgba(255,255,255,0.9)';
-      ctx.lineWidth = isSel ? 2 : 1.2;
-      this.roundRect(ctx, bx, by, tw + 18, fs + 7, (fs + 7) / 2);
-      ctx.stroke();
-      // 旗
-      ctx.fillStyle = '#fff';
-      ctx.beginPath();
-      ctx.moveTo(bx + 7, by + (fs + 7) / 2 - 3.5);
-      ctx.lineTo(bx + 12.5, by + (fs + 7) / 2);
-      ctx.lineTo(bx + 7, by + (fs + 7) / 2 + 3.5);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = '#fff';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(badge, bx + 14, by + (fs + 7) / 2 + 0.5);
-      ctx.textAlign = 'start';
-      if (isSel || scale >= 5.2) {
-        const name = leader ? `${leader.name}军` : '征军';
-        ctx.font = `400 12px ${FONT}`;
-        const nw = ctx.measureText(name).width;
-        ctx.fillStyle = 'rgba(255,255,255,0.88)';
-        this.roundRect(ctx, sfx - nw / 2 - 5, by - fs - 5, nw + 10, fs + 3, 6);
-        ctx.fill();
-        ctx.fillStyle = '#17342d';
-        ctx.textAlign = 'center';
+      // 军旗标签（排版已在城市标签阶段统一完成，无空位时省略）
+      const tagInfo = armyLabels.get(army.id);
+      if (tagInfo) {
+        const { rect, label, bw, bh, showSupply } = tagInfo;
+        const { x: bx, y: by } = rect;
+        ctx.fillStyle = 'rgba(16,10,5,0.4)';
+        ctx.fillRect(bx + 2, by + 2, bw, bh);
+        ctx.fillStyle = 'rgba(252,246,228,0.96)';
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeStyle = isSel ? '#e2ab3b' : '#2d1c10';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
+        ctx.fillStyle = color;
+        ctx.fillRect(bx + 5, by + 4, 10, 7);
+        ctx.strokeStyle = '#2d1c10';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx + 4.5, by + 3.5, 11, 8);
+        ctx.fillStyle = '#2b1b10';
+        ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(name, sfx, by - fs / 2 - 3);
+        ctx.font = `700 12px ${TAG_FONT}`;
+        ctx.fillText(label, bx + 17, by + 12);
         ctx.textAlign = 'start';
+        if (showSupply) {
+          const sy2 = by + bh + 3;
+          ctx.fillStyle = '#2d1c10';
+          ctx.fillRect(bx - 1, sy2 - 1, bw + 2, 6);
+          const ratio = clamp((army.supply ?? 60) / (army.maxSupply ?? 60), 0, 1);
+          ctx.fillStyle = ratio > 0.5 ? '#4f8f5b' : ratio > 0.2 ? '#d9a43a' : '#b5453a';
+          ctx.fillRect(bx, sy2, Math.round(bw * ratio), 4);
+        }
       }
       if (isSel) {
-        ctx.beginPath();
-        ctx.arc(sfx, sfy, scale * 3.2 + Math.sin((performance.now() || 0) / 260) * 2, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(255,225,140,0.9)';
-        ctx.lineWidth = 2;
-        ctx.stroke();
+        const pulse = 1 + Math.sin((performance.now() || 0) / 260) * 0.08;
+        ctx.strokeStyle = 'rgba(255,226,140,0.95)';
+        ctx.lineWidth = 2.2;
+        const r = Math.max(20, scale * 3.2) * pulse;
+        ctx.strokeRect(Math.round(sfx - r), Math.round(sfy - r), Math.round(r * 2), Math.round(r * 2));
       }
       ctx.textBaseline = 'alphabetic';
     }
 
-    // 战役单位与标记
+    // 战役
     for (const battle of world.battles) {
       if (!battle.active) continue;
       const colors = battle.sides.map((s) => s.color || '#888');
@@ -497,61 +681,70 @@ export class Renderer {
         const sx = sxOf(u.x);
         const sy = syOf(u.y);
         if (sx < -20 || sy < -20 || sx > vw + 20 || sy > vh + 20) continue;
-        const r = (u.isLeader ? 1.55 : 1) * clamp(scale * 0.18, 1.3, 3.1);
-        ctx.beginPath();
-        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        const r = (u.isLeader ? 1.55 : 1) * clamp(scale * 0.24, 1.8, 3.4);
         if (u.state === 'rout') {
-          ctx.strokeStyle = rgba(colors[u.side], 0.75);
-          ctx.lineWidth = 1.3;
-          ctx.stroke();
+          ctx.strokeStyle = rgba(colors[u.side], 0.8);
+          ctx.lineWidth = 1.6;
+          ctx.strokeRect(Math.round(sx - r), Math.round(sy - r), Math.round(r * 2), Math.round(r * 2));
           eff[u.side] += 0.25;
         } else {
           ctx.fillStyle = u.flash > 0 ? '#fff6dc' : colors[u.side];
-          ctx.fill();
-          ctx.lineWidth = u.isLeader ? 1.6 : 0.8;
-          ctx.strokeStyle = u.isLeader ? '#ffe08a' : 'rgba(18,40,34,0.55)';
-          ctx.stroke();
+          ctx.fillRect(Math.round(sx - r), Math.round(sy - r), Math.round(r * 2), Math.round(r * 2));
+          ctx.lineWidth = u.isLeader ? 1.8 : 0.9;
+          ctx.strokeStyle = u.isLeader ? '#ffe08a' : 'rgba(18,10,5,0.65)';
+          ctx.strokeRect(Math.round(sx - r) - 0.5, Math.round(sy - r) - 0.5, Math.round(r * 2) + 1, Math.round(r * 2) + 1);
+          if (u.flash > 0) {
+            const fx = u.fx ?? 1, fy = u.fy ?? 0;
+            const px = -fy, py = fx;
+            ctx.strokeStyle = 'rgba(255,250,230,0.9)';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.moveTo(sx - fx * 6 + px * 4, sy - fy * 6 + py * 4);
+            ctx.lineTo(sx + fx * 6 - px * 4, sy + fy * 6 - py * 4);
+            ctx.stroke();
+          }
           eff[u.side] += 1;
         }
       }
-      // 战役标记（交叉刀剑 + 战力条）
+      for (const f of battle.fx || []) {
+        const px = sxOf(f.x), py = syOf(f.y);
+        ctx.fillStyle = `rgba(255,220,120,${clamp(f.t * 4, 0, 1)})`;
+        ctx.fillRect(Math.round(px), Math.round(py) - 6, 2, 2);
+        ctx.fillRect(Math.round(px) - 5, Math.round(py), 2, 2);
+        ctx.fillRect(Math.round(px) + 4, Math.round(py) + 2, 2, 2);
+      }
       const cx = sxOf(battle.centerX);
       const cy = syOf(battle.centerY);
-      if (scale >= 2.2) {
+      if (scale >= 2.0) {
         const total = eff[0] + eff[1] || 1;
-        const barW = clamp(scale * 6, 46, 90);
-        const barH = 8;
+        const barW = clamp(scale * 7, 56, 108);
+        const barH = 10;
         const bx = Math.round(cx - barW / 2);
-        const by = Math.round(cy - scale * 2.2 - 30);
+        const by = Math.round(cy - scale * 2.2 - 36);
         ctx.fillStyle = '#2d1c10';
-        ctx.fillRect(bx - 2, by - 2, barW + 4, barH + 4);
+        ctx.fillRect(bx - 6, by - 28, barW + 12, 44);
+        ctx.strokeStyle = '#e2ab3b';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(bx - 5, by - 27, barW + 10, 42);
+        drawPixelIcon(ctx, 'sword', cx, by - 16, 1.6, '#ffe6a0', '#2d1c10');
         const w0 = Math.round((barW * eff[0]) / total);
         ctx.fillStyle = colors[0];
         ctx.fillRect(bx, by, Math.max(2, w0), barH);
         ctx.fillStyle = colors[1];
         ctx.fillRect(bx + w0, by, Math.max(2, barW - w0), barH);
-        // 像素短剑标记
-        ctx.fillStyle = '#2d1c10';
-        ctx.fillRect(Math.round(cx) - 10, by - 28, 20, 20);
-        ctx.strokeStyle = '#e2ab3b';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(Math.round(cx) - 9, by - 27, 18, 18);
-        drawPixelIcon(ctx, 'sword', cx, by - 18, 1.2, '#f8e6b0');
+        ctx.strokeStyle = '#f4e4bd';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx - 0.5, by - 0.5, barW + 1, barH + 1);
       }
     }
 
-    // 选中高亮（城市/王国/人物对应城市）
+    // 选中高亮
     if (selected) {
       let city = null;
-      let ringColor = 'rgba(255,220,130,0.95)';
       if (selected.kind === 'city') city = world.getCity(selected.id);
-      else if (selected.kind === 'kingdom') {
-        const k = world.getKingdom(selected.id);
-        if (k) city = world.getCity(k.capitalCityId);
-      } else if (selected.kind === 'clan') {
-        const cl = world.getClan(selected.id);
-        if (cl) city = world.getCity(cl.originCityId);
-      } else if (selected.kind === 'person') {
+      else if (selected.kind === 'kingdom') city = world.getCity(world.getKingdom(selected.id)?.capitalCityId);
+      else if (selected.kind === 'clan') city = world.getCity(world.getClan(selected.id)?.originCityId);
+      else if (selected.kind === 'person') {
         const p = world.getPerson(selected.id);
         if (p) {
           city = world.getCity(p.cityId);
@@ -565,22 +758,23 @@ export class Renderer {
         const sx = sxOf((city.center % world.width) + 0.5);
         const sy = syOf(Math.floor(city.center / world.width) + 0.5);
         const pulse = 1 + Math.sin((performance.now() || 0) / 300) * 0.08;
+        ctx.fillStyle = 'rgba(226,171,59,0.16)';
         ctx.beginPath();
-        ctx.arc(sx, sy, scale * 2.1 * pulse, 0, Math.PI * 2);
-        ctx.strokeStyle = ringColor;
+        ctx.arc(sx, sy, scale * 2.6 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffe08a';
         ctx.lineWidth = 2.2;
+        ctx.setLineDash([5, 3]);
         ctx.stroke();
+        ctx.setLineDash([]);
       }
       if (selected.kind === 'battle') {
         const b = world.battles.find((x) => x.id === selected.id);
         if (b) {
-          const sx = sxOf(b.centerX);
-          const sy = syOf(b.centerY);
-          ctx.beginPath();
-          ctx.arc(sx, sy, scale * 3.2, 0, Math.PI * 2);
-          ctx.strokeStyle = 'rgba(255,220,130,0.9)';
-          ctx.lineWidth = 2;
-          ctx.stroke();
+          const sx = sxOf(b.centerX), sy = syOf(b.centerY);
+          ctx.strokeStyle = 'rgba(255,226,140,0.95)';
+          ctx.lineWidth = 2.2;
+          ctx.strokeRect(Math.round(sx - scale * 3.4), Math.round(sy - scale * 3.4), Math.round(scale * 6.8), Math.round(scale * 6.8));
         }
       }
     }
@@ -592,24 +786,24 @@ export class Renderer {
       const sx = sxOf(pointer.x + 0.5);
       const sy = syOf(pointer.y + 0.5);
       const r = (tool.brush || 1) * scale;
-      ctx.beginPath();
-      ctx.arc(sx, sy, r, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(47,143,107,0.16)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(47,143,107,0.9)';
+      ctx.fillStyle = 'rgba(226,171,59,0.18)';
+      ctx.fillRect(sx - r, sy - r, r * 2, r * 2);
+      ctx.strokeStyle = '#e2ab3b';
       ctx.lineWidth = 2;
-      ctx.stroke();
+      ctx.strokeRect(sx - r, sy - r, r * 2, r * 2);
     }
     if (tool && tool.data?.cityId) {
       const c = world.getCity(tool.data.cityId);
       if (c && c.alive) {
         const sx = sxOf((c.center % world.width) + 0.5);
         const sy = syOf(Math.floor(c.center / world.width) + 0.5);
-        ctx.beginPath();
-        ctx.arc(sx, sy, scale * 2.3, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(47,143,107,0.9)';
+        ctx.strokeStyle = '#ffe08a';
         ctx.lineWidth = 2;
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        ctx.arc(sx, sy, scale * 2.6, 0, Math.PI * 2);
         ctx.stroke();
+        ctx.setLineDash([]);
       }
     }
     if (tool && tool.data?.kingdomId) {
@@ -619,53 +813,38 @@ export class Renderer {
         if (c) {
           const sx = sxOf((c.center % world.width) + 0.5);
           const sy = syOf(Math.floor(c.center / world.width) + 0.5);
-          ctx.beginPath();
-          ctx.arc(sx, sy, scale * 2.3, 0, Math.PI * 2);
           ctx.strokeStyle = rgba(k.color, 0.95);
-          ctx.lineWidth = 2.2;
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(sx, sy, scale * 2.6, 0, Math.PI * 2);
           ctx.stroke();
         }
       }
     }
   }
 
-  roundRect(ctx, x, y, w, h, r) {
-    const rad = Math.min(r, w / 2, h / 2);
-    ctx.beginPath();
-    ctx.moveTo(x + rad, y);
-    ctx.arcTo(x + w, y, x + w, y + h, rad);
-    ctx.arcTo(x + w, y + h, x, y + h, rad);
-    ctx.arcTo(x, y + h, x, y, rad);
-    ctx.arcTo(x, y, x + w, y, rad);
-    ctx.closePath();
-  }
-
-  hitTest(sx, sy, uiState = {}) {
+  hitTest(sx, sy) {
     const world = this.world;
     if (!world) return null;
     const { camera } = this;
     const w = camera.screenToWorld(sx, sy);
     const scale = camera.scale;
-    // 1) 战役
     for (const b of world.battles) {
-      if (Math.hypot(b.centerX - w.x, b.centerY - w.y) <= 3) return { kind: 'battle', id: b.id };
+      if (Math.hypot(b.centerX - w.x, b.centerY - w.y) <= 3.4) return { kind: 'battle', id: b.id };
     }
-    // 2) 征军
     let bestArmy = null;
     let bd = Infinity;
     for (const a of world.armies) {
       if (!a.alive || a.kind !== 'field' || a.battleId) continue;
       const d = Math.hypot(a.x - w.x, a.y - w.y);
-      if (d < Math.max(1.4, 12 / scale) && d < bd) { bd = d; bestArmy = a; }
+      if (d < Math.max(1.6, 13 / scale) && d < bd) { bd = d; bestArmy = a; }
     }
     if (bestArmy) return { kind: 'army', id: bestArmy.id };
-    // 3) 流民
     for (const band of world.bands) {
       const bx = band.center % world.width;
       const by = Math.floor(band.center / world.width);
       if (Math.hypot(bx + 0.5 - w.x, by + 0.5 - w.y) < 1.6) return { kind: 'band', id: band.id };
     }
-    // 4) 城市（先按领土，再按最近城市中心）
     const tx = Math.floor(w.x);
     const ty = Math.floor(w.y);
     if (tx >= 0 && ty >= 0 && tx < world.width && ty < world.height) {
@@ -680,7 +859,7 @@ export class Renderer {
     for (const c of world.cities) {
       if (!c.alive) continue;
       const d = Math.hypot((c.center % world.width) + 0.5 - w.x, Math.floor(c.center / world.width) + 0.5 - w.y);
-      if (d <= Math.max(1.2, 9 / scale) && d < cd) { cd = d; bestCity = c; }
+      if (d <= Math.max(1.3, 10 / scale) && d < cd) { cd = d; bestCity = c; }
     }
     if (bestCity) return { kind: 'city', id: bestCity.id };
     return null;

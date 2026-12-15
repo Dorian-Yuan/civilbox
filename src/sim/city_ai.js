@@ -3,7 +3,7 @@ import { STAGE_DEFS } from '../data/stages.js';
 import { claimTile, foundCity, citiesOfKingdom } from '../entities/city.js';
 import { assignLord, chooseLord } from './succession.js';
 import { findPath } from '../world/pathfinding.js';
-import { isWalkableAt, forNeighbors4 } from '../world/map_ops.js';
+import { isWalkableAt, forNeighbors4, forNeighbors8 } from '../world/map_ops.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
 
@@ -20,63 +20,97 @@ export function updateCityTerritory(world) {
   for (const city of world.cities) {
     if (!city.alive) continue;
     const pop = city.pop || 0;
-    if (pop < 20) continue;
+    if (pop < 8) continue;
     const k = world.getKingdom(city.kingdomId);
     if (!k || !k.alive) continue;
-    city._claimAccum = (city._claimAccum || 0) + (0.35 + Math.min(1.4, pop / 320)) * expansionLaw * (city.ai?.expansionBias || 1);
-    let claims = Math.floor(city._claimAccum);
-    if (claims <= 0) {
-      if (city._claimAccum < 0) city._claimAccum = 0;
-      continue;
-    }
+    // 参考 WorldBox 的区域扩张：领土目标随人口与建筑规模增长，受邻近城市自然限制
+    const target = clamp(Math.round(44 + Math.sqrt(pop) * 4.4 + Math.min(16, city.buildings.length * 0.8)), 52, 176);
+    if (city.tiles.length >= target) continue;
+    const rate = clamp(0.32 + pop / 430, 0.32, 1.7) * expansionLaw * (city.ai?.expansionBias || 1) * (city.tiles.length < target * 0.55 ? 1.85 : 1);
+    city._claimAccum = (city._claimAccum || 0) + rate;
+    let claims = Math.min(2, Math.floor(city._claimAccum));
+    if (claims <= 0) continue;
     city._claimAccum -= claims;
-    claims = Math.min(claims, 4);
     const cx = city.center % map.width;
     const cy = Math.floor(city.center / map.width);
-    const maxRadius = 4 + Math.sqrt(pop) * 0.55;
-    for (let step = 0; step < claims; step++) {
-      const frontier = [];
-      // 采样边界格
-      const tiles = city.tiles;
-      if (!tiles.length) break;
-      const samples = Math.min(tiles.length, 48);
-      for (let s = 0; s < samples; s++) {
-        const i = tiles[Math.floor((s / samples) * tiles.length)];
+    for (let step = 0; step < claims && city.tiles.length < target; step++) {
+      const cand = new Map();
+      for (const i of city.tiles) {
         forNeighbors4(map, i, (j) => {
-          if (map.owner[j] !== -1) return;
+          if (map.owner[j] !== -1 || cand.has(j)) return;
           if (!isWalkableAt(map, j)) return;
           const x = j % map.width;
           const y = Math.floor(j / map.width);
-          const d = Math.hypot(x - cx, y - cy);
-          if (d > maxRadius) return;
-          frontier.push(j);
+          const dist = Math.hypot(x - cx, y - cy);
+          if (dist > 22) return;
+          let ownN = 0;
+          forNeighbors8(map, j, (n) => { if (map.owner[n] === city.id) ownN++; });
+          const m = map.main[j];
+          let sc = ownN * 1.55 - dist * 0.16 + world.rng.next() * 1.0;
+          if (m === 4 || m === 5) sc += 2.4;
+          else if (m === 3) sc += 0.4;
+          else if (m === 6) sc += 0.1;
+          cand.set(j, sc);
         });
       }
-      if (!frontier.length) break;
-      // 优选低地/高地，其次沙滩/丘陵，且偏向离中心近的
+      if (!cand.size) {
+        // 被邻城领土包围：向同国且明显富余的邻城借一块边境之地，避免领土长期畸形偏小
+        if (city.tiles.length >= target * 0.65) break;
+        let donorPick = null;
+        for (const i of city.tiles) {
+          forNeighbors4(map, i, (j) => {
+            const o = map.owner[j];
+            if (o === -1 || o === city.id) return;
+            const oc = world.getCity(o);
+            if (!oc || !oc.alive || oc.kingdomId !== city.kingdomId) return;
+            if (oc.tiles.length < 56 || oc.tiles.length < city.tiles.length + 24) return;
+            if (!donorPick || oc.tiles.length > donorPick.score) donorPick = { score: oc.tiles.length, tile: j };
+          });
+        }
+        if (!donorPick) break;
+        claimTile(world, city, donorPick.tile, { steal: true });
+        continue;
+      }
       let best = -1;
       let bestScore = -Infinity;
-      for (const j of frontier) {
-        const m = map.main[j];
-        const x = j % map.width;
-        const y = Math.floor(j / map.width);
-        const d = Math.hypot(x - cx, y - cy);
-        let sc = -d * 0.15;
-        if (m === 4 || m === 5) sc += 3;
-        else if (m === 6) sc += 0.3;
-        else sc -= 0.5;
-        sc += world.rng.next() * 1.2;
-        if (sc > bestScore) {
-          bestScore = sc;
-          best = j;
-        }
+      for (const [j, sc] of cand) {
+        if (sc > bestScore) { bestScore = sc; best = j; }
       }
-      if (best >= 0) {
-        claimTile(world, city, best);
-      } else break;
+      if (best < 0) break;
+      claimTile(world, city, best);
     }
     city.territoryCount = city.tiles.length;
     city.history.tilePeak = Math.max(city.history.tilePeak || 0, city.tiles.length);
+  }
+}
+
+/** 月度城市忠诚度：受民心、距都城远近、皇族氏族、城主野心、新征服与战乱影响 */
+export function updateCityLoyalty(world) {
+  for (const city of world.cities) {
+    if (!city.alive) continue;
+    const k = world.getKingdom(city.kingdomId);
+    if (!k || !k.alive) continue;
+    const cap = world.getCity(k.capitalCityId);
+    const lord = city.lordId ? world.getPerson(city.lordId) : null;
+    const sameClan = !!(lord?.clanId && k.royalClanId && lord.clanId === k.royalClanId);
+    let loyalty = 55 + ((city.morale ?? 55) - 55) * 0.45 + ((k.stability ?? 55) - 55) * 0.3 + (sameClan ? 18 : -4);
+    if (cap && city.id !== cap.id) {
+      const dist = Math.hypot((city.center % world.map.width) - (cap.center % world.map.width), Math.floor(city.center / world.map.width) - Math.floor(cap.center / world.map.width));
+      loyalty -= Math.min(18, dist * 0.55);
+    } else {
+      loyalty += 15;
+    }
+    if (lord) loyalty -= Math.max(0, lord.attr.ye - 50) * 0.45;
+    else loyalty -= 6;
+    const owners = city.history?.owners || [];
+    if (owners.length > 1) {
+      const yearsSince = world.year - owners[owners.length - 1].fromYear;
+      if (yearsSince < 8) loyalty -= (8 - yearsSince) * 2;
+    }
+    const wars = world.wars.filter((w) => w.active && (w.attackers.includes(k.id) || w.defenders.includes(k.id))).length;
+    loyalty -= wars * 6;
+    if (city.foodShortage > 0) loyalty -= 10;
+    city.loyalty = clamp(Math.round(loyalty), 0, 100);
   }
 }
 
@@ -96,7 +130,7 @@ function findColonySite(world, city) {
   let best = -1;
   let bestScore = -Infinity;
   const minR = 6;
-  const maxR = Math.min(16, Math.max(9, Math.sqrt(w * h) * 0.1));
+  const maxR = Math.min(18, Math.max(10, Math.sqrt(w * h) * 0.11));
   // 随机采样候选点
   for (let tries = 0; tries < 120; tries++) {
     const ang = world.rng.range(0, Math.PI * 2);
@@ -113,11 +147,12 @@ function findColonySite(world, city) {
     for (const c of occupiedCenters) {
       const ox = c % w;
       const oy = Math.floor(c / w);
-      if (Math.hypot(ox - x, oy - y) < 5) { tooClose = true; break; }
+      if (Math.hypot(ox - x, oy - y) < 6) { tooClose = true; break; }
     }
     if (tooClose) continue;
     // 周边可建格数量与海岸加分
     let land = 0;
+    let freeLand = 0;
     let water = 0;
     let blocked = 0;
     for (let dy = -2; dy <= 2; dy++) {
@@ -127,13 +162,13 @@ function findColonySite(world, city) {
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) { blocked++; continue; }
         const j = ny * w + nx;
         const mj = map.main[j];
-        if (mj === 4 || mj === 5) land++;
+        if (mj === 4 || mj === 5) { land++; if (map.owner[j] === -1) freeLand++; }
         else if (mj <= 2) water++;
         else if (mj === 7) blocked++;
       }
     }
-    if (land < 10 || blocked > 12) continue;
-    const score = land + Math.min(water, 4) * 0.8 + (map.trees[i] ? 1 : 0) + world.rng.next() * 2;
+    if (land < 10 || freeLand < 9 || blocked > 12) continue;
+    const score = freeLand + Math.min(water, 4) * 0.8 + (map.trees[i] ? 1 : 0) + world.rng.next() * 2;
     if (score > bestScore) {
       bestScore = score;
       best = i;

@@ -4,7 +4,7 @@ import { World } from '../src/world/world.js';
 import { createKingdom } from '../src/entities/kingdom.js';
 import { createPerson } from '../src/entities/person.js';
 import { makeArmy, addUnitToArmy } from '../src/sim/armies.js';
-import { startBattle, updateBattles } from '../src/sim/battle.js';
+import { startBattle, updateBattles, disbandArmy } from '../src/sim/battle.js';
 import { formationOffsets, FORMATION_IDS } from '../src/sim/formation.js';
 
 function buildArmy(w, kid, n, x, form, stats) {
@@ -91,4 +91,19 @@ test('战斗结果同种子确定', () => {
   const b = runBattle(5, { nA: 20, fA: 'wedge', nB: 24, fB: 'line', statsA: equal, statsB: equal });
   assert.deepEqual(a.rep.sides.map((s) => s.dead), b.rep.sides.map((s) => s.dead));
   assert.equal(a.winnerIsA, b.winnerIsA);
+});
+
+test('军队解散后战役自动结算，不残留幽灵战役', () => {
+  const w = World.create({ templateId: 'small', width: 96, height: 120, seed: 7 });
+  const kA = createKingdom(w, { name: '甲国', stage: 'kingdom' });
+  const kB = createKingdom(w, { name: '乙国', stage: 'kingdom' });
+  const a = buildArmy(w, kA.id, 12, 46, 'block', equal);
+  const b = buildArmy(w, kB.id, 12, 50, 'block', equal);
+  const battle = startBattle(w, a, b, {});
+  assert.ok(battle);
+  disbandArmy(w, a);
+  updateBattles(w, 0.05);
+  assert.equal(w.battles.filter((x) => x.active).length, 0, '已无有效军队的战役应结束');
+  const rep = w.history.battles[w.history.battles.length - 1];
+  assert.equal(rep.winnerKingdomId, kB.id);
 });

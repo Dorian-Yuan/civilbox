@@ -3,7 +3,7 @@ import { stepBands } from '../controls/creation.js';
 import { updateEconomy, updateKingdomEconomy } from './economy.js';
 import { updateDemography, updateAging } from './demography.js';
 import { updateCityConstruction } from './building_ai.js';
-import { updateCityTerritory, updateCityAI } from './city_ai.js';
+import { updateCityTerritory, updateCityAI, updateCityLoyalty } from './city_ai.js';
 import { updateResearch } from './research.js';
 import { updateTrade } from './trade.js';
 import { updateDiplomacy } from './diplomacy.js';
@@ -51,6 +51,7 @@ export function runMonthly(world) {
     if (city.alive) updateCityConstruction(world, city);
   }
   updateCityTerritory(world);
+  updateCityLoyalty(world);
   updateCityAI(world);
   updateResearch(world);
   updateTrade(world);

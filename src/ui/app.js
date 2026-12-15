@@ -174,6 +174,8 @@ export class App {
     this.sheetRoot = document.getElementById('sheet-root');
     this.toolbarRoot = document.getElementById('tool-bar-root');
     this.navEl = document.getElementById('bottom-nav');
+    this.navEl.innerHTML = renderNav(this);
+    this.sheetKindKey = null;
     if (freshCreation) {
       this.ui.creationMode = true;
       this.gameUi.classList.add('creation-mode');
@@ -199,13 +201,18 @@ export class App {
   renderAll() {
     if (this.screen !== 'game') return;
     this.topbarEl.innerHTML = renderTopbar(this);
-    this.renderNavDom();
+    this.updateNavActive();
     this.renderSheetRoot();
     this.renderToolBar();
   }
 
-  renderNavDom() {
-    this.navEl.innerHTML = renderNav(this);
+  updateNavActive() {
+    if (!this.navEl) return;
+    const kind = this.ui.sheet?.kind;
+    const active = ['world', 'shiji', 'godbox', 'people', 'saves'].includes(kind) ? kind : null;
+    for (const el of this.navEl.querySelectorAll('.nav-item')) {
+      el.classList.toggle('active', el.dataset.tab === active);
+    }
   }
 
   renderToolBar() {
@@ -228,14 +235,40 @@ export class App {
     if (!sheet || (this.ui.tool && sheet.kind !== 'picker')) {
       this.sheetRoot.innerHTML = '';
       this.sheetKey = null;
+      this.sheetKindKey = null;
       return;
     }
     const key = this._sheetKey();
-    const prevBody = this.sheetRoot.querySelector('.sheet-body');
+    const kindKey = `${sheet.kind}|${sheet.id || ''}`;
+    const existing = this.sheetRoot.querySelector('.sheet');
+    const prevBody = existing?.querySelector('.sheet-body');
     if (prevBody && this.sheetKey) this.sheetScroll[this.sheetKey] = prevBody.scrollTop;
-    const saved = this.sheetScroll[key] || 0;
-    this.sheetRoot.innerHTML = renderSheet(this);
+    const saved = prevBody && this.sheetKindKey === kindKey ? prevBody.scrollTop : (this.sheetScroll[key] || 0);
+    const html = renderSheet(this);
+    // 同一种抽屉（同一实体/页签）只更新头部与内容，不重建 .sheet 容器，避免刷新时反复播放动画造成闪烁
+    if (existing && this.sheetKindKey === kindKey) {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = html;
+      const next = tmp.firstElementChild;
+      if (next && next.classList.contains('sheet')) {
+        if (existing.dataset.size !== next.dataset.size) existing.dataset.size = next.dataset.size || 'normal';
+        const oldHead = existing.querySelector('.sheet-head');
+        const newHead = next.querySelector('.sheet-head');
+        if (oldHead && newHead) oldHead.innerHTML = newHead.innerHTML;
+        const oldBody = existing.querySelector('.sheet-body');
+        const newBody = next.querySelector('.sheet-body');
+        if (oldBody && newBody) {
+          oldBody.innerHTML = newBody.innerHTML;
+          oldBody.scrollTop = saved;
+        }
+        this.sheetKey = key;
+        this.sheetScroll[key] = saved;
+        return;
+      }
+    }
+    this.sheetRoot.innerHTML = html;
     this.sheetKey = key;
+    this.sheetKindKey = kindKey;
     const body = this.sheetRoot.querySelector('.sheet-body');
     if (body) body.scrollTop = saved;
   }
@@ -1628,15 +1661,21 @@ export class App {
         const dps = DAYS_PER_SEC_BASE * this.ui.speed;
         this.accum += dt * dps;
         let steps = 0;
+        let battleDebt = 0;
         while (this.accum >= 1 && steps < 16) {
           this.accum -= 1;
           runDay(w, { skipBattles: true });
+          battleDebt += 0.2; // 与离线/测试推进一致：每模拟日 0.2 战斗秒
           steps++;
         }
         if (this.accum > 4) this.accum = 0;
         if (!this.ui.tool || this.ui.sheet?.kind === 'picker') {
-          const battleRate = this.ui.speed <= 1 ? 1.5 : this.ui.speed <= 2 ? 2 : this.ui.speed <= 4 ? 2.6 : 3.2;
-          updateBattles(w, dt * battleRate);
+          // 战役推进与模拟历法绑定，避免加速时战争已议和而战役仍滞留
+          while (battleDebt > 0.0001) {
+            const s = Math.min(0.08, battleDebt);
+            updateBattles(w, s);
+            battleDebt -= s;
+          }
         }
         // 自动存档：每 3 年一次，且无进行中的战役
         if (w.settings?.autosave !== false && w.dayIndex - this.lastAutoSaveDay >= 1080 && w.battles.length === 0) {
@@ -1659,11 +1698,22 @@ export class App {
           if (dotEl.className !== cls) dotEl.className = cls;
         }
       }
+      const topR = this.topbarEl?.getBoundingClientRect();
+      const navR = this.navEl?.getBoundingClientRect();
+      const labelTop = topR ? topR.bottom + 4 : 0;
+      let labelBottom = navR ? navR.top - 4 : this.renderer.camera.vh;
+      const sheetEl = this.sheetRoot?.querySelector('.sheet');
+      if (sheetEl) {
+        const sr = sheetEl.getBoundingClientRect();
+        if (sr.height > 0 && sr.top - 4 > labelTop + 70) labelBottom = Math.min(labelBottom, sr.top - 4);
+      }
       this.renderer.render(now, {
         selection: this.ui.selection,
         tool: this.ui.tool,
         pointerWorld: this.ui.pointerWorld,
         mapMode: this.ui.mapMode,
+        labelTop,
+        labelBottom,
       });
       this._maybeRefreshSheet(now);
     }

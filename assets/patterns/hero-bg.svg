@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="920" viewBox="0 0 780 920" preserveAspectRatio="xMidYMin slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a6b5b"/>
+      <stop offset="0.45" stop-color="#27493f"/>
+      <stop offset="1" stop-color="#172b25"/>
+    </linearGradient>
+    <linearGradient id="mist" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d8c194" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#d8c194" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#d8c194" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="780" height="920" fill="url(#sky)"/>
+  <!-- 像素云纹横带 -->
+  <g fill="#f2dba6" opacity="0.12">
+    <rect x="40" y="120" width="96" height="6"/><rect x="64" y="112" width="48" height="6"/><rect x="52" y="128" width="72" height="6"/>
+    <rect x="560" y="180" width="120" height="6"/><rect x="588" y="172" width="64" height="6"/><rect x="572" y="188" width="96" height="6"/>
+    <rect x="420" y="72" width="72" height="5"/><rect x="436" y="65" width="40" height="5"/>
+    <rect x="140" y="300" width="110" height="6"/><rect x="164" y="292" width="62" height="6"/>
+  </g>
+  <!-- 日轮 -->
+  <circle cx="606" cy="150" r="74" fill="#e2ab3b" opacity="0.2"/>
+  <circle cx="606" cy="150" r="54" fill="none" stroke="#e2ab3b" stroke-width="3" opacity="0.55"/>
+  <circle cx="606" cy="150" r="40" fill="#e2ab3b" opacity="0.36"/>
+  <!-- 远山（阶梯像素轮廓） -->
+  <path fill="#2f5a4c" d="M0 560h60v-24h40v-20h40v-24h36v-20h36v20h40v24h36v24h60v20h72v-24h36v-20h44v-24h40v24h44v20h48v32h56v-28h40v-16h40v-24h40v-20h44v20h40v24h44v28h40v16h40v36H0z" opacity="0.85"/>
+  <!-- 中景山 -->
+  <path fill="#234439" d="M0 680h80v-28h56v-24h48v-28h44v-24h48v24h52v28h60v28h52v20h72v-28h56v-24h48v-28h52v28h56v24h60v32h64v-28h48v-24h56v24h60v32h64v20H0z"/>
+  <!-- 雾带 -->
+  <rect x="0" y="640" width="780" height="60" fill="url(#mist)"/>
+  <rect x="0" y="728" width="780" height="80" fill="url(#mist)"/>
+  <!-- 龙纹金线 -->
+  <g fill="none" stroke="#e2ab3b" stroke-linecap="round" stroke-linejoin="round" opacity="0.32">
+    <path d="M-20 420c120-70 220 70 320 10s150-120 250-50 140 80 250 20" stroke-width="7"/>
+    <path d="M20 410c20-26 56-26 70 0 10 20-6 38-26 34" stroke-width="4"/>
+    <path d="M60 380l-18-24M76 380l6-28M90 396l30-10" stroke-width="4"/>
+    <path d="M300 430c12 18 30 22 48 12M500 380c18 8 28 22 26 40M560 400l30 16" stroke-width="4"/>
+    <path d="M180 390l10 20M200 376l12 18M220 366l14 14" stroke-width="3" opacity="0.8"/>
+    <path d="M640 470c20-22 50-22 66 2M620 500c26 4 44 16 56 36" stroke-width="4"/>
+  </g>
+  <!-- 近山剪影 -->
+  <path fill="#1a312b" d="M0 800h90v-30h58v-24h56v-32h52v-24h62v24h56v32h68v24h64v34h74v-28h56v-24h64v24h60v30h76v-28h68v28h60v30H0z"/>
+  <path fill="#142520" d="M0 880h120v-28h80v-22h88v22h110v28h96v-24h96v24h94v30h96v-30H780v70H0z"/>
+</svg>

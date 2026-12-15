@@ -40,6 +40,8 @@
   --c-success: #3f8656;
   --c-overlay: rgba(15, 10, 6, 0.62);
   --c-shadow: 20, 14, 8;
+  --c-bevel-light: rgba(255, 248, 225, 0.6);
+  --c-bevel-dark: rgba(60, 38, 18, 0.16);
 
   /* 字号：像素字体在 12 / 24 / 48 的整数倍下最清晰 */
   --fs-xs: 12px;

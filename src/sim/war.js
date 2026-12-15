@@ -167,7 +167,7 @@ export function captureCity(world, army, city) {
   city.prosperity = clamp((city.prosperity || 50) - 12, 0, 100);
   // 解散残留守军
   for (const a of world.armies.slice()) {
-    if (a.alive && a.kind === 'garrison' && a.homeCityId === city.id && a.kingdomId === oldK.id) {
+    if (a.alive && a.kind === 'garrison' && a.homeCityId === city.id && a.kingdomId === oldK.id && !a.battleId) {
       disbandArmy(world, a);
     }
   }
@@ -177,6 +177,9 @@ export function captureCity(world, army, city) {
     war.occupied.push({ cityId: city.id, originalKingdomId: oldK.id, byKingdomId: capturedBy.id, year: world.year, ceded: false, wasCapital });
     war.score = clamp((war.score || 0) + 22, -150, 150);
     if (capturedBy.reign) capturedBy.reign.citiesGained = (capturedBy.reign.citiesGained || 0) + 1;
+    if (war.type === 'rebellion' && war.defenders.includes(capturedBy.id) && capturedBy.reign) {
+      capturedBy.reign.suppressedRebellions = (capturedBy.reign.suppressedRebellions || 0) + 1;
+    }
     if (oldK.reign) {
       oldK.reign.citiesLost = (oldK.reign.citiesLost || 0) + 1;
       if (wasCapital) oldK.reign.capitalLost = true;
@@ -192,6 +195,7 @@ export function captureCity(world, army, city) {
     army.path = [];
     army.pathIdx = 0;
     army.siegeProgress = 0;
+    army.supply = army.maxSupply ?? 60;
   }
   logEvent(world, {
     type: 'war',
@@ -294,7 +298,7 @@ export function makePeace(world, war, opts = {}) {
     if (!k) continue;
     if (!isAtWar(world, kid)) {
       for (const a of world.armies.slice()) {
-        if (a.alive && a.kind === 'field' && a.kingdomId === kid) disbandArmy(world, a);
+        if (a.alive && a.kind === 'field' && a.kingdomId === kid && !a.battleId) disbandArmy(world, a);
       }
     }
   }
