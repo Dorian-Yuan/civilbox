@@ -1,5 +1,5 @@
 // 外交：关系变化、宣战决策、同盟、通商、王室联姻、宗藩
-import { genAllianceName, genAllianceMotto } from '../data/naming.js';
+import { genAllianceName } from '../data/naming.js';
 import { STAGE_DEFS } from '../data/stages.js';
 import { pairKey, clamp } from '../core/util.js';
 import { addRelation, getRelation, setRelation, getAllianceOf } from '../entities/kingdom.js';
@@ -73,7 +73,6 @@ export function formAlliance(world, kA, kB, opts = {}) {
   const alliance = {
     id: world.nextId('alliance'),
     name,
-    motto: genAllianceMotto(world.rng),
     members: [kA.id, kB.id],
     sacred: !!opts.sacred,
     foundedYear: world.year,

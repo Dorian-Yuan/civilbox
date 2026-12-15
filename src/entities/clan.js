@@ -1,5 +1,5 @@
-// 家族（氏族/家族）：姓氏、成员、族长、皇族、格言、历史
-import { genClanName, genClanMotto } from '../data/naming.js';
+// 家族（氏族/家族）：姓氏、成员、族长、皇族、历史
+import { genClanName } from '../data/naming.js';
 import { logEvent } from '../sim/events.js';
 
 export function foundClan(world, founder, city, opts = {}) {
@@ -17,7 +17,6 @@ export function foundClan(world, founder, city, opts = {}) {
     originCityName: originCity,
     founderId: founder.id,
     founderName: founder.name,
-    motto: genClanMotto(world.rng),
     chiefId: founder.id,
     members: [founder.id],
     royal: false,

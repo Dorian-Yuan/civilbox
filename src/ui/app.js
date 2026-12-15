@@ -1,5 +1,6 @@
 // 应用控制器：状态、事件委托、画布交互、主循环与视图衔接
 import { Renderer } from '../render/renderer.js';
+import { APP_VERSION } from '../core/version.js';
 import { World } from '../world/world.js';
 import { runDay } from '../sim/simulation.js';
 import { updateBattles, armyDisplayName } from '../sim/battle.js';
@@ -168,6 +169,7 @@ export class App {
       <div id="event-banner" class="event-banner" data-action="open-shiji-chronicle"></div>
       <div id="sheet-root"></div>
       <div id="tool-bar-root"></div>
+      <div class="version-tag version-bottom">v${APP_VERSION}</div>
       <nav class="bottom-nav" id="bottom-nav"></nav>`;
     this.topbarEl = document.getElementById('topbar');
     this.eventBannerEl = document.getElementById('event-banner');

@@ -164,12 +164,16 @@ h1, h2, h3, h4, strong, b { font-weight: var(--fw-regular); }
 .speed-btn.play-btn { color: #f6e6bd; min-width: 34px; }
 .speed-btn.play-btn.paused { background: var(--c-gold); color: #2b1b10; }
 .speed-btn .ic { width: 14px; height: 14px; }
-.topbar-modes-row { display: flex; align-items: center; justify-content: center; gap: 6px; }
-.map-modes { padding: 2px; gap: 2px; align-self: center; }
-.map-mode-btn { border-radius: 0; height: 28px; padding: 0 6px; color: #dcbf87; font-size: var(--fs-base); }
+.topbar .map-modes { width: 100%; box-sizing: border-box; align-self: stretch; display: flex; padding: 2px; gap: 2px; }
+.map-mode-btn { flex: 1 1 0; min-width: 0; border-radius: 0; height: 28px; padding: 0; color: #dcbf87; font-size: var(--fs-base); }
 .map-mode-btn.active { background: var(--c-gold); color: #2b1b10; }
-.version-tag { font-size: var(--fs-base); color: #c2a170; letter-spacing: 1px; white-space: nowrap; opacity: 0.9; }
-.start-version { position: fixed; top: calc(var(--safe-top) + 8px); right: 12px; z-index: 5; pointer-events: none; color: #d8c194; }
+.version-tag { font-size: var(--fs-base); color: #c2a170; letter-spacing: 1px; white-space: nowrap; }
+.start-version { position: fixed; top: calc(var(--safe-top) + 8px); right: 12px; z-index: 5; pointer-events: none; color: #d8c194; opacity: 0.9; }
+.version-bottom {
+  position: fixed; left: 0; right: 0; bottom: calc(var(--nav-h) + var(--safe-bottom) + 3px);
+  text-align: center; z-index: 6; pointer-events: none; opacity: 0.5; color: #e6d3a3;
+  text-shadow: 0 1px 0 rgba(8, 5, 2, 0.6);
+}
 
 /* ---------- 底部导航（游戏功能栏） ---------- */
 .bottom-nav {
@@ -410,8 +414,8 @@ details.accordion .acc-body { padding: 0 8px 8px; }
 .template-card.active { border-color: var(--c-gold); background: #f8ebc4; box-shadow: 0 0 0 2px var(--c-gold), 0 2px 0 var(--c-frame); }
 .template-preview { border: 2px solid var(--c-frame); border-radius: 0; }
 .template-name { font-size: var(--fs-base); font-weight: var(--fw-regular); color: var(--c-ink); line-height: 1.2; }
-.start-panel .chip-row { gap: 4px; }
-.start-panel .chip { min-height: 28px; padding: 0 6px; }
+.start-panel .chip-row { display: flex; gap: 4px; width: 100%; padding: 0; overflow: visible; }
+.start-panel .chip-row .chip { flex: 1 1 0; min-width: 0; justify-content: center; min-height: 28px; padding: 0 4px; white-space: nowrap; }
 .start-seed-row { gap: 6px; margin-top: 4px; align-items: center; }
 .start-seed-row .search-box { min-width: 0; height: 34px; }
 .start-seed-row .btn { margin-top: 0; min-height: 34px; }

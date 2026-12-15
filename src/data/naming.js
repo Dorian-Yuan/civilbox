@@ -136,14 +136,6 @@ export function genEraBase(rng, usedSet = new Set(), activeSet = new Set()) {
   return rng.pick(H.eraFirst) + rng.pick(H.eraSecond);
 }
 
-export function genClanMotto(rng) {
-  return rng.pick(H.clanMottos);
-}
-
-export function genAllianceMotto(rng) {
-  return rng.pick(H.allianceMottos);
-}
-
 export function eraYearText(base, year) {
   return `${base}${eraYearString(year)}年`;
 }

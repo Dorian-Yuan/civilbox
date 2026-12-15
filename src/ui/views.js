@@ -156,11 +156,8 @@ export function renderTopbar(app) {
         ${[1, 2, 4, 8].map((s) => `<button class="speed-btn ${!paused && speed === s ? 'active' : ''}" data-action="speed-set" data-speed="${s}">${s}x</button>`).join('')}
       </div>
     </div>
-    <div class="topbar-modes-row">
-      <div class="map-modes">
-        ${[['political', '国家'], ['city', '城市'], ['clan', '家族'], ['alliance', '联盟'], ['terrain', '地形'], ['trade', '贸易'], ['war', '战争']].map(([id, name]) => `<button class="map-mode-btn ${app.ui.mapMode === id ? 'active' : ''}" data-action="map-mode" data-mode="${id}">${name}</button>`).join('')}
-      </div>
-      <span class="version-tag" title="Civilbox 版本">v${APP_VERSION}</span>
+    <div class="map-modes">
+      ${[['political', '国家'], ['city', '城市'], ['clan', '家族'], ['alliance', '联盟'], ['terrain', '地形'], ['trade', '贸易'], ['war', '战争']].map(([id, name]) => `<button class="map-mode-btn ${app.ui.mapMode === id ? 'active' : ''}" data-action="map-mode" data-mode="${id}">${name}</button>`).join('')}
     </div>`;
 }
 
@@ -1102,7 +1099,6 @@ function renderAllianceSheet(app, sheet) {
       <div class="stat"><div class="stat-value">${Math.max(0, w.year - (al.foundedYear || w.year))}</div><div class="stat-label">盟约年数</div></div>
     </div>
     <div class="card card-soft" style="margin-top:10px">
-      ${al.motto ? `<div class="kv"><span class="k">盟约格言</span><span class="v">「${esc(al.motto)}」</span></div>` : ''}
       <div class="kv"><span class="k">性质</span><span class="v">${al.sacred ? '神圣同盟' : '普通同盟'}</span></div>
       <div class="kv"><span class="k">缔结</span><span class="v">${al.foundedYear || '—'}年${al.active ? '至今' : ` · ${al.endedYear || ''}年解散`}</span></div>
     </div>
@@ -1119,7 +1115,7 @@ function renderAllianceSheet(app, sheet) {
     </div>`;
   return sheetFrame({
     titleHtml: `${icon('handshake')}<span>${esc(al.name)}</span> ${al.sacred ? '<span class="badge badge-gold">神圣同盟</span>' : '<span class="badge badge-info">同盟</span>'} ${al.active ? '' : '<span class="badge">已解散</span>'}`,
-    subtitleHtml: [al.motto ? `「${esc(al.motto)}」` : '', `${al.foundedYear || '?'}年缔结`, `${members.length} 国`].filter(Boolean).join(' · '),
+    subtitleHtml: [`${al.foundedYear || '?'}年缔结`, `${members.length} 国`].filter(Boolean).join(' · '),
     tabs: [{ id: 'alliance', name: '同盟' }],
     activeTab: 'alliance',
     bodyHtml: body,
@@ -1157,7 +1153,6 @@ function renderClanSheet(app, sheet) {
       <div class="stat"><div class="stat-value">${w.year - clan.foundedYear}</div><div class="stat-label">传承年数</div></div>
     </div>
     <div class="card card-soft" style="margin-top:10px">
-      <div class="kv"><span class="k">格言</span><span class="v">${esc(clan.motto || '—')}</span></div>
       <div class="kv"><span class="k">发源</span><span class="v">${origin ? link('city', origin.id, origin.name) : esc(clan.originCityName || '荒野')}</span></div>
       <div class="kv"><span class="k">族长</span><span class="v">${chief ? link('person', chief.id, chief.name) : '空缺'}</span></div>
       <div class="kv"><span class="k">历代族长</span><span class="v">${chiefList.filter((c) => c.toYear != null).length} 位</span></div>
@@ -1188,7 +1183,7 @@ function renderClanSheet(app, sheet) {
     </div>`;
   return sheetFrame({
     titleHtml: `${crest(clan.surname ? clan.surname.slice(0, 1) : '族', clan.royal ? '#c9973c' : '#7a63b8')}<span>${esc(clan.name)}</span> ${clan.royal ? '<span class="badge badge-gold">皇族</span>' : ''} ${clan.alive ? '' : '<span class="badge">已绝</span>'}`,
-    subtitleHtml: [clan.motto ? `「${esc(clan.motto)}」` : '', `${clan.foundedYear}年立`, clan.originCityName ? `源自${esc(clan.originCityName)}` : ''].filter(Boolean).join(' · '),
+    subtitleHtml: [`${clan.foundedYear}年立`, clan.originCityName ? `源自${esc(clan.originCityName)}` : ''].filter(Boolean).join(' · '),
     tabs: [{ id: 'clan', name: '家族' }],
     activeTab: 'clan',
     bodyHtml: body,
