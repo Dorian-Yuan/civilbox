@@ -15,7 +15,7 @@ import {
 } from '../sim/succession.js';
 import { cedeCity, makePeace, setTruce, captureCity } from '../sim/war.js';
 import { formAlliance, joinAlliance, dissolveAlliance, setVassal, releaseVassal } from '../sim/diplomacy.js';
-import { stageCoup, personalUnion, startRebellion, sameRoyalClan } from '../sim/plots.js';
+import { stageCoup, personalUnion, createRebellionPlot, sameRoyalClan } from '../sim/plots.js';
 import { spawnBand, nearestWalkableTile } from './creation.js';
 import { assignArmyTarget, ensureGarrison } from '../sim/armies.js';
 import { FORMATION_IDS, FORMATIONS } from '../sim/formation.js';
@@ -306,8 +306,23 @@ export function godSetKingdomSuccessionLaw(world, kingdom, law) {
   return true;
 }
 
+/** 挑唆叛乱：如原版密谋机制，先由城主暗中谋划（24 个月），期满方举旗独立；神力可越过条件与影响力门槛 */
 export function godInstigateRebellion(world, city) {
-  return startRebellion(world, city, {});
+  if (!city || !city.alive) return null;
+  const k = world.getKingdom(city.kingdomId);
+  if (!k || !k.alive) return null;
+  if (citiesOfKingdom(world, k).length <= 1) return null;
+  if (city.id === k.capitalCityId) return null;
+  if (!world.plots) world.plots = [];
+  const existing = world.plots.find((p) => p.state === 'active' && p.type === 'rebellion' && (p.initiatorCityId === city.id || p.initiatorKingdomId === k.id));
+  if (existing) return null;
+  let lord = city.lordId ? world.getPerson(city.lordId) : null;
+  if (!lord || !lord.alive) {
+    lord = chooseLord(world, city);
+    if (lord) assignLord(world, city, lord, { silent: true });
+  }
+  if (!lord || !lord.alive || lord.role === 'king') return null;
+  return createRebellionPlot(world, city, lord, { byGod: true });
 }
 
 // ---------------- 外交与战争 ----------------

@@ -114,6 +114,8 @@ export function declareWar(world, attackerId, defenderId, type = 'conquest', opt
     type,
     attackers,
     defenders,
+    mainAttackerId: attackerId,
+    mainDefenderId: defenderId,
     startYear: world.year,
     startMonth: world.month,
     startDay: world.dayIndex,
@@ -140,21 +142,32 @@ export function declareWar(world, attackerId, defenderId, type = 'conquest', opt
     if (k.reign) k.reign.warCount = (k.reign.warCount || 0) + 1;
     if (k.ai) k.ai.armyCooldown = 0;
   }
-  logEvent(world, {
-    type: 'war',
-    title: type === 'rebellion' || type === 'inspire' ? '举兵起事' : '宣战',
-    text: `${attacker.name}向${defender.name}宣战，号「${war.name}」。${attackers.length + defenders.length > 2 ? '盟邦亦被卷入。' : ''}`,
-    refs: { warId: war.id, kingdomId: attackerId },
-    importance: 2,
-  });
+  if (!opts.silentLog) {
+    const rebelText = type === 'rebellion'
+      ? `${defender.name}举义旗以抗${attacker.name}，号「${war.name}」。`
+      : type === 'inspire'
+        ? `${attacker.name}向${defender.name}举兵起事，号「${war.name}」。`
+        : `${attacker.name}向${defender.name}宣战，号「${war.name}」。`;
+    logEvent(world, {
+      type: 'war',
+      title: type === 'rebellion' ? '义旗既举' : type === 'inspire' ? '举兵起事' : '宣战',
+      text: `${rebelText}${attackers.length + defenders.length > 2 ? '盟邦亦被卷入。' : ''}`,
+      refs: { warId: war.id, kingdomId: attackerId },
+      importance: 2,
+    });
+  }
   world.emit('warStart', war);
   return war;
 }
 
-/** 攻占城市 */
-export function captureCity(world, army, city) {
+/**
+ * 攻占城市（占领值满后调用）
+ * - army 可为空：由 capture.js 按城域控制点完成后调用，opts.kingdomId 指定受城之国
+ * - opts.capturingKingdomId 为实际攻取者（同盟战争时受城者可能为战事主战领袖）
+ */
+export function captureCity(world, army, city, opts = {}) {
   if (!city || !city.alive) return false;
-  const capturedBy = world.getKingdom(army.kingdomId);
+  const capturedBy = (opts.kingdomId != null ? world.getKingdom(opts.kingdomId) : null) || (army ? world.getKingdom(army.kingdomId) : null);
   const oldK = world.getKingdom(city.kingdomId);
   if (!capturedBy || !capturedBy.alive || !oldK || oldK.id === capturedBy.id) return false;
   const wasCapital = oldK.capitalCityId === city.id;
@@ -162,22 +175,36 @@ export function captureCity(world, army, city) {
   if (city.buildProject) {
     cancelBuildProject(world, city);
   }
-  transferCity(world, city, capturedBy, { cause: '被占领' });
-  city.morale = clamp((city.morale || 50) - 18, 0, 100);
-  city.prosperity = clamp((city.prosperity || 50) - 12, 0, 100);
-  // 解散残留守军
+  // 原版 removeSoldiers：城内守军解散、兵卒归农（随后随城改隶新国）
   for (const a of world.armies.slice()) {
-    if (a.alive && a.kind === 'garrison' && a.homeCityId === city.id && a.kingdomId === oldK.id && !a.battleId) {
+    if (a.alive && a.kind === 'garrison' && a.homeCityId === city.id && !a.battleId) {
       disbandArmy(world, a);
     }
   }
-  // 战争记录
+  transferCity(world, city, capturedBy, { cause: opts.cause || '被占领' });
+  city.morale = clamp((city.morale || 50) - 18, 0, 100);
+  city.prosperity = clamp((city.prosperity || 50) - 12, 0, 100);
+  city.captureTicks = 0;
+  city.beingCapturedBy = null;
+  city.captureInfo = null;
+  // 战争记录：分数以主攻方视角计，守方攻取则扣分
   const war = getActiveWarBetween(world, capturedBy.id, oldK.id);
   if (war) {
-    war.occupied.push({ cityId: city.id, originalKingdomId: oldK.id, byKingdomId: capturedBy.id, year: world.year, ceded: false, wasCapital });
-    war.score = clamp((war.score || 0) + 22, -150, 150);
-    if (capturedBy.reign) capturedBy.reign.citiesGained = (capturedBy.reign.citiesGained || 0) + 1;
-    if (war.type === 'rebellion' && war.defenders.includes(capturedBy.id) && capturedBy.reign) {
+    war.occupied.push({
+      cityId: city.id,
+      originalKingdomId: oldK.id,
+      byKingdomId: capturedBy.id,
+      capturingKingdomId: opts.capturingKingdomId ?? capturedBy.id,
+      year: world.year,
+      ceded: false,
+      wasCapital,
+    });
+    const defenderTook = war.defenders.includes(capturedBy.id) && war.attackers.includes(oldK.id);
+    const delta = defenderTook ? -22 : 22;
+    war.score = clamp((war.score || 0) + delta, -150, 150);
+    if (delta > 0 && capturedBy.reign) capturedBy.reign.citiesGained = (capturedBy.reign.citiesGained || 0) + 1;
+    // 旧主（起义战事主攻方）收复失地，记为平叛
+    if (war.type === 'rebellion' && war.attackers.includes(capturedBy.id) && oldK.id === (war.mainDefenderId ?? war.defenders[0]) && capturedBy.reign) {
       capturedBy.reign.suppressedRebellions = (capturedBy.reign.suppressedRebellions || 0) + 1;
     }
     if (oldK.reign) {
@@ -197,15 +224,17 @@ export function captureCity(world, army, city) {
     army.siegeProgress = 0;
     army.supply = army.maxSupply ?? 60;
   }
+  const topK = opts.capturingKingdomId != null ? world.getKingdom(opts.capturingKingdomId) : capturedBy;
+  const joinNote = topK && topK.alive && topK.id !== capturedBy.id ? `，城归${capturedBy.name}` : '';
   logEvent(world, {
     type: 'war',
     title: '城破',
-    text: `${capturedBy.name}军攻克${city.name}，${oldK.name}失此${wasCapital ? '都城' : '城'}。`,
+    text: `${topK?.name || capturedBy.name}军攻克${city.name}${joinNote}，${oldK.name}失此${wasCapital ? '都城' : '城'}。`,
     refs: { cityId: city.id, kingdomId: capturedBy.id, warId: war?.id },
     importance: 2,
   });
   checkKingdomAlive(world, oldK, '被灭');
-  world.emit('cityCaptured', { cityId: city.id, byKingdomId: capturedBy.id, fromKingdomId: oldK.id });
+  world.emit('cityCaptured', { cityId: city.id, byKingdomId: capturedBy.id, fromKingdomId: oldK.id, capturingKingdomId: topK?.id ?? capturedBy.id });
   return true;
 }
 
@@ -241,33 +270,39 @@ export function makePeace(world, war, opts = {}) {
   const attackerWon = keepOccupied || score >= 22;
   const defenderWon = score <= -18 && !keepOccupied;
   let returned = 0;
+  // 同一城可能数度易手：战前归属取本战首次被占记录，当前归属取最后一次记录
+  const prewarOwner = new Map();
+  const latestRec = new Map();
+  for (const rec of war.occupied) {
+    if (!prewarOwner.has(rec.cityId)) prewarOwner.set(rec.cityId, rec.originalKingdomId);
+    latestRec.set(rec.cityId, rec);
+  }
   if (!keepOccupied) {
-    for (const rec of war.occupied) {
-      if (rec.ceded) continue;
-      const city = world.getCity(rec.cityId);
-      const orig = world.getKingdom(rec.originalKingdomId);
+    for (const [cityId, origId] of prewarOwner) {
+      const city = world.getCity(cityId);
+      const orig = world.getKingdom(origId);
       if (city && city.alive && orig && orig.alive && city.kingdomId !== orig.id) {
         transferCity(world, city, orig, { cause: '和谈归还' });
-        rec.ceded = false;
-        rec.returned = true;
+        const rec = latestRec.get(cityId);
+        if (rec) { rec.ceded = false; rec.returned = true; }
         returned++;
       }
     }
   } else {
-    for (const rec of war.occupied) {
-      if (!rec.ceded) {
-        rec.ceded = true;
-        const city = world.getCity(rec.cityId);
-        const orig = world.getKingdom(rec.originalKingdomId);
-        if (city && orig && !opts.silent) {
-          logEvent(world, {
-            type: 'war',
-            title: '割地求和',
-            text: `${orig.name}将${city.name}割让予${city.kingdomId ? world.getKingdom(city.kingdomId)?.name : ''}。`,
-            refs: { cityId: city.id, warId: war.id },
-            importance: 2,
-          });
-        }
+    for (const [cityId, rec] of latestRec) {
+      if (rec.ceded) continue;
+      rec.ceded = true;
+      const city = world.getCity(cityId);
+      const preId = prewarOwner.get(cityId);
+      const orig = world.getKingdom(preId);
+      if (city && city.alive && orig && city.kingdomId !== orig.id && !opts.silent) {
+        logEvent(world, {
+          type: 'war',
+          title: '割地求和',
+          text: `${orig.name}将${city.name}割让予${city.kingdomId ? world.getKingdom(city.kingdomId)?.name : ''}。`,
+          refs: { cityId: city.id, warId: war.id },
+          importance: 2,
+        });
       }
     }
   }

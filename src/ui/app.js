@@ -1042,7 +1042,7 @@ export class App {
           const c = w.getCity(d.city);
           const res = c ? G.godInstigateRebellion(w, c) : null;
           ok = !!res;
-          msg = ok ? `${c.name} 举旗自立，${res.kingdom.name}立` : '此城无法独立（或已是都城/仅此一城）';
+          msg = ok ? `${c.name} 城主密谋自立，约两年后举事` : '此城无法密谋（已是都城/仅此一城/已有密谋）';
           break;
         }
         case 'alliance':

@@ -3,7 +3,8 @@ import { baseBattleStats } from '../entities/person.js';
 import { techsUnlockedEffects } from '../data/techs.js';
 import { findPath } from '../world/pathfinding.js';
 import { startBattle, disbandArmy, removeArmy, armyDisplayName, reinforceBattle } from './battle.js';
-import { captureCity, isAtWar, warEnemyKingdoms, warsOf, getActiveWarBetween } from './war.js';
+import { isAtWar, warEnemyKingdoms, warsOf } from './war.js';
+import { updateCityCaptures } from './capture.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
 import { TILE } from '../core/constants.js';
@@ -375,18 +376,19 @@ function terrainSpeed(world, army, tileIdx) {
   const k = world.getKingdom(army.kingdomId);
   const sailing = (k?.techs || []).includes('sailing');
   let sp;
+  // 战役行军速度：1 日约 0.05 秒（1x），平地步速约 0.45 格/日（跨 30 格约 67 日/2 月）
   switch (m) {
     case TILE.SOIL_LOW:
     case TILE.SOIL_HIGH:
-      sp = 0.13; break;
+      sp = 0.45; break;
     case TILE.SAND:
-      sp = 0.1; break;
+      sp = 0.34; break;
     case TILE.HILLS:
-      sp = 0.07; break;
+      sp = 0.24; break;
     case TILE.SHALLOW_WATER:
     case TILE.CLOSE_OCEAN:
     case TILE.DEEP_OCEAN:
-      sp = sailing ? 0.21 : 0.08; break;
+      sp = sailing ? 0.72 : 0.28; break;
     default:
       return 0;
   }
@@ -515,39 +517,18 @@ function economyGuard(army) {
   return army.state === 'fighting' || army.battleId;
 }
 
-function updateSieges(world) {
-  const map = world.map;
-  for (const army of world.armies.slice()) {
+function cleanupStaleSieges(world) {
+  for (const army of world.armies) {
     if (!army.alive || army.state !== 'sieging' || army.battleId) continue;
     const city = army.targetCityId ? world.getCity(army.targetCityId) : null;
-    if (!city || !city.alive || city.kingdomId === army.kingdomId) {
+    if (!city || !city.alive || city.kingdomId === army.kingdomId || !isAtWar(world, army.kingdomId)) {
       army.state = 'idle';
       army.siegeProgress = 0;
-      continue;
-    }
-    if (!isAtWar(world, army.kingdomId)) {
-      army.state = 'idle';
-      army.siegeProgress = 0;
-      continue;
-    }
-    const k = world.getKingdom(army.kingdomId);
-    const dk = world.getKingdom(city.kingdomId);
-    const effA = techsUnlockedEffects(k?.techs || []);
-    const effD = techsUnlockedEffects(dk?.techs || []);
-    const leader = army.leaderId ? world.getPerson(army.leaderId) : null;
-    const leaderWu = leader ? leader.attr.wu : 40;
-    const defFactor = 1 + (city.local?.defense || 0) + (effD.cityDefenseMul || 0);
-    const units = Math.max(1, army.units.length);
-    const rate = (units * (1 + leaderWu / 140) * (1 + (effA.siegeMul || 0))) / (120 * defFactor + (city.pop || 0) * 0.25) * 0.5;
-    army.siegeProgress += Math.max(0.01, rate);
-    if (army.siegeProgress >= 1) {
-      army.siegeProgress = 0;
-      captureCity(world, army, city);
     }
   }
 }
 
-/** 每日推进军队：行军、围城、接战 */
+/** 每日推进军队：行军、接战、城域占领 */
 export function stepArmiesDaily(world) {
   // 清理失效单位
   for (const army of world.armies.slice()) {
@@ -615,7 +596,7 @@ export function stepArmiesDaily(world) {
     if (!army.alive || army.battleId) continue;
     if (army.state === 'marching') moveArmy(world, army, 1);
   }
-  updateSieges(world);
+  cleanupStaleSieges(world);
   for (const army of world.armies.slice()) {
     if (!army.alive || army.kind !== 'field' || army.battleId) continue;
     if (army.state === 'routing') continue;
@@ -623,6 +604,8 @@ export function stepArmiesDaily(world) {
       engageNearby(world, army);
     }
   }
+  // 城域占领：按城内攻守军力与箭塔控制点推进 / 衰减占领值
+  updateCityCaptures(world);
   // 增援：邻近的友军加入正在进行的战役
   if (world.battles.length) {
     for (const battle of world.battles) {
@@ -681,7 +664,7 @@ export function updateArmyAI(world) {
       }
     }
 
-    // 回防：本国城市附近出现敌军时，令最近征军回援
+    // 回防：本国城市真正受到威胁时（敌已入界/兵临城下/正被围攻），令最近征军回援
     for (const cid of k.cities) {
       const city = world.getCity(cid);
       if (!city || !city.alive) continue;
@@ -689,12 +672,9 @@ export function updateArmyAI(world) {
       const cy = Math.floor(city.center / world.map.width) + 0.5;
       let threat = null;
       for (const a of world.armies) {
-        if (!a.alive || a.kingdomId === k.id || a.state === 'fighting') continue;
-        if (!warEnemyKingdoms(world, k.id).has(a.kingdomId)) continue;
-        if (Math.hypot(a.x - cx, a.y - cy) <= 6.5 || (a.state === 'sieging' && a.targetCityId === city.id)) {
-          threat = a;
-          break;
-        }
+        if (!threatensCity(world, k, city, a)) continue;
+        threat = a;
+        break;
       }
       if (!threat) continue;
       let best = null;
@@ -716,16 +696,14 @@ export function updateArmyAI(world) {
       if (army.state === 'fighting' || army.state === 'sieging') continue;
       if (army.state === 'marching' && army.targetCityId) continue;
       if (army.state === 'idle' && army.objective === 'defend' && army.targetCityId) {
-        // 是否仍在守城：敌近则不动，否则另择目标
+        // 是否仍在守城：城仍受威胁则不动，否则另择目标
         const homeC = world.getCity(army.targetCityId);
         if (homeC && homeC.alive) {
-          const cx = (homeC.center % world.map.width) + 0.5;
-          const cy = Math.floor(homeC.center / world.map.width) + 0.5;
           let threatNear = false;
           for (const a of world.armies) {
-            if (!a.alive || a.kingdomId === k.id) continue;
-            if (!warEnemyKingdoms(world, k.id).has(a.kingdomId)) continue;
-            if (Math.hypot(a.x - cx, a.y - cy) <= 7) { threatNear = true; break; }
+            if (!threatensCity(world, k, homeC, a)) continue;
+            threatNear = true;
+            break;
           }
           if (threatNear) continue;
         }
@@ -734,4 +712,38 @@ export function updateArmyAI(world) {
       if (tgt) assignArmyTarget(world, army, tgt.city.id);
     }
   }
+}
+
+/** 敌军是否对本城构成实际威胁：围攻/攻向此城/已入我方或中立地界逼近/已至城下 */
+function threatensCity(world, k, city, a) {
+  if (!a || !a.alive || a.kingdomId === k.id) return false;
+  if (a.state === 'fighting') return false;
+  if (!warEnemyKingdoms(world, k.id).has(a.kingdomId)) return false;
+  if (a.kind === 'garrison') {
+    if (a.battleId) {
+      const b = world.battleById?.get(a.battleId);
+      if (b && b.active && b.cityId === city.id) return true;
+    }
+    return false;
+  }
+  if (a.kind !== 'field') return false;
+  const map = world.map;
+  const cx = (city.center % map.width) + 0.5;
+  const cy = Math.floor(city.center / map.width) + 0.5;
+  const d = Math.hypot(a.x - cx, a.y - cy);
+  if (a.state === 'sieging' && a.targetCityId === city.id) return true;
+  if (a.battleId) {
+    const b = world.battleById?.get(a.battleId);
+    if (b && b.active && b.cityId === city.id) return true;
+  }
+  if (a.objective === 'attack' && a.targetCityId === city.id && d <= 9) return true;
+  if (d <= 2.6) return true;
+  if (d <= 4.5) {
+    const tx = clamp(Math.floor(a.x), 0, map.width - 1);
+    const ty = clamp(Math.floor(a.y), 0, map.height - 1);
+    const oc = map.owner[ty * map.width + tx];
+    const ownerCity = oc !== -1 ? world.getCity(oc) : null;
+    if (!ownerCity || ownerCity.kingdomId !== a.kingdomId) return true;
+  }
+  return false;
 }

@@ -244,10 +244,32 @@ export class Renderer {
       }
     }
 
-    // 战况预计算：围城中的城市、各国兵力/兵力上限
-    const besieged = new Map();
+    // 战况预计算：被攻打/占领中的城市、密谋中的城市、各国兵力/兵力上限
+    const besieged = new Map(); // cityId -> { progress(0~1), by(kingdomId) }
+    for (const city of world.cities) {
+      if (!city.alive) continue;
+      if (city.captureTicks > 0 && city.beingCapturedBy) {
+        besieged.set(city.id, { progress: clamp(city.captureTicks / 100, 0, 1), by: city.beingCapturedBy });
+      }
+    }
     for (const a of world.armies) {
-      if (a.alive && a.state === 'sieging' && a.targetCityId) besieged.set(a.targetCityId, a.siegeProgress || 0);
+      if (!a.alive || a.kind !== 'field') continue;
+      if (a.state === 'sieging' && a.targetCityId) {
+        const c = world.getCity(a.targetCityId);
+        if (!c || !c.alive) continue;
+        if (!besieged.has(c.id)) besieged.set(c.id, { progress: clamp((c.captureTicks || 0) / 100, 0, 1), by: a.kingdomId });
+      }
+    }
+    for (const b of world.battles || []) {
+      if (!b.active || !b.cityId) continue;
+      const c = world.getCity(b.cityId);
+      if (!c || !c.alive || besieged.has(c.id)) continue;
+      const attacker = b.sides.find((s) => s.kingdomId !== c.kingdomId) || b.sides[0];
+      besieged.set(c.id, { progress: clamp((c.captureTicks || 0) / 100, 0, 1), by: attacker?.kingdomId });
+    }
+    const plotByCity = new Map();
+    for (const p of world.plots || []) {
+      if (p.state === 'active' && p.type === 'rebellion') plotByCity.set(p.initiatorCityId, p);
     }
     const armyNow = new Map();
     for (const a of world.armies) {
@@ -353,6 +375,8 @@ export class Renderer {
         }
       }
       if (isCap && mode === 'political') drawPixelIcon(ctx, 'crown', sx, sy - r - 7, scale >= 3.4 ? 1.3 : 1, '#ffe08a', '#2d1c10');
+      // 密谋中的城市：城头火种标记，概览缩放亦可见
+      if (!isCap && plotByCity.has(city.id)) drawPixelIcon(ctx, 'fire', sx, sy - r - 8, scale >= 3.4 ? 1.3 : 1, '#d67a2e', '#2d1c10');
       cityInfos.push({ city, k, sx, sy, color, isCap, isSel });
     }
 
@@ -373,6 +397,7 @@ export class Renderer {
       const armyTxt = `${armyNow.get(k.id) || 0}/${armyMaxOf(k)}`;
       let flagTxt = '';
       if (besieged.has(city.id)) flagTxt = '围城中';
+      else if (plotByCity.has(city.id)) flagTxt = '密谋中';
       else if (city.loyalty != null && city.loyalty < 45) flagTxt = '人心思变';
       return { popTxt, armyTxt, flagTxt };
     };
@@ -516,6 +541,9 @@ export class Renderer {
         if (besieged.has(city.id)) {
           ctx.fillStyle = '#b5453a';
           ctx.fillRect(Math.round(lx + tw / 2 + 4), Math.round(ly - 4), 8, 8);
+        } else if (plotByCity.has(city.id)) {
+          ctx.fillStyle = '#a05a1e';
+          ctx.fillRect(Math.round(lx + tw / 2 + 4), Math.round(ly - 4), 8, 8);
         }
         ctx.textAlign = 'start';
         ctx.textBaseline = 'alphabetic';
@@ -582,10 +610,11 @@ export class Renderer {
       ctx.setLineDash([]);
     }
 
-    // 围城标记
-    for (const [cityId, prog] of besieged) {
+    // 围城 / 占领标记
+    for (const [cityId, info] of besieged) {
       const city = world.getCity(cityId);
       if (!city || !city.alive) continue;
+      const prog = info?.progress || 0;
       const sx = sxOf((city.center % world.width) + 0.5);
       const sy = syOf(Math.floor(city.center / world.width) + 0.5);
       const r = Math.max(18, scale * 4.2);
@@ -608,11 +637,11 @@ export class Renderer {
       ctx.fillRect(bx - 2, by - 2, bw + 4, bh + 4);
       ctx.fillStyle = '#d9bf88';
       ctx.fillRect(bx, by, bw, bh);
-      ctx.fillStyle = '#e2ab3b';
+      ctx.fillStyle = world.getKingdom(info?.by)?.color || '#e2ab3b';
       ctx.fillRect(bx, by, Math.round(bw * clamp(prog, 0, 1)), bh);
       ctx.font = `700 12px ${TAG_FONT}`;
       ctx.textAlign = 'center';
-      const txt = `围城 ${Math.round(prog * 100)}%`;
+      const txt = `占领 ${Math.round(prog * 100)}%`;
       ctx.strokeStyle = 'rgba(20,12,6,0.85)';
       ctx.lineWidth = 3;
       ctx.strokeText(txt, sx, by - 6);

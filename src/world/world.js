@@ -107,6 +107,7 @@ export class World {
     this.warById = new Map(this.wars.map((x) => [x.id, x]));
     this.allianceById = new Map(this.alliances.map((x) => [x.id, x]));
     this.routeById = new Map(this.routes.map((x) => [x.id, x]));
+    if (!this.plots) this.plots = [];
     this.plotById = new Map(this.plots.map((x) => [x.id, x]));
     this.bandById = new Map(this.bands.map((x) => [x.id, x]));
     if (!this.battles) this.battles = [];
