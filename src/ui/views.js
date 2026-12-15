@@ -483,6 +483,7 @@ function renderGodboxTab(app) {
       <div class="section-title">外交与战争</div>
       <div class="god-grid">
         ${godBtn('alliance', '缔结同盟', 'handshake')}
+        ${godBtn('sacredAlliance', '神圣同盟', 'sparkle')}
         ${godBtn('dissolveAlliance', '解散同盟', 'dove')}
         ${godBtn('vassal', '宗藩绑定', 'flag')}
         ${godBtn('releaseVassal', '解除宗藩', 'flag')}
@@ -779,6 +780,7 @@ function renderKingdomSheet(app, sheet) {
           ${t('shrinkKingdom', '缩减文明疆域', 'map')}
           ${t('enfeoff', '裂土分封', 'crown')}
           ${t('alliance', '缔结同盟', 'handshake')}
+          ${t('sacredAlliance', '神圣同盟', 'sparkle')}
           ${t('vassal', '宗藩绑定', 'flag')}
           ${t('ceasefire', '停火之约', 'hourglass')}
           ${t('personalUnion', '共主联邦', 'ring')}

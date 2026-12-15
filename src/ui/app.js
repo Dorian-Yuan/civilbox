@@ -522,6 +522,7 @@ export class App {
       setKingdomSuccessionLaw: T('王位继承法', 'law', { needs: ['kingdom', 'law'], prompts: { kingdom: '选择国家', law: '选择王位继承法' } }),
       instigateRebellion: T('挑唆叛乱', 'fire', { needs: ['city'], prompts: { city: '选择举旗的城市' } }),
       alliance: T('缔结同盟', 'handshake', { needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择第一国', kingdom2: '选择第二国' } }),
+      sacredAlliance: T('神圣同盟', 'sparkle', { needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择第一国', kingdom2: '选择第二国' } }),
       dissolveAlliance: T('解散同盟', 'dove', { needs: ['alliance'], prompts: { alliance: '选择要解散的同盟' } }),
       vassal: T('宗藩绑定', 'flag', { needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择宗主国', kingdom2: '选择藩属国' } }),
       releaseVassal: T('解除宗藩', 'flag', { needs: ['vassalKingdom'], prompts: { vassalKingdom: '选择要解除的藩属' } }),
@@ -932,10 +933,12 @@ export class App {
           msg = ok ? `${c.name} 举旗自立，${res.kingdom.name}立` : '此城无法独立（或已是都城/仅此一城）';
           break;
         }
-        case 'alliance': {
-          const res = G.godAlliance(w, d.kingdom, d.kingdom2, false);
+        case 'alliance':
+        case 'sacredAlliance': {
+          const sacred = tool.id === 'sacredAlliance';
+          const res = G.godAlliance(w, d.kingdom, d.kingdom2, sacred);
           ok = !!res;
-          msg = ok ? `「${res.name}」既成` : '缔盟失败';
+          msg = ok ? `${sacred ? '神圣同盟' : '同盟'}「${res.name}」既成` : '缔盟失败';
           break;
         }
         case 'dissolveAlliance': {

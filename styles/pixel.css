@@ -423,3 +423,10 @@ details.accordion .acc-body { padding: 0 8px 8px; }
   .hero-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .template-grid { grid-template-columns: repeat(4, 1fr); }
 }
+
+/* ---------- 像素滑杆（种族法则等） ---------- */
+input[type="range"] { -webkit-appearance: none; appearance: none; background: transparent; height: 24px; padding: 0; }
+input[type="range"]::-webkit-slider-runnable-track { height: 10px; background: var(--c-surface-muted); border: 2px solid var(--c-frame); box-sizing: border-box; }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 14px; height: 18px; margin-top: -6px; background: var(--c-gold); border: 2px solid var(--c-frame); border-radius: 0; box-shadow: 0 2px 0 var(--c-frame-shadow); }
+input[type="range"]::-moz-range-track { height: 10px; background: var(--c-surface-muted); border: 2px solid var(--c-frame); box-sizing: border-box; }
+input[type="range"]::-moz-range-thumb { width: 12px; height: 16px; background: var(--c-gold); border: 2px solid var(--c-frame); border-radius: 0; }

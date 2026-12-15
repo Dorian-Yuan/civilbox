@@ -143,6 +143,7 @@ test('外交与战争：同盟、宗藩、分封、共主联邦、政变、战�
   const [a, b] = ks;
   const al = G.godAlliance(w, a.id, b.id, true);
   assert.ok(al);
+  assert.equal(al.sacred, true);
   assert.ok(al.members.includes(a.id) && al.members.includes(b.id));
   G.godDissolveAlliance(w, al);
   assert.equal(al.active, false);

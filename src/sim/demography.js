@@ -20,6 +20,15 @@ export function updateAging(world) {
   for (const p of world.people) {
     if (!p.alive) continue;
     p.age = Math.max(0, world.year - p.birthYear);
+    // 属性随岁月与身份缓慢成长（18~55 岁）：君王/城主长于政务魅力，将领士兵长于武勇体魄
+    if (p.age >= 18 && p.age <= 55 && world.rng.chance(0.16)) {
+      let key;
+      if (p.role === 'king' || p.role === 'lord') key = world.rng.pick(['zheng', 'mei', 'zhi']);
+      else if (p.role === 'general' || p.role === 'soldier') key = world.rng.chance(0.7) ? 'wu' : 'jian';
+      else if (p.role === 'heir') key = world.rng.pick(['zheng', 'mei']);
+      else key = world.rng.pick(['wu', 'zhi', 'zheng', 'mei', 'jian']);
+      if (key && p.attr[key] < 96) p.attr[key] += 1;
+    }
   }
 }
 

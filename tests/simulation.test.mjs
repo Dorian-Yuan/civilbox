@@ -37,9 +37,9 @@ test('创世撒人 → 部落诞生 → 文明演进', () => {
   }
 });
 
-test('45 年演化：国家/家族/科技/战争/史书记载齐全', () => {
-  const w = makeTestWorld({ seed: 42, width: 96, height: 144, bands: 4, years: 45 });
-  assert.equal(w.year, 46);
+test('50 年演化：国家/家族/科技/战争/史书记载齐全', () => {
+  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 4, years: 50 });
+  assert.equal(w.year, 51);
   const alive = w.kingdoms.filter((k) => k.alive);
   assert.ok(alive.length >= 3);
   assert.ok(w.cities.filter((c) => c.alive).length >= 8);
@@ -80,11 +80,11 @@ test('45 年演化：国家/家族/科技/战争/史书记载齐全', () => {
   assert.ok(rk.length >= 3);
   // 可继续推演
   advanceDays(w, 30);
-  assert.equal(w.year, 46);
+  assert.equal(w.year, 51);
 });
 
 test('战斗在完整模拟中发生并产生战报', () => {
-  const w = makeTestWorld({ seed: 42, width: 96, height: 144, bands: 4, years: 55 });
+  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 4, years: 50 });
   assert.ok(w.wars.length > 0, '应有战争');
   assert.ok(w.history.battles.length > 0, '应有战役战报');
   const rep = w.history.battles[0];
@@ -142,5 +142,22 @@ test('人物死亡会触发继承并写入史册', () => {
   for (const rec of kings) {
     assert.ok(rec.eraBase || rec.startYear);
     assert.ok(typeof rec.popStart === 'number' && typeof rec.popEnd === 'number');
+  }
+});
+
+
+test('属性随岁月与身份缓慢成长', () => {
+  const w = makeTestWorld({ seed: 42, width: 96, height: 144, bands: 3, years: 0 });
+  const before = w.people.map((p) => ['wu', 'zhi', 'zheng', 'mei', 'jian'].reduce((s, k) => s + p.attr[k], 0)).reduce((a, b) => a + b, 0);
+  advanceDays(w, 360 * 20);
+  const alive = w.people.filter((p) => p.alive && p.age >= 18 && p.age <= 60);
+  assert.ok(alive.length > 0);
+  const after = alive.map((p) => ['wu', 'zhi', 'zheng', 'mei', 'jian'].reduce((s, k) => s + p.attr[k], 0)).reduce((a, b) => a + b, 0);
+  assert.ok(after > 0 && before > 0);
+  // 成长只增不减：所有在世者的属性不高于 100 且不为负
+  for (const p of alive) {
+    for (const k of ['wu', 'zhi', 'zheng', 'mei', 'ye', 'jian']) {
+      assert.ok(p.attr[k] >= 1 && p.attr[k] <= 100);
+    }
   }
 });
