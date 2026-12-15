@@ -9,6 +9,8 @@ import { drawPixelIcon } from '../ui/icons.js';
 import { fieldArmyCap, garrisonTarget } from '../sim/armies.js';
 import { TILE } from '../core/constants.js';
 import { drawBoatIcon, boatPixelForScale } from './ships.js';
+import { drawPlotBubble, plotBubbleMetrics } from './plot_bubbles.js';
+import { plotAnchorCityIds, plotIconName, plotAccentColor, plotProgress } from '../sim/plot_shared.js';
 
 // 地图标签采用非像素字体（宋体系），与像素 UI 形成层次
 const MAP_FONT = '"Songti SC", "Noto Serif SC", "STSong", "SimSun", serif';
@@ -109,6 +111,8 @@ export class Renderer {
     this.dpr = 1;
     this.overlay = null;
     this.seaRouteCache = new WeakMap();
+    this.plotGhosts = [];
+    this._worldUnsub = null;
     this.resize();
   }
 
@@ -125,6 +129,21 @@ export class Renderer {
 
   attach(world) {
     this.world = world;
+    if (this._worldUnsub) {
+      try { this._worldUnsub(); } catch (e) { /* ignore */ }
+    }
+    this.plotGhosts = [];
+    this._worldUnsub = world.on((type, payload) => {
+      if (type === 'plotEnded' && payload?.plot) {
+        const ids = Array.isArray(payload.cityIds) ? payload.cityIds : plotAnchorCityIds(world, payload.plot);
+        this.plotGhosts.push({
+          plot: payload.plot,
+          state: payload.state,
+          cityIds: ids,
+          at: (typeof performance !== 'undefined' ? performance.now() : Date.now()),
+        });
+      }
+    });
     this.camera.setMap(world.width, world.height);
     this.camera.fitAll(10);
     this.overlay = null;
@@ -469,6 +488,33 @@ export class Renderer {
       // 密谋中的城市：城头火种标记，概览缩放亦可见
       if (!isCap && plotByCity.has(city.id)) drawPixelIcon(ctx, 'fire', sx, sy - r - 8, scale >= 3.4 ? 1.3 : 1, '#d67a2e', '#2d1c10');
       cityInfos.push({ city, k, sx, sy, color, isCap, isSel });
+    }
+
+    // 谋划气泡：在标签排版前为国王/起事城上方的呼吸气泡预留位置，避免被国名/城名遮挡
+    const plotBubbles = [];
+    const bubbleMetrics = plotBubbleMetrics(scale);
+    const plotCityCount = new Map();
+    for (const plot of world.plots || []) {
+      if (!plot || plot.state !== 'active') continue;
+      for (const cid of plotAnchorCityIds(world, plot)) {
+        const city = world.getCity(cid);
+        if (!city || !city.alive) continue;
+        const sx = sxOf((city.center % world.width) + 0.5);
+        const sy = syOf(Math.floor(city.center / world.width) + 0.5);
+        if (sx < -60 || sy < -60 || sx > vw + 60 || sy > vh + 60) continue;
+        const n = plotCityCount.get(cid) || 0;
+        plotCityCount.set(cid, n + 1);
+        const bx = sx + n * (bubbleMetrics.boxW + 6);
+        const tipY = sy - bubbleMetrics.tipGap;
+        const rect = {
+          x: Math.round(bx - bubbleMetrics.boxW / 2 - 2),
+          y: Math.round(tipY - bubbleMetrics.tailH - bubbleMetrics.boxH - 2),
+          w: bubbleMetrics.boxW + 4,
+          h: bubbleMetrics.boxH + bubbleMetrics.tailH + 4,
+        };
+        occupied.push(rect);
+        plotBubbles.push({ plot, cityId: cid, x: bx, y: sy, rect });
+      }
     }
 
     // 国家标签（方案 B · 无底板国名 + 数据小字）：
@@ -1014,6 +1060,53 @@ export class Renderer {
           ctx.strokeRect(Math.round(sx - scale * 3.4), Math.round(sy - scale * 3.4), Math.round(scale * 6.8), Math.round(scale * 6.8));
         }
       }
+    }
+
+    // 谋划气泡：谋划结束/中止后的短暂对勾/叉号残影
+    if (this.plotGhosts.length) {
+      this.plotGhosts = this.plotGhosts.filter((g) => timeMs - g.at < 2200);
+    }
+    for (const g of this.plotGhosts) {
+      const age = Math.max(0, timeMs - g.at);
+      const alpha = Math.max(0, 1 - age / 2200);
+      for (const cid of g.cityIds || []) {
+        const city = world.getCity(cid);
+        if (!city || !city.alive) continue;
+        const gx = sxOf((city.center % world.width) + 0.5);
+        const gy = syOf(Math.floor(city.center / world.width) + 0.5);
+        if (gx < -60 || gy < -60 || gx > vw + 60 || gy > vh + 60) continue;
+        drawPlotBubble(ctx, gx, gy, {
+          scale,
+          icon: plotIconName(g.plot.type),
+          accent: plotAccentColor(g.plot.type),
+          timeMs,
+          seed: (g.plot.id || 0) * 0.37,
+          progress: 1,
+          ghostState: g.state,
+          ghostAlpha: alpha,
+          ghostRise: age / 140,
+        });
+      }
+    }
+    // 谋划气泡：悬于谋划国王的都城（宣战/结盟）或起事城主之城（自立）
+    for (const b of plotBubbles) {
+      const p = b.plot;
+      drawPlotBubble(ctx, b.x, b.y, {
+        scale,
+        icon: plotIconName(p.type),
+        accent: plotAccentColor(p.type),
+        timeMs,
+        seed: (p.id || 0) * 0.37,
+        progress: plotProgress(world, p),
+      });
+      this.labelHits.push({
+        x: b.rect.x,
+        y: b.rect.y,
+        w: b.rect.w,
+        h: b.rect.h,
+        kind: p.type === 'rebellion' ? 'city' : 'kingdom',
+        id: p.type === 'rebellion' ? p.initiatorCityId : p.initiatorKingdomId,
+      });
     }
 
     // 工具笔刷
