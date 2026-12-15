@@ -8,6 +8,8 @@ import { worldOverview, rankings, chronicle, notables, allKingdoms } from '../sr
 import { exportWorld, importWorld, saveGame, loadGame, listSaves, deleteSave } from '../src/save/persistence.js';
 import { makeTestWorld, pickLandSpots } from './helpers.mjs';
 import { addToClan } from '../src/entities/clan.js';
+import { splitInheritTechs, techPointsForKingdom, theoreticalMaxMonthlyResearch } from '../src/sim/research.js';
+import { TECHS, totalTechCost } from '../src/data/techs.js';
 
 test('创世撒人 → 部落诞生 → 文明演进', () => {
   const w = World.create({ templateId: 'continent', width: 96, height: 144, seed: 42 });
@@ -37,6 +39,42 @@ test('创世撒人 → 部落诞生 → 文明演进', () => {
   const cityIds = new Set(w.cities.filter((c) => c.alive).map((c) => c.id));
   for (const p of w.people) {
     if (p.cityId) assert.ok(cityIds.has(p.cityId));
+  }
+});
+
+test('科技节奏：理论最快约 2000 年研完全部科技，分裂国家回退三成并独立攀升', () => {
+  // 节奏：全部科技总点数 / 理论最快月研究点 ≈ 2000 年
+  const total = totalTechCost();
+  const maxMonthly = theoreticalMaxMonthlyResearch();
+  const fastestYears = total / maxMonthly / 12;
+  assert.ok(TECHS.length >= 36, '应扩充足够的科技内容');
+  assert.ok(fastestYears >= 1900 && fastestYears <= 2150, `理论最快研完时间应约 2000 年，实际 ${fastestYears.toFixed(0)} 年`);
+  // 研究速度随人口/繁荣/经济变化
+  const world = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 5, years: 30 });
+  const k = world.kingdoms.find((x) => x.alive && x.cities.length > 1);
+  assert.ok(k);
+  const baseSpeed = techPointsForKingdom(world, k);
+  k.treasury = (k.treasury || 0) + 6000;
+  assert.ok(techPointsForKingdom(world, k) > baseSpeed, '经济改善应提升研究速度');
+  // 分裂回退：新国保留约七成较低阶科技，旧国科技不变
+  const parent = world.kingdoms.find((x) => x.alive && x.cities.length >= 2) || k;
+  parent.techs = ['agriculture', 'masonry', 'metallurgy', 'writing', 'trade', 'crop_rotation', 'calendar', 'bronze', 'sailing', 'irrigation', 'currency'];
+  parent.research = { current: 'philosophy', progress: 120, target: null };
+  const oldTechs = parent.techs.slice();
+  const child = { id: 999, name: '新国', techs: [], research: { current: null, progress: 0, target: null } };
+  const res = splitInheritTechs(world, child, parent, { silent: true });
+  assert.equal(res.dropped.length, 3);
+  assert.equal(res.inherited.length, 8);
+  assert.deepEqual(child.techs, res.inherited);
+  assert.ok(!child.techs.includes('irrigation') && !child.techs.includes('currency'), '最高阶科技应回退');
+  assert.ok(res.dropped.includes('irrigation') && res.dropped.includes('currency'));
+  assert.equal(child.research.progress, 0);
+  assert.deepEqual(parent.techs, oldTechs, '旧国科技不变');
+  assert.equal(parent.research.progress, 120, '旧国研究进度不变');
+  // 继承科技的前置必须完整
+  for (const id of child.techs) {
+    const t = TECHS.find((x) => x.id === id);
+    for (const req of t.req) assert.ok(child.techs.includes(req), `继承科技 ${id} 缺少前置 ${req}`);
   }
 });
 

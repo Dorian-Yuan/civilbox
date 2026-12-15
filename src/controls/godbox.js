@@ -20,6 +20,7 @@ import { spawnBand, nearestWalkableTile } from './creation.js';
 import { assignArmyTarget, ensureGarrison } from '../sim/armies.js';
 import { FORMATION_IDS, FORMATIONS } from '../sim/formation.js';
 import { logEvent } from '../sim/events.js';
+import { splitInheritTechs } from '../sim/research.js';
 import { isWalkableAt, forNeighbors4 } from '../world/map_ops.js';
 import { clamp } from '../core/util.js';
 import { createPerson } from '../entities/person.js';
@@ -350,6 +351,7 @@ export function godEnfeoff(world, kingdom, city, ruler = null) {
   if (!lord) return null;
   const newStage = kingdom.stage === 'empire' ? 'kingdom' : kingdom.stage;
   const newK = createKingdom(world, { stage: newStage, founderName: lord.name });
+  splitInheritTechs(world, newK, kingdom);
   transferCity(world, city, newK, { cause: '裂土分封' });
   newK.capitalCityId = city.id;
   if (!lord.clanId) foundClan(world, lord, city, { silent: true });

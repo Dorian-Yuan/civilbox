@@ -15,6 +15,7 @@ import {
 } from '../history/shiji.js';
 import { kingdomPop, kingdomArea } from '../entities/kingdom.js';
 import { cityBuildingEffects, kingdomTechEffects } from '../sim/economy.js';
+import { techPointsForKingdom } from '../sim/research.js';
 import { autoTargetCount, desiredBuildingCount, upgradeMode, maxAllowedLevel, buildingUpgradeCost } from '../sim/building_ai.js';
 import { FORMATIONS, FORMATION_IDS } from '../sim/formation.js';
 import { getBuildingSprite } from '../render/sprites.js';
@@ -825,10 +826,11 @@ function currentResearchHtml(k, w) {
   const tech = TECH_BY_ID[r.current];
   if (!tech) return '';
   const pct = clamp((r.progress / tech.cost) * 100, 0, 100);
+  const speed = techPointsForKingdom(w, k);
   return `<div class="card" style="margin-top:12px;background:var(--c-brand-softer);border-color:transparent">
     <div class="section-title" style="margin-bottom:6px"><span>正在研究 · ${esc(tech.name)}</span><span class="aside">${Math.round(r.progress)} / ${tech.cost}</span></div>
     <div class="bar"><i style="width:${pct}%"></i></div>
-    <div class="tech-desc" style="margin-top:6px">${esc(tech.desc)}</div>
+    <div class="tech-desc" style="margin-top:6px">${esc(tech.desc)} · 研究速率 +${speed.toFixed(1)}/月</div>
   </div>`;
 }
 

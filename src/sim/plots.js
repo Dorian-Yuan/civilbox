@@ -6,6 +6,7 @@ import { installRuler, chooseLord, assignLord, markKingdomEnded } from './succes
 import { declareWar } from './war.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
+import { splitInheritTechs } from './research.js';
 
 export function sameRoyalClan(world, a, b) {
   if (!a || !b) return false;
@@ -31,6 +32,7 @@ export function startRebellion(world, city, opts = {}) {
   const wasCapital = oldK.capitalCityId === city.id;
   const newStage = oldK.stage === 'empire' ? 'kingdom' : oldK.stage;
   const newK = createKingdom(world, { stage: newStage, founderName: lord.name });
+  splitInheritTechs(world, newK, oldK);
   newK.capitalCityId = city.id;
   transferCity(world, city, newK, { cause: '起义独立' });
   if (!lord.clanId) foundClan(world, lord, city, { silent: true });
@@ -98,6 +100,7 @@ export function stageCoup(world, kingdom, opts = {}) {
   if (!lord || lord.role === 'king') return null;
   const newStage = kingdom.stage === 'empire' ? 'kingdom' : kingdom.stage;
   const newK = createKingdom(world, { stage: newStage, founderName: lord.name });
+  splitInheritTechs(world, newK, kingdom);
   const targets = [capital];
   if (lord.clanId) {
     for (const c of cities) {
