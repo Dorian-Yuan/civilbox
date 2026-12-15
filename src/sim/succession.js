@@ -355,6 +355,8 @@ export function assignLord(world, city, person, opts = {}) {
   const open = city.history.lords.find((l) => l.toYear == null);
   if (open) open.toYear = world.year;
   city.history.lords.push({ personId: person.id, name: person.name, fromYear: world.year, toYear: null, title: '城主' });
+  // 参考原版家族建立：新任城主若尚无家族，则在本城开宗立族
+  if (!person.clanId) foundClan(world, person, city, { silent: !!opts.silent });
   if (!opts.silent) {
     const k = world.getKingdom(city.kingdomId);
     logEvent(world, {

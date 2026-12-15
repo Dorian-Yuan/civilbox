@@ -113,6 +113,8 @@ test('家族与王位：君权神授、城主、储君、皇族、家族法与�
   const lordTarget = candidates[2] || candidates[0];
   G.godAssignLord(w, city, lordTarget);
   assert.equal(city.lordId, lordTarget.id);
+  assert.ok(lordTarget.clanId, '城主无家族时应自动开宗立族');
+  assert.ok(w.getClan(lordTarget.clanId));
   const cl = w.clans.find((c) => c.alive);
   if (cl) {
     G.godSetRoyalClan(w, k, cl);
@@ -130,7 +132,9 @@ test('家族与王位：君权神授、城主、储君、皇族、家族法与�
   G.godSetPersonTitle(w, person, '忠武侯');
   assert.equal(person.customTitle, '忠武侯');
   G.godRenamePerson(w, person, '赵 明');
-  assert.equal(person.name, '赵 明');
+  assert.equal(person.name, '赵明');
+  assert.equal(person.surname, '赵');
+  assert.equal(person.given, '明');
   G.godSetKingdomStage(w, k, 'kingdom');
   assert.equal(k.stage, 'kingdom');
   assert.ok(k.eraBase);

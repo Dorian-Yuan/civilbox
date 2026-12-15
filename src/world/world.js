@@ -3,6 +3,7 @@ import { RNG, hashSeed } from '../core/rng.js';
 import { DAYS_PER_YEAR, seasonOfMonth } from '../core/constants.js';
 import { generateMap } from './mapgen.js';
 import { encodeMap, decodeMap } from '../save/codec.js';
+import { splitPersonName } from '../data/naming.js';
 
 export const SAVE_VERSION = 1;
 
@@ -79,6 +80,16 @@ export class World {
     this.personById = new Map(this.people.map((x) => [x.id, x]));
     this.people.forEach((p, i) => { p.__idx = i; });
     this.archiveById = new Map((this.history?.persons || []).map((x) => [x.id, x]));
+    // 人物姓名兼容：旧存档中「姓 名」带空格的写法统一为拆分字段 + 无空格展示名
+    const fixName = (rec) => {
+      if (!rec) return;
+      const parts = splitPersonName(rec.name || `${rec.surname || ''}${rec.given || ''}`);
+      if (!rec.surname) rec.surname = parts.surname;
+      if (!rec.given) rec.given = parts.given;
+      rec.name = `${rec.surname || ''}${rec.given || ''}` || parts.name;
+    };
+    this.people.forEach(fixName);
+    (this.history?.persons || []).forEach(fixName);
     this.armyById = new Map(this.armies.map((x) => [x.id, x]));
     this.warById = new Map(this.wars.map((x) => [x.id, x]));
     this.allianceById = new Map(this.alliances.map((x) => [x.id, x]));

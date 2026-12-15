@@ -12,7 +12,7 @@ import { fieldArmyCap, garrisonTarget } from '../sim/armies.js';
 const MAP_FONT = '"Songti SC", "Noto Serif SC", "STSong", "SimSun", serif';
 const TAG_FONT = '"PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif';
 
-const MODE_TINT_ALPHA = { political: 150, clan: 142, alliance: 150, war: 88, trade: 94 };
+const MODE_TINT_ALPHA = { political: 150, city: 142, clan: 140, alliance: 150, war: 88, trade: 94 };
 
 function hexToRgbArr(hex) {
   const h = (hex || '#888888').replace('#', '');
@@ -26,11 +26,15 @@ function clanColorOf(clan) {
 function allianceColorOf(alliance) {
   return KINGDOM_COLORS[(alliance.id * 5 + 2) % KINGDOM_COLORS.length].hex;
 }
+function cityColorOf(city) {
+  return KINGDOM_COLORS[(city.id * 7 + 5) % KINGDOM_COLORS.length].hex;
+}
 
 /** 当前地图模式下的某城市代表色 */
 export function modeColorOfCity(world, city, mode) {
   const k = world.getKingdom(city.kingdomId);
   if (!k) return '#8b7a63';
+  if (mode === 'city') return cityColorOf(city);
   if (mode === 'clan') {
     const lord = city.lordId ? world.getPerson(city.lordId) : null;
     let clan = lord?.clanId ? world.getClan(lord.clanId) : null;

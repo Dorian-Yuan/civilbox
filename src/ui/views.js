@@ -154,7 +154,7 @@ export function renderTopbar(app) {
       </div>
     </div>
     <div class="map-modes">
-      ${[['political', '政治'], ['clan', '家族'], ['alliance', '联盟'], ['terrain', '地形'], ['trade', '贸易'], ['war', '战争']].map(([id, name]) => `<button class="map-mode-btn ${app.ui.mapMode === id ? 'active' : ''}" data-action="map-mode" data-mode="${id}">${name}</button>`).join('')}
+      ${[['political', '政治'], ['city', '城市'], ['clan', '家族'], ['alliance', '联盟'], ['terrain', '地形'], ['trade', '贸易'], ['war', '战争']].map(([id, name]) => `<button class="map-mode-btn ${app.ui.mapMode === id ? 'active' : ''}" data-action="map-mode" data-mode="${id}">${name}</button>`).join('')}
     </div>`;
 }
 
@@ -804,7 +804,7 @@ function renderKingdomSheet(app, sheet) {
     subtitleHtml: [
       ruler && alive ? `君主 ${link('person', ruler.id, ruler.name)}` : (alive ? '君主空缺' : `亡于${k.endedYear || '?'}年`),
       capital && capital.alive ? `都城 ${link('city', capital.id, capital.name)}` : '',
-      k.eraBase ? `年号 ${esc(k.motto || k.eraBase)}` : `${k.foundedYear}年立`,
+      `年号 ${k.eraBase ? esc(k.motto || `${k.eraBase}${k.eraYear === 1 ? '元年' : `第${k.eraYear}年`}`) : '未建元'}`,
       k.foundedYear ? `立于${k.foundedYear}年` : '',
     ].filter(Boolean).join(' · '),
     tabs,
@@ -1062,6 +1062,7 @@ function renderCitySheet(app, sheet) {
     titleHtml: `${crest(city.name.slice(0, 1), k?.color || '#888')}<span>${esc(city.name)}</span> ${city.id === k?.capitalCityId ? '<span class="badge badge-gold">都城</span>' : ''} ${alive ? '' : '<span class="badge">已毁</span>'}`,
     subtitleHtml: [
       k ? `归属 ${link('kingdom', k.id, k.name)}` : '',
+      k?.eraBase ? `年号 ${esc(k.motto || k.eraBase)}` : '',
       lord ? `城主 ${link('person', lord.id, lord.name)}` : (alive ? '城主空缺' : ''),
       city.foundedYear ? `${city.foundedYear}年建` : '',
     ].filter(Boolean).join(' · '),

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { RNG } from '../src/core/rng.js';
 import { NAMING_DATA } from '../src/data/naming_data.js';
 import {
-  genPersonName, genKingdomName, genCityName, genClanName, genAllianceName, genWarName,
+  genPersonName, splitPersonName, genKingdomName, genCityName, genClanName, genAllianceName, genWarName,
   genEraBase, eraYearText, hasCommonChar, hasDuplicateAdjacentChars,
 } from '../src/data/naming.js';
 
@@ -25,7 +25,11 @@ test('人名：姓与名不得共用同一汉字，名为 1~2 字', () => {
     assert.ok(NAMING_DATA.human.person.surnames.includes(p.surname));
     assert.ok(p.given.length === 1 || p.given.length === 2);
     assert.equal(hasCommonChar(p.surname, p.given), false);
-    assert.equal(p.name, `${p.surname} ${p.given}`);
+    assert.equal(p.name, `${p.surname}${p.given}`);
+    assert.equal(p.name.includes(' '), false);
+    const split = splitPersonName(p.name);
+    assert.equal(split.surname, p.surname);
+    assert.equal(split.given, p.given);
   }
 });
 

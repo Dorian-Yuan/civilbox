@@ -1,6 +1,6 @@
 // 神盒（GodBox）宏观控制能力：领土与城市、家族与王位、外交与战争、种族与文明，以及少量温和神力
 // 约束：不提供对普通个人的控制、不刷属性/装备、没有破坏性神力与怪物生成
-import { genCityName, genKingdomName, genAllianceName } from '../data/naming.js';
+import { genCityName, genKingdomName, genAllianceName, splitPersonName } from '../data/naming.js';
 import { STAGE_DEFS, STAGE_FLOW, isKingdomStage } from '../data/stages.js';
 import { BUILDING_BY_ID } from '../data/buildings.js';
 import { createKingdom, crownKing, kingdomPop, kingdomCities, getAllianceOf } from '../entities/kingdom.js';
@@ -502,13 +502,14 @@ export function godRenameClan(world, clan, name) {
 }
 
 export function godRenamePerson(world, person, name) {
-  const clean = String(name || '').trim();
+  const clean = String(name || '').replace(/\s+/g, '');
   if (!person || !clean || clean.length > 8) return false;
   const old = person.name;
-  person.name = clean;
-  const parts = clean.split(/\s+/);
-  if (parts.length >= 2) { person.surname = parts[0]; person.given = parts.slice(1).join(''); }
-  logEvent(world, { type: 'godbox', title: '赐名', text: `${old}蒙神赐名「${clean}」。`, refs: { personId: person.id }, importance: 1 });
+  const parts = splitPersonName(clean);
+  person.surname = parts.surname;
+  person.given = parts.given;
+  person.name = parts.name;
+  logEvent(world, { type: 'godbox', title: '赐名', text: `${old}蒙神赐名「${parts.name}」。`, refs: { personId: person.id }, importance: 1 });
   return true;
 }
 

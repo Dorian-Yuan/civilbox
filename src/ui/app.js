@@ -570,7 +570,7 @@ export class App {
       renameKingdom: T('文明改号', 'edit', { needs: ['kingdom', 'text'], prompts: { kingdom: '选择要改号的国家' }, promptTitle: '输入新的国号', promptPlaceholder: '国号（最多 8 字）' }),
       renameCity: T('城池更名', 'edit', { needs: ['city', 'text'], prompts: { city: '选择要更名的城市' }, promptTitle: '输入新的城名', promptPlaceholder: '城名（最多 8 字）' }),
       renameClan: T('家族改号', 'edit', { needs: ['clan', 'text'], prompts: { clan: '选择要改号的家族' }, promptTitle: '输入新的家族名', promptPlaceholder: '家族名（最多 16 字）' }),
-      renamePerson: T('赐名', 'edit', { needs: ['person', 'text'], prompts: { person: '选择要赐名的人物' }, promptTitle: '输入新名字（姓 名）', promptPlaceholder: '例如：赵 诚明' }),
+      renamePerson: T('赐名', 'edit', { needs: ['person', 'text'], prompts: { person: '选择要赐名的人物' }, promptTitle: '输入新名字', promptPlaceholder: '例如：赵诚明' }),
       setPersonTitle: T('赐号', 'scroll', { needs: ['person', 'text'], prompts: { person: '选择要赐号的人物' }, promptTitle: '输入尊号 / 头衔', promptPlaceholder: '例如：忠武侯' }),
       setKingdomStage: T('文明升降', 'crown', { needs: ['kingdom', 'stage'], prompts: { kingdom: '选择国家', stage: '选择文明阶段' } }),
       setKingdomColor: T('文明改色', 'globe', { needs: ['kingdom', 'color'], prompts: { kingdom: '选择国家', color: '选择国家颜色' } }),

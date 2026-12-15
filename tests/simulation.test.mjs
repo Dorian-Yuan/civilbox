@@ -19,7 +19,9 @@ test('创世撒人 → 部落诞生 → 文明演进', () => {
   assert.equal(w.people.length, 144);
   // 人都是带属性/天赋的数据点
   for (const p of w.people) {
-    assert.ok(p.name.includes(' '));
+    assert.equal(p.name.includes(' '), false, '展示名不应含空格');
+    assert.equal(p.name, `${p.surname}${p.given}`);
+    assert.ok(p.surname.length >= 1 && p.given.length >= 1);
     assert.ok(p.attr.wu >= 1 && p.attr.jian >= 1);
     assert.ok(Array.isArray(p.talents));
   }

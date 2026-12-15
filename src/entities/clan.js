@@ -38,6 +38,17 @@ export function foundClan(world, founder, city, opts = {}) {
   world.clanById.set(id, clan);
   founder.clanId = id;
   founder.notable = true;
+  // 参考原版家族建立：族长同姓子嗣随父/母入族，形成血缘家族
+  let kin = 0;
+  for (const p of world.people) {
+    if (kin >= 12) break;
+    if (!p.alive || p.clanId || p.id === founder.id) continue;
+    if (p.surname !== founder.surname) continue;
+    if ((p.fatherId && p.fatherId === founder.id) || (p.motherId && p.motherId === founder.id)) {
+      addToClan(world, clan, p, { silent: true });
+      kin++;
+    }
+  }
   if (!opts.silent) {
     logEvent(world, {
       type: 'clan',

@@ -26,11 +26,28 @@ export function genGivenName(rng, surname = '') {
   return rng.pick(H.person.givenChars);
 }
 
-/** 生成完整人名：姓 + 空格 + 名（遵循命名 mod 的格式） */
+/** 生成完整人名：后端拆分姓与名，展示名不含空格（如「赵诚明」） */
 export function genPersonName(rng, surname = null) {
   const s = surname || rng.pick(H.person.surnames);
   const given = genGivenName(rng, s);
-  return { surname: s, given, name: `${s} ${given}` };
+  return { surname: s, given, name: `${s}${given}` };
+}
+
+let surnameSetCache = null;
+
+/** 将完整姓名切分为姓与名（优先匹配复姓）；返回不含空格的展示名 */
+export function splitPersonName(full) {
+  const clean = String(full || '').replace(/\s+/g, '');
+  if (!clean) return { surname: '', given: '', name: '' };
+  if (!surnameSetCache) surnameSetCache = new Set(H.person.surnames);
+  let surname = '';
+  for (let len = Math.min(3, clean.length - 1); len >= 1; len--) {
+    const sub = clean.slice(0, len);
+    if (surnameSetCache.has(sub)) { surname = sub; break; }
+  }
+  if (!surname) surname = clean.slice(0, 1);
+  const given = clean.slice(surname.length);
+  return { surname, given, name: `${surname}${given}` };
 }
 
 /** 国名：命名 mod 的 human_kingdom（partsList 单段）；重名时重新抽取 */

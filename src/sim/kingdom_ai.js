@@ -2,7 +2,6 @@
 import { citiesOfKingdom } from '../entities/city.js';
 import { chooseLord, assignLord, chooseSuccessor, installRuler, trackReignMonth, refreshEra } from './succession.js';
 import { STAGE_DEFS } from '../data/stages.js';
-import { foundClan } from '../entities/clan.js';
 
 export function updateKingdomAI(world) {
   for (const k of world.kingdoms) {
@@ -34,16 +33,5 @@ export function updateKingdomAI(world) {
     }
     if (k.reign) trackReignMonth(world, k);
     refreshEra(world, k);
-  }
-  // 显赫者开宗立族：无族的名士/城主/将军有概率创立家族
-  for (const p of world.people) {
-    if (!p.alive || p.clanId) continue;
-    if (!p.notable && p.role !== 'lord' && p.role !== 'general') continue;
-    if (p.age < 20 || p.age > 55) continue;
-    const city = world.getCity(p.cityId);
-    if (!city || !city.alive) continue;
-    if (world.rng.chance(0.018 * (0.6 + (world.raceLaws?.growth ?? 1) * 0.4))) {
-      foundClan(world, p, city, { silent: false });
-    }
   }
 }
