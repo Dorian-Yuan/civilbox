@@ -15,6 +15,10 @@ export const CITY_SITE_MIN_ISLAND_TILES = 300;
 // 原版 32×32 行政区、波浪循环 num=3 标记 4 层邻格（约占地宽 1/3）；本作 128×192 为 32×48 个 4 格行政区，
 // 取 1 层邻格波，避免数座城便占满整张地图的可建城格。
 export const CITY_SITE_EXCLUDE_RINGS = 1;
+// 原版同岛殖民目标由城市边界向外做 4 波行政区 BFS（约 4 个行政区边长）；按本作地图比例换算为 20 格内优先，
+// 无 20 格内目标时最多在 32 格内取最近可居格，不再整岛随机远迁。
+export const COLONY_SITE_NEAR_DIST = 20;
+export const COLONY_SITE_MAX_DIST = 32;
 
 const landCache = new WeakMap();
 const baseZoneCache = new WeakMap();
@@ -184,8 +188,10 @@ export function findCitySiteForInitialBand(world, fromTile) {
 }
 
 /**
- * 为城市选择殖民目标格：同岛可建城格中随机（原版 findZoneForCityOnTheSameIsland2 GetRandom）；
- * 同岛无地时若有航海术，再取可渡海抵达的最近远岛格（原版 findZoneForCityOnFarIsland）。
+ * 为城市选择殖民目标格：对应原版 CityBehCheckSettleTarget：
+ * 1) 先在同岛、同国城市的邻近行政区波内随机择一可建城格（本作以距同国任一城 ≤20 格近似 4 波范围）；
+ * 2) 邻域内无地时，再在同岛 ≤32 格内取最近可居格（避免整岛随机远迁）；
+ * 3) 同岛无地时若有航海术，取可渡海抵达的最近远岛格。
  */
 export function findColonySiteForCity(world, city, sites = null, kingdom = null) {
   const list = sites || computeGoodCitySites(world);
@@ -194,9 +200,30 @@ export function findColonySiteForCity(world, city, sites = null, kingdom = null)
   const info = getLandInfo(world);
   const fromTile = city.center;
   const cityIsland = info.islandOf[fromTile];
-  const same = list.filter((s) => s.islandId === cityIsland);
-  if (same.length) return world.rng.pick(same);
   const k = kingdom || world.getKingdom(city.kingdomId);
+  const distTiles = (aTile, bTile) => Math.hypot((aTile % map.width) - (bTile % map.width), Math.floor(aTile / map.width) - Math.floor(bTile / map.width));
+  const same = list.filter((s) => s.islandId === cityIsland);
+  if (same.length) {
+    const anchorCities = [city];
+    if (k) {
+      for (const cid of k.cities) {
+        if (cid === city.id) continue;
+        const c = world.getCity(cid);
+        if (c && c.alive && info.islandOf[c.center] === cityIsland) anchorCities.push(c);
+      }
+    }
+    const near = same.filter((s) => anchorCities.some((c) => distTiles(s.center, c.center) <= COLONY_SITE_NEAR_DIST));
+    if (near.length) return world.rng.pick(near);
+    let best = null;
+    let bd = Infinity;
+    for (const s of same) {
+      const d = Math.min(...anchorCities.map((c) => distTiles(s.center, c.center)));
+      if (d < bd) { bd = d; best = s; }
+    }
+    // 同岛近处无地，且在最大距离内仍无可居格：不再远迁本岛
+    if (best && bd <= COLONY_SITE_MAX_DIST) return best;
+    return null;
+  }
   if (!k || !(k.techs || []).includes('sailing')) return null;
   // 远岛：需可渡海抵达，取最近者
   const fx = fromTile % map.width;

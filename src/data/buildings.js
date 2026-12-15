@@ -18,7 +18,7 @@ export const BUILDINGS = [
     id: 'house', name: '民居', category: 'housing', maxLevel: 3,
     reqStage: 'tribe', reqTech: null, terrain: 'land', auto: false,
     cost: { wood: 18, stone: 4, iron: 0, gold: 0 }, costGrow: 1.55, months: [2, 3, 4],
-    effects: [{ housing: 16 }, { housing: 30 }, { housing: 44 }],
+    effects: [{ housing: 6 }, { housing: 9 }, { housing: 12 }],
     desc: '安置居民，提升人口上限',
   },
   {

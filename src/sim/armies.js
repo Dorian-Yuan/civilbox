@@ -114,15 +114,35 @@ function syncGarrisonLeader(world, city, army) {
   }
 }
 
+/** 城市成年人口（16 岁及以上）；优先采用人口统计月度缓存，缺失时即时盘点 */
+export function cityAdults(world, city) {
+  if (!city || !city.alive) return 0;
+  if (Number.isFinite(city.adults)) return city.adults;
+  let n = 0;
+  for (const p of world.people) {
+    if (p.alive && p.cityId === city.id && p.age >= 16) n++;
+  }
+  city.adults = n;
+  return n;
+}
+
+/**
+ * 守军目标：参考原版 City.getArmyMaxTotalPercentage——按成年人口比例编制，
+ * 和平约 10%~13%，战时 +8%，有兵营 +3%；总数绝不超过本城人口与成年人口。
+ */
 export function garrisonTarget(world, city, kingdom) {
   if (!city || !kingdom) return 0;
   const pop = city.pop || 0;
   if (pop < 12) return 0;
+  const adults = cityAdults(world, city);
+  if (adults <= 0) return 0;
   const stageIdx = ['tribe', 'city', 'kingdom', 'empire'].indexOf(kingdom.stage);
   const atWar = isAtWar(world, kingdom.id);
-  const base = Math.floor(pop * 0.03) + (stageIdx >= 1 ? 3 : 0) + (stageIdx >= 2 ? 4 : 0) + (atWar ? Math.floor(pop * 0.025) : 0);
-  const cap = 8 + Math.floor(((city.local && city.local.armyCap) || 0) * 0.8) + stageIdx * 5;
-  return clamp(Math.min(cap, base), 0, 80);
+  const hasBarracks = (city.buildings || []).some((b) => b.type === 'barracks');
+  const pct = 0.10 + stageIdx * 0.01 + (atWar ? 0.08 : 0) + (hasBarracks ? 0.03 : 0);
+  const target = Math.floor(adults * clamp(pct, 0.06, 0.30));
+  const maxByPop = Math.max(1, Math.floor(pop * 0.35));
+  return clamp(Math.max(1, target), 0, Math.min(adults, maxByPop));
 }
 
 function recruitListFromCity(world, city, opts = {}) {
@@ -191,15 +211,28 @@ export function maxFieldArmies(kingdom) {
   return FIELD_STAGE_MAX[kingdom.stage] || 1;
 }
 
+/**
+ * 出征军上限：参考原版“战士上限 = 成年人口 × 比例”。
+ * 人类基础可动员约 35% 成年人，其中一部分留在守军/生产，出征军按约 28%~36% 成年人计
+ * （随阶段与兵营略增）；不再使用会脱离人口的固定高额兵营兵额，且上限绝不超过全国成年人口。
+ */
 export function fieldArmyCap(world, kingdom) {
+  if (!kingdom || !kingdom.alive) return 0;
   const stageIdx = stageIdxOf(kingdom);
-  let cap = 0;
+  let adults = 0;
+  let hasBarracksCities = 0;
   for (const cid of kingdom.cities) {
     const c = world.getCity(cid);
     if (!c || !c.alive) continue;
-    cap += Math.floor((c.pop || 0) * 0.04) + Math.floor(((c.local && c.local.armyCap) || 0) * 0.7) + stageIdx * 6;
+    adults += cityAdults(world, c);
+    if ((c.buildings || []).some((b) => b.type === 'barracks')) hasBarracksCities++;
   }
-  return clamp(cap, 12, 60 + stageIdx * 30);
+  if (adults <= 0) return 0;
+  const pct = clamp(0.28 + stageIdx * 0.02 + Math.min(0.06, hasBarracksCities * 0.015), 0.2, 0.38);
+  let cap = Math.floor(adults * pct);
+  if (adults >= 8) cap = Math.max(8, cap);
+  else cap = Math.max(1, Math.floor(adults * 0.5));
+  return Math.min(adults, clamp(cap, 0, 60 + stageIdx * 30));
 }
 
 export function fieldArmyTargetSize(world, kingdom) {
@@ -647,29 +680,52 @@ export function updateArmyAI(world) {
     if (!wars.length) continue;
     const fieldArmies = world.armies.filter((a) => a.alive && a.kind === 'field' && a.kingdomId === k.id);
     const stageIdx = stageIdxOf(k);
-    const targetSize = Math.min(fieldArmyCap(world, k), 24 + stageIdx * 8 + k.cities.length * 3);
+    const fieldCap = fieldArmyCap(world, k);
+    const targetSize = Math.min(fieldCap, 24 + stageIdx * 8 + k.cities.length * 3);
 
-    // 补员
+    // 超编裁剪：全国人口下降或兵额调整后，未参战征军先裁减普通士卒回乡
+    let fieldTotal = fieldArmies.reduce((s, a) => s + a.units.length, 0);
     for (const army of fieldArmies) {
-      if (army.state === 'fighting' || army.state === 'sieging') continue;
+      if (fieldTotal <= fieldCap) break;
+      if (army.battleId || army.state === 'fighting') continue;
+      while (fieldTotal > fieldCap) {
+        const idx = army.units.findIndex((u) => !u.isLeader);
+        if (idx < 0) break;
+        const u = army.units.splice(idx, 1)[0];
+        const p = world.getPerson(u.pid);
+        if (p) {
+          p.armyId = null;
+          if (p.role === 'soldier') p.role = 'citizen';
+        }
+        fieldTotal--;
+      }
+      if (army.units.length === 0) removeArmy(world, army);
+    }
+    // 补员：共享全国出征军总兵额，避免多支征军叠加超编
+    let remainingField = Math.max(0, fieldCap - fieldTotal);
+    for (const army of fieldArmies) {
+      if (!army.alive) continue;
+      if (remainingField <= 0) break;
+      if (army.battleId || army.state === 'fighting' || army.state === 'sieging') continue;
       if (army.units.length >= targetSize) continue;
       if ((k.treasury || 0) < 8) break;
-      const need = Math.min(8, targetSize - army.units.length);
+      const need = Math.min(8, targetSize - army.units.length, remainingField);
       const cities = k.cities.map((id) => world.getCity(id)).filter((c) => c && c.alive).sort((a, b) => b.pop - a.pop);
       let added = 0;
       for (const c of cities) {
         if (added >= need) break;
-        if ((c.pop || 0) < 45) continue;
-        const want = Math.min(need - added, Math.floor((c.pop || 0) * 0.04) + 1);
+        if ((c.pop || 0) < 30) continue;
+        const want = Math.min(need - added, Math.max(1, Math.floor((c.pop || 0) * 0.05) + 1));
         added += recruitCitizens(world, c, army, want, { excludeNotable: true });
       }
+      remainingField = Math.max(0, remainingField - added);
     }
 
     // 成军
     const activeField = world.armies.filter((a) => a.alive && a.kind === 'field' && a.kingdomId === k.id && a.state !== 'return' && a.objective !== 'return');
     if (activeField.length < maxFieldArmies(k) && (k.ai.armyCooldown || 0) <= 0 && (k.treasury || 0) >= 24) {
       const totalSoldiers = activeField.reduce((s, a) => s + a.units.length, 0);
-      if (totalSoldiers < fieldArmyCap(world, k) * 0.75) {
+      if (totalSoldiers < fieldCap * 0.75) {
         const hasManpower = k.cities.some((id) => {
           const c = world.getCity(id);
           return c && c.alive && (c.pop || 0) >= 65;

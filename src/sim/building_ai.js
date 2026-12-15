@@ -56,19 +56,19 @@ export function autoTargetCount(world, city, kingdom, type) {
   const stageOrder = ['tribe', 'city', 'kingdom', 'empire'].indexOf(kingdom.stage);
   const atWar = world.wars.some((w) => w.active && (w.attackers.includes(kingdom.id) || w.defenders.includes(kingdom.id)));
   switch (type) {
-    case 'house': return Math.min(14, Math.ceil(pop / 20) + 1);
-    case 'farm': return Math.min(14, Math.ceil(pop / 115) + 1);
-    case 'lumber': return pop >= 45 ? Math.min(4, 1 + Math.floor(pop / 220)) : 0;
-    case 'quarry': return pop >= 70 ? Math.min(3, 1 + Math.floor(pop / 240)) : 0;
-    case 'mine': return techs.includes('metallurgy') && pop >= 85 ? Math.min(3, 1 + Math.floor(pop / 260)) : 0;
-    case 'granary': return stageOrder >= 1 && pop >= 100 ? (pop >= 420 ? 2 : 1) : 0;
-    case 'market': return stageOrder >= 1 && techs.includes('trade') && pop >= 80 ? (pop >= 340 ? 2 : 1) : 0;
-    case 'barracks': return stageOrder >= 1 && (atWar || pop >= 150) ? (pop >= 520 ? 2 : 1) : 0;
+    case 'house': return Math.min(14, Math.ceil(pop / 6) + 1);
+    case 'farm': return Math.min(14, Math.ceil(pop / 70) + 1);
+    case 'lumber': return pop >= 25 ? Math.min(4, 1 + Math.floor(pop / 100)) : 0;
+    case 'quarry': return pop >= 35 ? Math.min(3, 1 + Math.floor(pop / 110)) : 0;
+    case 'mine': return techs.includes('metallurgy') && pop >= 50 ? Math.min(3, 1 + Math.floor(pop / 120)) : 0;
+    case 'granary': return stageOrder >= 1 && pop >= 60 ? (pop >= 130 ? 2 : 1) : 0;
+    case 'market': return stageOrder >= 1 && techs.includes('trade') && pop >= 50 ? (pop >= 120 ? 2 : 1) : 0;
+    case 'barracks': return stageOrder >= 1 && (atWar || pop >= 80) ? (pop >= 140 ? 2 : 1) : 0;
     case 'smithy': return techs.includes('bronze') && stageOrder >= 1 ? 1 : 0;
-    case 'watchtower': return stageOrder >= 1 && pop >= 110 ? (pop >= 480 ? 2 : 1) : 0;
-    case 'walls': return techs.includes('engineering') && stageOrder >= 2 ? (pop >= 750 ? 2 : 1) : 0;
-    case 'school': return techs.includes('writing') && stageOrder >= 1 ? (pop >= 380 ? 2 : 1) : 0;
-    case 'healer': return techs.includes('medicine') && stageOrder >= 1 && pop >= 100 ? 1 : 0;
+    case 'watchtower': return stageOrder >= 1 && pop >= 70 ? (pop >= 130 ? 2 : 1) : 0;
+    case 'walls': return techs.includes('engineering') && stageOrder >= 2 ? 1 : 0;
+    case 'school': return techs.includes('writing') && stageOrder >= 1 ? (pop >= 100 ? 2 : 1) : 0;
+    case 'healer': return techs.includes('medicine') && stageOrder >= 1 && pop >= 60 ? 1 : 0;
     case 'temple': return techs.includes('philosophy') && stageOrder >= 2 ? 1 : 0;
     case 'dock': return techs.includes('sailing') && stageOrder >= 1 && cityIsCoastal(world, city) ? 1 : 0;
     default: return 0;
@@ -183,8 +183,8 @@ export function updateCityConstruction(world, city) {
     if (b.level >= cap) continue;
     const pop = city.pop || 0;
     const autoOk =
-      (b.level === 1 && pop >= Math.max(70, 60 * 1) && kingdom.stage !== 'tribe') ||
-      (b.level === 2 && pop >= 210 && (kingdom.stage === 'kingdom' || kingdom.stage === 'empire'));
+      (b.level === 1 && pop >= 40 && kingdom.stage !== 'tribe') ||
+      (b.level === 2 && pop >= 90 && (kingdom.stage === 'kingdom' || kingdom.stage === 'empire'));
     if (mode === 'auto' && !autoOk) continue;
     const cost = buildingUpgradeCost(def, b.level + 1);
     if (!canAffordBuild(world, city, cost)) continue;
