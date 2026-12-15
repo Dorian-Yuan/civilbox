@@ -1,16 +1,11 @@
 // Civilbox Service Worker：核心静态资源离线缓存（网络优先，离线回退缓存）
-const CACHE = 'civilbox-v0.2.0-1';
+const CACHE = 'civilbox-v0.2.1-1';
 const CORE = [
   './',
   './index.html',
   './manifest.webmanifest',
   './assets/icon.svg',
   './assets/fonts/fusion-pixel-12px/Fusion-Pixel-12px-Proportional-Simplified-Chinese.css',
-  './assets/patterns/cloud-fret-dark.svg',
-  './assets/patterns/cloud-fret-gold.svg',
-  './assets/patterns/scale.svg',
-  './assets/patterns/dragon-medallion.svg',
-  './assets/patterns/hero-bg.svg',
   './styles/tokens.css',
   './styles/base.css',
   './styles/components.css',
