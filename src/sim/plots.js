@@ -1,12 +1,26 @@
-// 阴谋与内乱：自立起义、宫廷政变、共主联邦、迎还王统
+// 阴谋与内乱：复刻 WorldBox 原版 Plot / PlotsLibrary / ClanManager / DiplomacyHelpers.startRebellion
+// 城主在暗处积累影响力（influence），满足原版起事条件后耗费 500 影响力发起「自立密谋」；
+// 密谋须谋划 24 个月（720 日）方可在期满时举旗独立，期间首领身故/失城/易国/称王或党羽离散则自动中止。
 import { createKingdom, STAGE_FLOW } from '../entities/kingdom.js';
 import { transferCity, citiesOfKingdom } from '../entities/city.js';
 import { foundClan, makeRoyalClan } from '../entities/clan.js';
 import { installRuler, chooseLord, assignLord, markKingdomEnded } from './succession.js';
-import { declareWar } from './war.js';
+import { declareWar, warsOf } from './war.js';
 import { logEvent } from './events.js';
-import { clamp } from '../core/util.js';
+import { clamp, pairKey } from '../core/util.js';
 import { splitInheritTechs } from './research.js';
+import { maxCitiesFor } from './city_ai.js';
+import { forNeighbors4 } from '../world/map_ops.js';
+
+// 原版 PlotsLibrary.rebellion / PlotAsset / SimGlobalAsset 常量
+export const REBELLION_PLOT_MONTHS = 24;
+export const REBELLION_PLOT_DAYS = REBELLION_PLOT_MONTHS * 30; // 原版 time_needed_months = 24
+export const REBELLION_PLOT_COST = 500; // 原版 cost = 500 影响力
+export const REBELLION_MIN_AGE_YEARS = 15; // rebellions_min_age
+export const REBELLION_MIN_WARRIORS = 10; // rebellions_min_warriors
+export const REBELLION_UNHAPPY_MOD = 0.1; // rebellions_unhappy_mod
+export const INFLUENCE_MAX = 10000; // max_influence
+export const UNHAPPY_LOYALTY_THRESHOLD = 48; // 本作忠诚度 0~100 下的「人心思变」阈值
 
 export function sameRoyalClan(world, a, b) {
   if (!a || !b) return false;
@@ -16,19 +30,310 @@ export function sameRoyalClan(world, a, b) {
   return !!(ra?.clanId && rb?.clanId && ra.clanId === rb.clanId);
 }
 
-/** 一城举旗自立（AI 叛乱 / 神盒挑唆） */
+/** 原版 plot_power = (warfare + intelligence) * 0.5 */
+export function plotPower(person) {
+  return Math.round((((person?.attr?.wu ?? 40) + (person?.attr?.zhi ?? 40)) * 0.5));
+}
+
+export function isCityHappy(city) {
+  const loyalty = city?.loyalty != null ? city.loyalty : 60;
+  return loyalty >= UNHAPPY_LOYALTY_THRESHOLD;
+}
+
+/** 原版 City.getArmy()：城中 Warrior 人数；本作对应城市守军（garrison）在世兵员 */
+export function cityArmyOf(world, city) {
+  if (!city || !city.alive) return 0;
+  let n = 0;
+  for (const a of world.armies) {
+    if (!a.alive || a.kind !== 'garrison' || a.homeCityId !== city.id) continue;
+    if (a.kingdomId !== city.kingdomId) continue;
+    for (const u of a.units) {
+      const p = world.getPerson(u.pid);
+      if (p && p.alive) n++;
+    }
+  }
+  return n;
+}
+
+function addPlot(world, plot) {
+  if (!world.plots) world.plots = [];
+  world.plots.push(plot);
+  world.plotById?.set(plot.id, plot);
+}
+
+function removePlot(world, plot) {
+  if (!world.plots) return;
+  const i = world.plots.indexOf(plot);
+  if (i >= 0) world.plots.splice(i, 1);
+  if (plot.id != null) world.plotById?.delete(plot.id);
+}
+
+/** 原版 ClanManager.updatePointsGain：只有家族成员积累影响力（基础 1 + 外交/4，国王 +4，城主 +2） */
+export function accrueInfluence(world) {
+  for (const clan of world.clans || []) {
+    if (!clan.alive) continue;
+    for (const pid of clan.members || []) {
+      const p = world.getPerson(pid);
+      if (!p || !p.alive) continue;
+      let gain = 1 + Math.floor((p.attr?.mei ?? 40) / 4);
+      if (p.role === 'king') gain += 4;
+      if (p.role === 'lord') gain += 2;
+      p.influence = Math.min(INFLUENCE_MAX, (p.influence ?? 0) + gain);
+    }
+  }
+}
+
+/** 原版 PlotsLibrary.rebellion.check_launch 的起事条件 */
+export function canLaunchRebellion(world, k, city, lord) {
+  if (!k || !k.alive || !city || !city.alive) return false;
+  const capital = world.getCity(k.capitalCityId);
+  if (!capital || !capital.alive) return false;
+  // 立国须超过 15 年
+  if (world.year - (k.foundedYear ?? world.year) <= REBELLION_MIN_AGE_YEARS) return false;
+  if (!lord || !lord.alive) return false;
+  if (lord.role === 'king') return false;
+  // 起事城市须人心思变，且非都城
+  if (isCityHappy(city)) return false;
+  if (city.id === k.capitalCityId) return false;
+  const army = cityArmyOf(world, city);
+  if (army < REBELLION_MIN_WARRIORS) return false;
+  const capArmy = cityArmyOf(world, capital);
+  let unhappy = 0;
+  for (const cid of k.cities) {
+    const c = world.getCity(cid);
+    if (c && c.alive && !isCityHappy(c)) unhappy++;
+  }
+  const need = capArmy * (1 - unhappy * REBELLION_UNHAPPY_MOD);
+  if (army < need) return false;
+  // 若本国正作为主守方陷于起义战事，不得再启密谋
+  for (const w of world.wars || []) {
+    if (!w.active || w.type !== 'rebellion') continue;
+    const mainDef = w.mainDefenderId ?? w.defenders?.[0];
+    if (mainDef === k.id) return false;
+  }
+  // 小国（≤6 城）须已超出本国城数上限，方可裂土
+  if (k.cities.length <= 6 && k.cities.length <= maxCitiesFor(k)) return false;
+  // 同一国家同时只容一起自立密谋
+  for (const p of world.plots || []) {
+    if (p.state === 'active' && p.type === 'rebellion' && p.initiatorKingdomId === k.id) return false;
+  }
+  return true;
+}
+
+export function createRebellionPlot(world, city, lord, opts = {}) {
+  if (!world.plots) world.plots = [];
+  const id = world.nextId('plot');
+  const plot = {
+    id,
+    type: 'rebellion',
+    state: 'active',
+    initiatorPersonId: lord.id,
+    initiatorName: lord.name,
+    initiatorCityId: city.id,
+    initiatorKingdomId: city.kingdomId,
+    targetKingdomId: city.kingdomId,
+    supporters: [lord.id],
+    leaderPersonId: lord.id,
+    createdDay: world.dayIndex,
+    createdYear: world.year,
+    createdMonth: world.month,
+    progressMaxDays: REBELLION_PLOT_DAYS,
+    cost: REBELLION_PLOT_COST,
+    power: plotPower(lord),
+    byGod: !!opts.byGod,
+  };
+  addPlot(world, plot);
+  logEvent(world, {
+    type: 'rebellion',
+    title: opts.byGod ? '神启异志' : '密谋自立',
+    text: `${lord.name}于${city.name}暗结党羽，密谋自立，约${REBELLION_PLOT_MONTHS}月后举事。`,
+    refs: { plotId: id, kingdomId: city.kingdomId, cityId: city.id, personId: lord.id },
+    importance: 1,
+  });
+  world.emit('plotStarted', { plot });
+  return plot;
+}
+
+export function cancelPlot(world, plot, opts = {}) {
+  if (!plot || plot.state !== 'active') return;
+  plot.state = 'cancelled';
+  removePlot(world, plot);
+  const city = world.getCity(plot.initiatorCityId);
+  const lord = world.getPerson(plot.initiatorPersonId);
+  const k = world.getKingdom(plot.initiatorKingdomId);
+  if (!opts.silent) {
+    logEvent(world, {
+      type: 'rebellion',
+      title: '密谋败露',
+      text: `${lord?.name || plot.initiatorName || '城主'}于${city?.name || '城中'}密谋自立之事中道而止。`,
+      refs: { plotId: plot.id, kingdomId: k?.id, cityId: city?.id, personId: lord?.id },
+      importance: 1,
+    });
+  }
+  world.emit('plotCancelled', { plot });
+}
+
+/** 原版 PlotManager.checkIsRunning：校验首领/城市/国家存续，并清理异国或身故的支持者 */
+export function checkPlotRunning(world, plot) {
+  if (!plot || plot.state !== 'active' || plot.type !== 'rebellion') return false;
+  const person = world.getPerson(plot.initiatorPersonId);
+  const city = world.getCity(plot.initiatorCityId);
+  const k = world.getKingdom(plot.initiatorKingdomId);
+  if (!person || !person.alive || !city || !city.alive || !k || !k.alive) return false;
+  if (city.kingdomId !== k.id || person.kingdomId !== k.id) return false;
+  if (person.role === 'king') return false;
+  if (!Array.isArray(plot.supporters)) plot.supporters = [plot.initiatorPersonId];
+  plot.supporters = plot.supporters.filter((pid) => {
+    const p = world.getPerson(pid);
+    return p && p.alive && p.kingdomId === k.id;
+  });
+  if (!plot.supporters.length) return false;
+  // 首领须仍为同国之人（原版 initiator_actor.kingdom == initiator_kingdom）
+  return true;
+}
+
+/** 谋划期满：按密谋首领举旗（原版 action → DiplomacyHelpers.startRebellion） */
+export function launchPlot(world, plot) {
+  if (!plot || plot.state !== 'active') return null;
+  const city = world.getCity(plot.initiatorCityId);
+  const oldK = world.getKingdom(plot.initiatorKingdomId);
+  if (!city || !city.alive || !oldK || !oldK.alive || city.kingdomId !== oldK.id) {
+    cancelPlot(world, plot);
+    return null;
+  }
+  const supporters = (plot.supporters || [])
+    .map((pid) => world.getPerson(pid))
+    .filter((p) => p && p.alive && p.kingdomId === oldK.id);
+  if (!supporters.length) {
+    cancelPlot(world, plot);
+    return null;
+  }
+  supporters.sort((a, b) => plotPower(b) - plotPower(a));
+  const leader = supporters[0];
+  plot.leaderPersonId = leader.id;
+  plot.state = 'finished';
+  removePlot(world, plot);
+  const res = startRebellion(world, city, { plot, actorId: leader.id, cause: plot.byGod ? '神启挑唆' : '密谋自立' });
+  if (!res) cancelPlot(world, plot, { silent: true });
+  return res;
+}
+
+/** 每日推进密谋：校验存续；谋划满 24 个月则起事 */
+export function stepPlotsDaily(world) {
+  if (!world.plots || !world.plots.length) return;
+  for (const plot of world.plots.slice()) {
+    if (!plot || plot.state !== 'active') continue;
+    if (!checkPlotRunning(world, plot)) {
+      cancelPlot(world, plot);
+      continue;
+    }
+    const elapsed = world.dayIndex - (plot.createdDay ?? world.dayIndex);
+    const maxDays = plot.progressMaxDays ?? REBELLION_PLOT_DAYS;
+    if (elapsed >= maxDays) launchPlot(world, plot);
+  }
+}
+
+/** 每月：家族成员积累影响力，并检查是否有城主可发起新的自立密谋（原版 ClanManager.checkClanMembers） */
+export function updatePlots(world) {
+  if (!world.plots) world.plots = [];
+  accrueInfluence(world);
+  const plottingKingdoms = new Set();
+  for (const p of world.plots) {
+    if (p.state === 'active' && p.type === 'rebellion') plottingKingdoms.add(p.initiatorKingdomId);
+  }
+  for (const k of world.kingdoms) {
+    if (!k.alive) continue;
+    if (plottingKingdoms.has(k.id)) continue;
+    const cities = citiesOfKingdom(world, k);
+    if (cities.length < 2) continue;
+    for (const city of cities) {
+      if (city.id === k.capitalCityId) continue;
+      const lord = city.lordId ? world.getPerson(city.lordId) : null;
+      if (!lord || !lord.alive) continue;
+      if (lord.role === 'king') continue;
+      if (lord.age <= 18) continue; // 原版 age <= 18 不谋划
+      if ((lord.influence ?? 0) < REBELLION_PLOT_COST) continue;
+      // 已身处任何密谋之中者不可另起密谋
+      let inPlot = false;
+      for (const p of world.plots) {
+        if (p.state === 'active' && (p.initiatorPersonId === lord.id || (p.supporters || []).includes(lord.id))) { inPlot = true; break; }
+      }
+      if (inPlot) continue;
+      if (!canLaunchRebellion(world, k, city, lord)) continue;
+      const plot = createRebellionPlot(world, city, lord);
+      if (plot) {
+        lord.influence = Math.max(0, (lord.influence ?? 0) - REBELLION_PLOT_COST);
+        plottingKingdoms.add(k.id);
+        break; // 每国每月至多谋划一起新密谋
+      }
+    }
+  }
+}
+
+// 兼容旧接口名
+export const checkRebellions = updatePlots;
+
+function cityNeighbourIds(world, city) {
+  const map = world.map;
+  const out = new Set();
+  for (const i of city.tiles || []) {
+    forNeighbors4(map, i, (j) => {
+      const cid = map.owner[j];
+      if (cid === -1 || cid === city.id) return;
+      const c = world.getCity(cid);
+      if (c && c.alive) out.add(c.id);
+    });
+  }
+  return out;
+}
+
+/** 原版 DiplomacyHelpers.checkMoreAlignedCities：从新国相邻的旧国城池中随机拉拢一座（不含旧国都城） */
+export function checkMoreAlignedCities(world, newK, oldK) {
+  const seen = new Set();
+  const cands = [];
+  for (const cid of newK.cities) {
+    const c = world.getCity(cid);
+    if (!c || !c.alive) continue;
+    for (const nid of cityNeighbourIds(world, c)) {
+      if (seen.has(nid)) continue;
+      seen.add(nid);
+      const nc = world.getCity(nid);
+      if (!nc || !nc.alive) continue;
+      if (nc.kingdomId !== oldK.id) continue;
+      if (nc.id === oldK.capitalCityId) continue;
+      cands.push(nc);
+    }
+  }
+  if (!cands.length) return false;
+  // 原版 !randomBool()：约半数候选愿意响应
+  const willing = cands.filter(() => world.rng.chance(0.5));
+  const pick = world.rng.pick(willing.length ? willing : cands);
+  if (!pick) return false;
+  const wasCap = oldK.capitalCityId === pick.id;
+  transferCity(world, pick, newK, { cause: '响应起义' });
+  if (oldK.reign) {
+    oldK.reign.citiesLost = (oldK.reign.citiesLost || 0) + 1;
+    if (wasCap) oldK.reign.capitalLost = true;
+  }
+  return true;
+}
+
+/** 一城举旗自立（密谋期满 / 神盒挑唆） */
 export function startRebellion(world, city, opts = {}) {
   if (!city || !city.alive) return null;
   const oldK = world.getKingdom(city.kingdomId);
   if (!oldK || !oldK.alive) return null;
   const oldCities = citiesOfKingdom(world, oldK);
   if (oldCities.length <= 1) return null;
-  let lord = city.lordId ? world.getPerson(city.lordId) : null;
+  let lord = opts.actorId != null ? world.getPerson(opts.actorId) : null;
+  if (!lord || !lord.alive) lord = city.lordId ? world.getPerson(city.lordId) : null;
   if (!lord || !lord.alive) {
     lord = chooseLord(world, city);
     if (lord) assignLord(world, city, lord, { silent: true });
   }
   if (!lord || !lord.alive || lord.role === 'king') return null;
+  // 原版 City.makeLeader：谋划首领接掌此城
+  if (city.lordId !== lord.id) assignLord(world, city, lord, { silent: true });
   const wasCapital = oldK.capitalCityId === city.id;
   const newStage = oldK.stage === 'empire' ? 'kingdom' : oldK.stage;
   const newK = createKingdom(world, { stage: newStage, founderName: lord.name });
@@ -37,52 +342,63 @@ export function startRebellion(world, city, opts = {}) {
   transferCity(world, city, newK, { cause: '起义独立' });
   if (!lord.clanId) foundClan(world, lord, city, { silent: true });
   installRuler(world, newK, lord, { forceRoyal: true, newEra: true });
-  if (newStage === 'tribe' || newStage === 'city') {
-    // 非王国阶段无年号，只需确保身份
-    lord.role = 'king';
+  if (newStage === 'tribe' || newStage === 'city') lord.role = 'king';
+  // 原版：旧国若已有以自己为主攻的起义战事，则新国加入守方；否则旧国为主攻、新国为守方开战
+  let war = null;
+  for (const w of warsOf(world, oldK.id)) {
+    if (!w.active || w.type !== 'rebellion') continue;
+    const mainAtt = w.mainAttackerId ?? w.attackers[0];
+    if (mainAtt === oldK.id) { war = w; break; }
   }
-  const war = declareWar(world, newK.id, oldK.id, 'rebellion', { ignoreTruce: true });
+  if (war) {
+    if (!war.defenders.includes(newK.id)) war.defenders.push(newK.id);
+    for (const a of war.attackers) {
+      world.relations[pairKey(a, newK.id)] = Math.min(world.relations[pairKey(a, newK.id)] ?? 0, -65);
+    }
+  } else {
+    war = declareWar(world, oldK.id, newK.id, 'rebellion', { ignoreTruce: true, silentLog: true });
+  }
   if (oldK.reign) {
     oldK.reign.rebellions = (oldK.reign.rebellions || 0) + 1;
     oldK.reign.citiesLost = (oldK.reign.citiesLost || 0) + 1;
     if (wasCapital) oldK.reign.capitalLost = true;
+  }
+  // 原版：密谋支持者所在城市随首领归附新国
+  let joined = 1;
+  const supporters = Array.isArray(opts.plot?.supporters) ? opts.plot.supporters : [];
+  for (const pid of supporters) {
+    const supporter = world.getPerson(pid);
+    const sc = supporter?.cityId ? world.getCity(supporter.cityId) : null;
+    if (!sc || !sc.alive || sc.id === city.id || sc.kingdomId !== oldK.id) continue;
+    const scWasCap = oldK.capitalCityId === sc.id;
+    transferCity(world, sc, newK, { cause: '响应起义' });
+    if (oldK.reign) {
+      oldK.reign.citiesLost = (oldK.reign.citiesLost || 0) + 1;
+      if (scWasCap) oldK.reign.capitalLost = true;
+    }
+    joined++;
+  }
+  // 原版：邻接旧城响应——至多旧国余下城数 1/3 或新国余量，逐座拉拢（不含旧国都城）
+  let maxJoin = maxCitiesFor(newK) - newK.cities.length;
+  if (maxJoin < 0) maxJoin = 0;
+  const remainOld = citiesOfKingdom(world, oldK).length;
+  const capThird = Math.floor(remainOld / 3);
+  if (maxJoin > capThird) maxJoin = capThird;
+  for (let i = 0; i < maxJoin; i++) {
+    if (!checkMoreAlignedCities(world, newK, oldK)) break;
+    joined++;
   }
   logEvent(world, {
     type: 'rebellion',
     title: opts.coup ? '宫廷政变' : '举旗独立',
     text: opts.coup
       ? `${lord.name}于${city.name}发动政变，另立${newK.name}，与${oldK.name}分庭抗礼。`
-      : `${lord.name}据${city.name}自立，建${newK.name}，${oldK.name}之乱遂起。`,
-    refs: { kingdomId: newK.id, warId: war?.id, cityId: city.id, personId: lord.id },
+      : `${lord.name}据${city.name}自立，建${newK.name}${joined > 1 ? `，邻城${joined - 1}座响应` : ''}，${oldK.name}之乱遂起。`,
+    refs: { kingdomId: newK.id, warId: war?.id, cityId: city.id, personId: lord.id, plotId: opts.plot?.id },
     importance: 2,
   });
-  world.emit('rebellion', { newKingdomId: newK.id, oldKingdomId: oldK.id, cityId: city.id });
+  world.emit('rebellion', { newKingdomId: newK.id, oldKingdomId: oldK.id, cityId: city.id, extraCities: joined - 1 });
   return { kingdom: newK, war };
-}
-
-/** 月度叛乱检查：忠诚度低、野心大、非皇族氏族的城主可能举旗 */
-export function checkRebellions(world) {
-  const aggr = world.raceLaws?.aggression ?? 1;
-  for (const k of world.kingdoms) {
-    if (!k.alive) continue;
-    const cities = citiesOfKingdom(world, k);
-    if (cities.length < 2) continue;
-    let started = false;
-    for (const city of cities) {
-      if (started) break;
-      if (city.id === k.capitalCityId) continue;
-      const lord = city.lordId ? world.getPerson(city.lordId) : null;
-      if (!lord || !lord.alive || lord.role !== 'lord') continue;
-      const sameClan = !!(lord.clanId && k.royalClanId && lord.clanId === k.royalClanId);
-      const loyalty = city.loyalty != null ? city.loyalty : 60;
-      if (loyalty < 48) {
-        const chance = 0.0045 * aggr * (0.5 + lord.attr.ye / 80) * (1 + (48 - loyalty) / 18) * (sameClan ? 0.3 : 1);
-        if (world.rng.chance(chance)) {
-          if (startRebellion(world, city)) started = true;
-        }
-      }
-    }
-  }
 }
 
 /** 宫廷政变：都城城主率同族城池另立新朝（神盒/阴谋触发） */

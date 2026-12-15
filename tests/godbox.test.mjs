@@ -166,13 +166,15 @@ test('外交与战争：同盟、宗藩、分封、共主联邦、政变、战�
     assert.equal(c.alive, false);
     assert.ok(a.cities.length >= 1);
   }
-  // 造城与挑唆叛乱（需要一个非都城城市）
+  // 挑唆叛乱：先起密谋，暂不独立（24 个月谋划期满方举旗）
   const city = w.cities.find((c) => c.alive && c.id !== a.capitalCityId);
   if (city) {
     const res = G.godInstigateRebellion(w, city);
     if (res) {
-      assert.ok(res.kingdom.alive);
-      assert.equal(city.kingdomId, res.kingdom.id);
+      assert.equal(res.type, 'rebellion');
+      assert.equal(res.initiatorCityId, city.id);
+      assert.equal(res.initiatorKingdomId, city.kingdomId);
+      assert.equal(w.plots.includes(res), true);
     }
   }
 });

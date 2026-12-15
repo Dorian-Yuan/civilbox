@@ -7,7 +7,7 @@ import { updateCityTerritory, updateCityAI, updateCityLoyalty } from './city_ai.
 import { updateResearch } from './research.js';
 import { updateTrade } from './trade.js';
 import { updateDiplomacy } from './diplomacy.js';
-import { checkRebellions } from './plots.js';
+import { updatePlots, stepPlotsDaily } from './plots.js';
 import { updateArmyAI, stepArmiesDaily } from './armies.js';
 import { updateBattles } from './battle.js';
 import { updateWars } from './war.js';
@@ -37,6 +37,7 @@ export function runDay(world, opts = {}) {
   // 日级系统
   stepBands(world, 1);
   stepArmiesDaily(world);
+  stepPlotsDaily(world);
   if (!opts.skipBattles) updateBattles(world, opts.battleDt ?? 0.2);
   if (newMonth) runMonthly(world);
   if (newYear) runYearly(world);
@@ -59,8 +60,8 @@ export function runMonthly(world) {
   updateTrade(world);
   updateKingdomAI(world);
   updateDiplomacy(world);
-  checkRebellions(world);
   updateArmyAI(world);
+  updatePlots(world);
   updateWars(world);
   checkStageEvolution(world);
   for (const k of world.kingdoms) {

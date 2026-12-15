@@ -1,4 +1,4 @@
-# Civilbox · 文明观察箱 v0.6.2
+# Civilbox · 文明观察箱 v0.7.0
 
 基于 Web（移动端优先，可 PWA 离线安装）的人类文明观察模拟游戏。灵感与机制参考 WorldBox，
 但**只保留人类种族**、**去掉破坏性神力与怪物生成**、**去掉对普通个人的控制**，
@@ -17,7 +17,7 @@ python -m http.server 5173
 手机与电脑处于同一局域网时，访问 `http://<电脑IP>:5173/` 即可游玩；支持添加到主屏幕离线运行。
 
 ```bash
-npm test           # Node 内置测试运行器，33 项测试
+npm test           # Node 内置测试运行器，41 项测试
 ```
 
 ## 怎么玩
@@ -103,7 +103,7 @@ civilbox/
 │   ├── ui/            app · views · icons
 │   └── main.js
 ├── scripts/           serve-v0.1.0.mjs · extract_naming-v0.1.0.mjs（命名数据提取）
-├── tests/             33 项单元/集成测试
+├── tests/             41 项单元/集成测试
 └── docs/              设计与架构文档
 ```
 
@@ -115,4 +115,4 @@ civilbox/
 
 ## 版本
 
-0.1.1（2026-12-15）——初始可玩版本 + 神圣同盟 / 属性成长 / 像素滑杆等增补，详见 [CHANGELOG.md](CHANGELOG.md)。
+0.7.0（2026-12-15）——复刻 WorldBox 原版城市占领与叛乱密谋算法（控制点占领、箭塔防守、24 个月谋划期），详见 [CHANGELOG.md](CHANGELOG.md)。

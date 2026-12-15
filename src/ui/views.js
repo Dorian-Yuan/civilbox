@@ -705,6 +705,7 @@ function renderKingdomSheet(app, sheet) {
       return { o, rel, atWar, allied, vassalOf, suzerainOf, trade, marriage };
     }).sort((a, b) => (b.atWar ? 1 : 0) - (a.atWar ? 1 : 0) || b.rel - a.rel);
     const wars = w.wars.filter((x) => x.active && (x.attackers.includes(k.id) || x.defenders.includes(k.id)));
+    const plots = (w.plots || []).filter((p) => p.state === 'active' && p.type === 'rebellion' && p.initiatorKingdomId === k.id);
     body = `
       <div class="stat-grid cols-4">
         <div class="stat"><div class="stat-value">${formatPop(pop)}</div><div class="stat-label">人口</div></div>
@@ -732,6 +733,24 @@ function renderKingdomSheet(app, sheet) {
           }).join('') : `<div class="empty">暂无城市</div>`}
         </div></div>
       </div>
+      ${plots.length ? `<div class="section">
+        <div class="section-title">密谋<span class="aside">${plots.length} 起</span></div>
+        <div class="card card-soft" style="padding:4px 14px"><div class="row-list">
+          ${plots.map((p) => {
+            const pc = w.getCity(p.initiatorCityId);
+            const pl = w.getPerson(p.initiatorPersonId);
+            const elapsed = Math.max(0, w.dayIndex - p.createdDay);
+            const maxDays = Math.max(1, p.progressMaxDays || 720);
+            const pct = Math.round(clamp((elapsed / maxDays) * 100, 0, 100));
+            const monthsLeft = Math.max(0, Math.ceil((maxDays - elapsed) / 30));
+            return `<div class="row">
+              <span class="dot" style="background:var(--c-gold-strong)"></span>
+              <div class="row-main"><div class="row-title">${esc(pc?.name || '?')} · ${esc(pl?.name || '?')}</div><div class="row-sub">密谋自立 · 约${monthsLeft}月后举事</div></div>
+              <span class="row-aside">${pct}%</span>
+            </div>`;
+          }).join('')}
+        </div></div>
+      </div>` : ''}
       ${wars.length ? `<div class="section"><div class="section-title">交战中</div>${wars.map((war) => warCardHtml(app, war, false)).join('')}</div>` : ''}
       <div class="section">
         <div class="section-title">外交关系<span class="aside">${others.length} 国</span></div>
@@ -916,6 +935,15 @@ function renderCitySheet(app, sheet) {
     const ironNet = (prod?.iron?.net ?? 0);
     const projName = city.buildProject ? (BUILDING_BY_ID[city.buildProject.type]?.name || city.buildProject.type) : null;
     const projPct = city.buildProject ? clamp((city.buildProject.progress / Math.max(1, city.buildProject.total)) * 100, 0, 100) : 0;
+    const capTicks = city.captureTicks > 0 ? Math.round(clamp(city.captureTicks, 0, 100)) : 0;
+    const capBy = city.beingCapturedBy ? w.getKingdom(city.beingCapturedBy) : null;
+    const siegeArmy = w.armies.find((a) => a.alive && a.state === 'sieging' && a.targetCityId === city.id);
+    const cityBattle = (w.battles || []).find((b) => b.active && b.cityId === city.id);
+    const activePlot = (w.plots || []).find((p) => p.state === 'active' && p.type === 'rebellion' && p.initiatorCityId === city.id);
+    const plotElapsed = activePlot ? Math.max(0, w.dayIndex - activePlot.createdDay) : 0;
+    const plotMax = activePlot ? Math.max(1, activePlot.progressMaxDays || 720) : 720;
+    const plotPct = activePlot ? clamp((plotElapsed / plotMax) * 100, 0, 100) : 0;
+    const plotMonthsLeft = activePlot ? Math.max(0, Math.ceil((plotMax - plotElapsed) / 30)) : 0;
     body = `
       <div class="stat-grid cols-4">
         <div class="stat"><div class="stat-value">${formatPop(city.pop || 0)}</div><div class="stat-label">人口</div></div>
@@ -928,8 +956,11 @@ function renderCitySheet(app, sheet) {
         <div class="stat"><div class="stat-value">${city.loyalty != null ? city.loyalty : '—'}</div><div class="stat-label">忠诚</div></div>
       </div>
       ${city.foodShortage > 0 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('info')}城中缺粮，恐生饥荒。</div>` : ''}
-      ${(() => { const sa = w.armies.find((a) => a.alive && a.state === 'sieging' && a.targetCityId === city.id); return sa ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('sword')}敌军围城（${Math.round((sa.siegeProgress || 0) * 100)}%），城防告急！</div>` : ''; })()}
-      ${city.loyalty != null && city.loyalty < 48 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('fire')}城中人心思变，城主或有异志，恐生叛乱。</div>` : ''}
+      ${capTicks > 0 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('sword')}${esc(capBy?.name || '敌军')}占领中（${capTicks}%），城防告急！</div>` : ''}
+      ${capTicks <= 0 && (siegeArmy || cityBattle) ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('sword')}敌军兵临城下，城防告急！</div>` : ''}
+      ${activePlot
+        ? `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('fire')}城主${esc(lord?.name || '')}密谋自立（${Math.round(plotPct)}%），约${plotMonthsLeft}月后举事。</div>`
+        : (city.loyalty != null && city.loyalty < 48 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('fire')}城中人心思变，城主或有异志，恐生叛乱。</div>` : '')}
       <div class="section">
         <div class="section-title">物资库存<span class="aside">${esc(season)} · 每月净额</span></div>
         <div class="res-grid">
@@ -1304,7 +1335,7 @@ function renderArmySheet(app, sheet) {
       <div class="kv"><span class="k">驻地</span><span class="v">${home ? link('city', home.id, home.name) : '—'}</span></div>
       <div class="kv"><span class="k">目标</span><span class="v">${target ? `${a.objective === 'defend' ? '回防 ' : '进军 '}${link('city', target.id, target.name)}` : '无'}</span></div>
       ${a.kind === 'field' ? `<div class="kv"><span class="k">补给</span><span class="v" style="color:${(a.supply ?? 60) <= 10 ? 'var(--c-danger)' : 'var(--c-ink)'}">${Math.round(a.supply ?? 60)} / ${a.maxSupply ?? 60} 日</span></div>` : ''}
-      ${a.kind === 'field' && a.objective === 'attack' && a.siegeProgress > 0 ? `<div class="kv"><span class="k">围城进度</span><span class="v">${Math.round(a.siegeProgress * 100)}%</span></div>` : ''}
+      ${a.kind === 'field' && target && target.alive && target.beingCapturedBy === a.kingdomId && (target.captureTicks || 0) > 0 ? `<div class="kv"><span class="k">占领进度</span><span class="v">${Math.round(clamp(target.captureTicks, 0, 100))}%</span></div>` : ''}
     </div>
     ${battleHtml}
     <div class="section">
