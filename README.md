@@ -1,4 +1,4 @@
-# Civilbox · 文明观察箱 v0.9.0
+# Civilbox · 文明观察箱 v0.10.0
 
 基于 Web（移动端优先，可 PWA 离线安装）的人类文明观察模拟游戏。灵感与机制参考 WorldBox，
 但**只保留人类种族**、**去掉破坏性神力与怪物生成**、**去掉对普通个人的控制**，
@@ -17,7 +17,7 @@ python -m http.server 5173
 手机与电脑处于同一局域网时，访问 `http://<电脑IP>:5173/` 即可游玩；支持添加到主屏幕离线运行。
 
 ```bash
-npm test           # Node 内置测试运行器，49 项测试
+npm test           # Node 内置测试运行器，52 项测试
 ```
 
 ## 怎么玩
@@ -65,7 +65,7 @@ npm test           # Node 内置测试运行器，49 项测试
 - **忠诚与叛乱**：城市忠诚度受民心、稳定、皇族、距都城距离、城主野心、新征服与战乱影响，
   低忠诚城市会爆发叛乱并自立新国，史书会记录平叛武功。
 - **经济与贸易**：城市库存粮食/木材/石料/铁矿与国库金币；丰歉随四季；富余与短缺形成陆路/海路商路，
-  带来金币与繁荣，战争会切断商路。
+  带来金币与繁荣，战争会切断商路。海上商路有商船往返航行，渡海军队则改乘运输船，两种船只各有独立的像素船图标。
 - **家族政治**：家族由显赫者创立，姓氏与血脉传承；族长继承法（长者为尊/智囊宗师/勇武首领/贤能推举）、
   血脉遗传、王位继承法（嫡长/贤能/诸侯推举）、联姻、同盟、宗藩、分封、叛乱、政变、
   共主联邦、迎还王统、绝嗣与兴衰。
@@ -76,7 +76,8 @@ npm test           # Node 内置测试运行器，49 项测试
 
 - 像素中文字体：**Fusion Pixel Font 12px Proportional Simplified Chinese**（SIL OFL 1.1，本地内嵌于
   `assets/fonts/fusion-pixel-12px/`，许可证见 `OFL.txt`）。
-- 12×12 像素图标系统（`src/ui/icons.js`，并用于 Canvas 战役标记）。
+- 12×12 像素图标系统（`src/ui/icons.js`，并用于 Canvas 战役标记）；海上另有 16×13 像素船图标
+  （`src/render/ships.js`）：军队运输船与商船外形、帆色、徽记与尾迹各不相同。
 - 羊皮纸 + 深木 + 鎏金像素框架、硬边阴影、像素按钮/标签/棋盘格纹理；移动端竖屏 HUD：
   顶部木质状态条与地图模式页签、底部像素功能栏、羊皮纸游戏面板、事件卷轴横幅。
 - 设计令牌集中在 `styles/tokens.css`，像素主题覆盖在 `styles/pixel.css`；所有 UI 颜色/字体/间距引用变量。
@@ -98,12 +99,12 @@ civilbox/
 │   │                  trade · diplomacy · armies · battle · formation · war · plots · succession · lifecycle · events
 │   ├── history/       posthumous（谥号评议）· shiji（史记查询）
 │   ├── controls/      creation（撒人/落地）· godbox（神盒能力）
-│   ├── render/        camera · terrain · sprites · renderer
+│   ├── render/        camera · terrain · sprites · ships · renderer
 │   ├── save/          codec · persistence
 │   ├── ui/            app · views · icons
 │   └── main.js
 ├── scripts/           serve-v0.1.0.mjs · extract_naming-v0.1.0.mjs（命名数据提取）
-├── tests/             49 项单元/集成测试
+├── tests/             52 项单元/集成测试
 └── docs/              设计与架构文档
 ```
 
@@ -115,4 +116,4 @@ civilbox/
 
 ## 版本
 
-0.9.0（2026-12-15）——国家面板新增「外交」页签：实时战事、同盟情况与各国关系，详见 [CHANGELOG.md](CHANGELOG.md)。
+0.10.0（2026-12-15）——灭国止战结算不再误记「罢兵言和」；军队渡海与海上商队改用不同像素船图标，详见 [CHANGELOG.md](CHANGELOG.md)。

@@ -7,6 +7,8 @@ import { rgba, KINGDOM_COLORS, mixHex } from '../data/colors.js';
 import { formatPop, clamp } from '../core/util.js';
 import { drawPixelIcon } from '../ui/icons.js';
 import { fieldArmyCap, garrisonTarget } from '../sim/armies.js';
+import { TILE } from '../core/constants.js';
+import { drawBoatIcon, boatPixelForScale } from './ships.js';
 
 // 地图标签采用非像素字体（宋体系），与像素 UI 形成层次
 const MAP_FONT = '"Songti SC", "Noto Serif SC", "STSong", "SimSun", serif';
@@ -25,6 +27,60 @@ function clanColorOf(clan) {
 }
 function allianceColorOf(alliance) {
   return KINGDOM_COLORS[(alliance.id * 5 + 2) % KINGDOM_COLORS.length].hex;
+}
+
+function isWaterTile(map, tx, ty) {
+  if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) return false;
+  return map.main[ty * map.width + tx] <= TILE.SHALLOW_WATER;
+}
+
+/** 提取商路中最长的连续水路段，并缓存为折线点（仅存于渲染器 WeakMap，不写入存档） */
+function buildSeaRouteLine(world, route) {
+  if (!route || !route.sea || !route.path || route.path.length < 2) return null;
+  const map = world.map;
+  const w = world.width;
+  let best = null;
+  let cur = null;
+  for (const t of route.path) {
+    if (map.main[t] <= TILE.SHALLOW_WATER) {
+      if (!cur) cur = [];
+      cur.push(t);
+    } else {
+      if (cur && (!best || cur.length > best.length)) best = cur;
+      cur = null;
+    }
+  }
+  if (cur && (!best || cur.length > best.length)) best = cur;
+  if (!best || best.length < 2) return null;
+  const pts = best.map((t) => ({ x: (t % w) + 0.5, y: Math.floor(t / w) + 0.5 }));
+  const dists = [0];
+  for (let i = 1; i < pts.length; i++) {
+    dists.push(dists[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  }
+  return { pts, dists, total: dists[dists.length - 1] };
+}
+
+/** 商船沿海上商路往返航行：返回当前位置、朝向与浮动相位 */
+function seaShipState(world, route, line, timeMs) {
+  const total = Math.max(1e-6, line.total);
+  const duration = clamp(total / 2.0, 4.5, 22); // 单程秒数
+  const seed = ((Math.abs(route.id) * 0.6180339887) % 1);
+  const phase = (((timeMs / 1000) / duration) + seed) % 2;
+  const going = phase <= 1;
+  const back = going ? phase : 2 - phase;
+  const target = back * total;
+  let seg = 0;
+  while (seg < line.dists.length - 2 && line.dists[seg + 1] < target) seg++;
+  const a = line.pts[seg];
+  const b = line.pts[Math.min(line.pts.length - 1, seg + 1)];
+  const span = Math.max(1e-6, line.dists[seg + 1] - line.dists[seg]);
+  const f = clamp((target - line.dists[seg]) / span, 0, 1);
+  const x = a.x + (b.x - a.x) * f;
+  const y = a.y + (b.y - a.y) * f;
+  const dir = going ? 1 : -1;
+  const overallDx = line.pts[line.pts.length - 1].x - line.pts[0].x;
+  const facing = overallDx * dir < 0 ? -1 : 1;
+  return { x, y, facing, seed };
 }
 
 /** 当前地图模式下的某城市代表色 */
@@ -52,6 +108,7 @@ export class Renderer {
     this.world = null;
     this.dpr = 1;
     this.overlay = null;
+    this.seaRouteCache = new WeakMap();
     this.resize();
   }
 
@@ -163,6 +220,7 @@ export class Renderer {
     const vis = camera.visibleTiles();
     const sxOf = (wx) => p0.x + wx * scale;
     const syOf = (wy) => p0.y + wy * scale;
+    const timeMs = now ?? (typeof performance !== 'undefined' ? performance.now() : 0);
 
     let overlay = null;
     if (mode !== 'terrain') {
@@ -218,6 +276,33 @@ export class Renderer {
         ctx.stroke();
       }
       ctx.setLineDash([]);
+    }
+
+    // 海上商船：沿活跃海路往返航行（贸易视图叠加于蓝色航线之上，其他视图亦可见）
+    if (mode !== 'terrain' && scale >= 1.6) {
+      const shipPixel = boatPixelForScale(scale);
+      for (const route of world.routes) {
+        if (!route.active) continue;
+        let line = this.seaRouteCache.get(route);
+        if (line === undefined) {
+          line = buildSeaRouteLine(world, route);
+          this.seaRouteCache.set(route, line);
+        }
+        if (!line) continue;
+        const st = seaShipState(world, route, line, timeMs);
+        const sx = sxOf(st.x);
+        const sy = syOf(st.y);
+        if (sx < -40 || sy < -40 || sx > vw + 40 || sy > vh + 40) continue;
+        const ca = world.getCity(route.a);
+        const shipColor = ca ? (world.getKingdom(ca.kingdomId)?.color || '#c94f45') : '#c94f45';
+        const bob = Math.round(Math.sin(timeMs / 340 + st.seed * 12) * 0.66);
+        drawBoatIcon(ctx, 'merchant', sx, sy, shipPixel, shipColor, {
+          facing: st.facing,
+          bob,
+          wake: true,
+          wakePhase: (timeMs / 520 + st.seed) % 1,
+        });
+      }
     }
 
     // 建筑
@@ -675,7 +760,19 @@ export class Renderer {
         const c = world.getCity(army.targetCityId);
         if (c) angle = Math.atan2(Math.floor(c.center / world.width) + 0.5 - army.y, (c.center % world.width) + 0.5 - army.x);
       }
-      if (scale >= 3.2) {
+      const onSea = isWaterTile(world.map, Math.floor(army.x), Math.floor(army.y));
+      if (onSea) {
+        // 军队渡海：绘制运输船图标，取代陆上军阵/方块标记
+        const facing = Math.cos(angle) < -0.05 ? -1 : 1;
+        const moving = army.state === 'marching';
+        const bob = Math.round(Math.sin(timeMs / 360 + army.id * 1.7) * 0.66);
+        drawBoatIcon(ctx, 'transport', sfx, sfy, boatPixelForScale(scale), color, {
+          facing,
+          bob,
+          wake: moving,
+          wakePhase: (timeMs / 420 + army.id * 0.23) % 1,
+        });
+      } else if (scale >= 3.2) {
         const ring = army.state === 'sieging' && army.targetCityId;
         const offsets = formationOffsets(army.units.length, ring ? 'circle' : (army.formation || 'block'));
         const placed = placeOffsets(offsets, army.x, army.y, ring ? 0 : angle, 0, null);

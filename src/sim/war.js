@@ -262,13 +262,21 @@ export function cedeCity(world, city, toKingdom, opts = {}) {
   return true;
 }
 
-/** 停战议和 */
+/** 停战议和（一方已覆灭时转为灭国结算，不记议和） */
 export function makePeace(world, war, opts = {}) {
   if (!war || !war.active) return;
   const score = war.score || 0;
-  const keepOccupied = opts.keepOccupied ?? (score >= 22);
-  const attackerWon = keepOccupied || score >= 22;
-  const defenderWon = score <= -18 && !keepOccupied;
+  // 一方阵营已无存活国家：此战随灭国而止，所占领土归胜者，不再书写「罢兵言和」
+  const aliveAttackers = war.attackers.filter((id) => world.getKingdom(id)?.alive);
+  const aliveDefenders = war.defenders.filter((id) => world.getKingdom(id)?.alive);
+  const annihilation = aliveAttackers.length === 0 || aliveDefenders.length === 0;
+  const keepOccupied = annihilation ? true : (opts.keepOccupied ?? (score >= 22));
+  const attackerWon = annihilation
+    ? aliveAttackers.length > 0 && aliveDefenders.length === 0
+    : (keepOccupied || score >= 22);
+  const defenderWon = annihilation
+    ? aliveDefenders.length > 0 && aliveAttackers.length === 0
+    : (score <= -18 && !keepOccupied);
   let returned = 0;
   // 同一城可能数度易手：战前归属取本战首次被占记录，当前归属取最后一次记录
   const prewarOwner = new Map();
@@ -295,7 +303,7 @@ export function makePeace(world, war, opts = {}) {
       const city = world.getCity(cityId);
       const preId = prewarOwner.get(cityId);
       const orig = world.getKingdom(preId);
-      if (city && city.alive && orig && city.kingdomId !== orig.id && !opts.silent) {
+      if (city && city.alive && orig && city.kingdomId !== orig.id && !opts.silent && !annihilation) {
         logEvent(world, {
           type: 'war',
           title: '割地求和',
@@ -309,21 +317,31 @@ export function makePeace(world, war, opts = {}) {
   war.active = false;
   war.endYear = world.year;
   war.endMonth = world.month;
+  const annihilationSummary = aliveDefenders.length === 0 && aliveAttackers.length > 0
+    ? '守方覆灭，城归攻方'
+    : aliveAttackers.length === 0 && aliveDefenders.length > 0
+      ? '攻方覆灭，守方得存'
+      : '两败俱伤，战事遂止';
   war.result = {
     keepOccupied,
     attackerWon,
     defenderWon,
     returned,
     score,
-    summary: keepOccupied
-      ? '战胜者保有所占城池'
-      : defenderWon ? '守方转败为胜，失地尽复' : '双方各还所掠，恢复旧界',
+    annihilation,
+    summary: annihilation
+      ? annihilationSummary
+      : keepOccupied
+        ? '战胜者保有所占城池'
+        : defenderWon ? '守方转败为胜，失地尽复' : '双方各还所掠，恢复旧界',
   };
-  // 休战期
-  for (const a of war.attackers) {
-    for (const d of war.defenders) {
-      setTruce(world, a, d, opts.truceYears ?? 2);
-      world.relations[pairKey(a, d)] = Math.min(world.relations[pairKey(a, d)] ?? 0, -22);
+  // 休战期（灭国结算时已无对手，不设休战）
+  if (!annihilation) {
+    for (const a of war.attackers) {
+      for (const d of war.defenders) {
+        setTruce(world, a, d, opts.truceYears ?? 2);
+        world.relations[pairKey(a, d)] = Math.min(world.relations[pairKey(a, d)] ?? 0, -22);
+      }
     }
   }
   // 无其他战事的王国解散征军
@@ -337,26 +355,29 @@ export function makePeace(world, war, opts = {}) {
       }
     }
   }
-  const aNames = war.attackers.map((id) => world.getKingdom(id)?.name).filter(Boolean).join('、');
-  const dNames = war.defenders.map((id) => world.getKingdom(id)?.name).filter(Boolean).join('、');
-  logEvent(world, {
-    type: 'peace',
-    title: '停战议和',
-    text: `${aNames}与${dNames}罢兵言和（${war.name}）：${war.result.summary}。`,
-    refs: { warId: war.id },
-    importance: 2,
-  });
+  // 灭国之战已在城破时记「国家灭亡」，不再追加停战议和
+  if (!annihilation && !opts.silent) {
+    const aNames = war.attackers.map((id) => world.getKingdom(id)?.name).filter(Boolean).join('、');
+    const dNames = war.defenders.map((id) => world.getKingdom(id)?.name).filter(Boolean).join('、');
+    logEvent(world, {
+      type: 'peace',
+      title: '停战议和',
+      text: `${aNames}与${dNames}罢兵言和（${war.name}）：${war.result.summary}。`,
+      refs: { warId: war.id },
+      importance: 2,
+    });
+  }
   world.emit('warEnd', war);
 }
 
-/** 月度战争推进：超时/一方无力再战 → 议和 */
+/** 月度战争推进：超时/一方无力再战 → 议和；一方覆灭 → 灭国结算 */
 export function updateWars(world) {
   for (const war of world.wars) {
     if (!war.active) continue;
     const aliveA = war.attackers.some((id) => world.getKingdom(id)?.alive);
     const aliveD = war.defenders.some((id) => world.getKingdom(id)?.alive);
     if (!aliveA || !aliveD) {
-      makePeace(world, war, { keepOccupied: (war.score || 0) >= 0, silent: true });
+      makePeace(world, war, { keepOccupied: true, silent: true });
       continue;
     }
     const months = Math.max(0, (world.dayIndex - war.startDay) / 30);

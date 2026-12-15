@@ -5,7 +5,7 @@ import { createPerson } from '../src/entities/person.js';
 import { createKingdom } from '../src/entities/kingdom.js';
 import { makeArmy, addUnitToArmy, ensureGarrison } from '../src/sim/armies.js';
 import { disbandArmy, removeArmy } from '../src/sim/battle.js';
-import { declareWar, cedeCity, captureCity, makePeace } from '../src/sim/war.js';
+import { declareWar, cedeCity, captureCity, makePeace, updateWars } from '../src/sim/war.js';
 import {
   updateCityCaptures, findKingdomToJoinAfterCapture, cityTowerPoints,
   CAPTURE_FILL_PER_DAY, CAPTURE_ZONE_RADIUS,
@@ -139,6 +139,54 @@ test('停战议和：数度易手的城市按战前归属归还，不因末次�
   makePeace(w, war, { keepOccupied: false, silent: true });
   assert.equal(c2.kingdomId, k2.id, '恢复战前归属：该城战前本属守方');
   assert.equal(war.active, false);
+});
+
+test('灭国止战：一方覆灭时不记停战议和，战果转为覆灭结算', () => {
+  const w = makeTestWorld({ seed: 42, width: 96, height: 144, bands: 2, years: 6 });
+  const k1 = w.kingdoms.find((k) => k.alive);
+  const k2 = w.kingdoms.find((k) => k.alive && k.id !== k1.id);
+  assert.ok(k1 && k2, '应有两个存活国家');
+  declareWar(w, k1.id, k2.id, 'conquest', { ignoreTruce: true });
+  const war = w.wars[w.wars.length - 1];
+  war.attackers = [k1.id];
+  war.defenders = [k2.id];
+  const k2Cities = k2.cities.map((id) => w.getCity(id)).filter((c) => c && c.alive);
+  assert.ok(k2Cities.length > 0);
+  for (const c of k2Cities) assert.equal(captureCity(w, null, c, { kingdomId: k1.id }), true);
+  assert.equal(k2.alive, false, '失尽城池应亡国');
+  const beforePeace = w.chronicle.filter((e) => e.type === 'peace').length;
+  updateWars(w);
+  assert.equal(war.active, false, '一方覆灭后战事应结束');
+  assert.equal(war.result.annihilation, true);
+  assert.ok(!/罢兵言和|停战议和/.test(war.result.summary), '战果不得写成议和');
+  assert.equal(w.chronicle.filter((e) => e.type === 'peace').length, beforePeace, '灭国后不得追加停战议和事件');
+  assert.equal(w.chronicle.some((e) => /罢兵言和/.test(e.text || '')), false);
+  for (const c of k2Cities) assert.equal(c.kingdomId, k1.id, '故土归于胜者');
+});
+
+test('正常议和仍记停战议和，silent 调用不记事件', () => {
+  const w = makeTestWorld({ seed: 42, width: 96, height: 144, bands: 2, years: 6 });
+  const a = w.kingdoms.find((k) => k.alive);
+  const b = w.kingdoms.find((k) => k.alive && k.id !== a.id);
+  declareWar(w, a.id, b.id, 'conquest', { ignoreTruce: true });
+  const war = w.wars[w.wars.length - 1];
+  war.attackers = [a.id];
+  war.defenders = [b.id];
+  const before = w.chronicle.filter((e) => e.type === 'peace').length;
+  makePeace(w, war, { keepOccupied: false });
+  assert.equal(w.chronicle.filter((e) => e.type === 'peace').length, before + 1);
+  const ev = w.chronicle.filter((e) => e.type === 'peace').pop();
+  assert.equal(ev.title, '停战议和');
+  assert.ok(/罢兵言和/.test(ev.text));
+  assert.equal(war.result.annihilation, false);
+  // silent 调用（测试/内部结算）不写议和事件
+  const war2 = declareWar(w, a.id, b.id, 'conquest', { ignoreTruce: true, silentLog: true });
+  assert.ok(war2);
+  war2.attackers = [a.id];
+  war2.defenders = [b.id];
+  const count2 = w.chronicle.filter((e) => e.type === 'peace').length;
+  makePeace(w, war2, { keepOccupied: false, silent: true });
+  assert.equal(w.chronicle.filter((e) => e.type === 'peace').length, count2);
 });
 
 // ---------------- 叛乱密谋 ----------------
