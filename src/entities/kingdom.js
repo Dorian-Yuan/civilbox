@@ -129,7 +129,7 @@ export function crownKing(world, kingdom, person, opts = {}) {
       }
       if (clan) makeRoyalClan(world, clan, kingdom, { silent: true });
     } else if (person.clanId !== clan.id) {
-      addToClan(world, clan, person);
+      addToClan(world, clan, person, { force: true });
     }
   }
   return person;

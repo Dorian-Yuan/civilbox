@@ -16,7 +16,7 @@ import {
   setBuildingPolicy, buildingPolicySummary, autoTargetCount, desiredBuildingCount, upgradeMode, maxAllowedLevel,
 } from '../sim/building_ai.js';
 import { makePeace } from '../sim/war.js';
-import { foundClan, addToClan } from '../entities/clan.js';
+import { foundClan, addToClan, getClanMaxMembers } from '../entities/clan.js';
 import { personDetail, notables, allKingdoms, allCities, allClans } from '../history/shiji.js';
 import {
   listSaves, saveGame, loadGame, deleteSave, saveAutosave, exportWorld, importWorld,
@@ -942,7 +942,7 @@ export class App {
           const cl = w.getClan(d.clan);
           const p = w.getPerson(d.person);
           ok = cl && p ? G.godAddToClan(w, cl, p) : false;
-          msg = ok ? `${p.name} 归入 ${cl.name}` : '入族失败';
+          msg = ok ? `${p.name} 归入 ${cl.name}` : (cl && cl.members.length >= getClanMaxMembers(cl) ? `${cl.name}已满（上限${getClanMaxMembers(cl)}人）` : '入族失败');
           break;
         }
         case 'setClanSuccessionLaw': {

@@ -2,7 +2,7 @@
 // 个体记录完整（姓名/属性/天赋/家族），但逐月以聚合速率驱动，避免逐人 AI 开销
 import { createPerson, baseLifespan } from '../entities/person.js';
 import { killPerson } from './lifecycle.js';
-import { addToClan } from '../entities/clan.js';
+import { addToClan, getClanMaxMembers } from '../entities/clan.js';
 import { cityBuildingEffects, kingdomTechEffects } from './economy.js';
 import { clamp } from '../core/util.js';
 
@@ -85,12 +85,21 @@ export function updateDemography(world) {
           const mClanRaw = mother?.clanId ? world.getClan(mother.clanId) : null;
           const fClan = fClanRaw && fClanRaw.alive ? fClanRaw : null;
           const mClan = mClanRaw && mClanRaw.alive ? mClanRaw : null;
+          // 家族人数有限（参考原版）：只从尚有空额的父母家族中抽签/继承；皆满则不加入家族
+          const hasRoom = (cl) => !!(cl && cl.alive && cl.members.length < getClanMaxMembers(cl));
           let birthClan = null;
           if (fClan && mClan) {
-            if (fClan.id === mClan.id) birthClan = fClan;
-            else birthClan = world.rng.chance(0.5) ? fClan : mClan;
+            if (fClan.id === mClan.id) birthClan = hasRoom(fClan) ? fClan : null;
+            else {
+              const fRoom = hasRoom(fClan);
+              const mRoom = hasRoom(mClan);
+              if (fRoom && mRoom) birthClan = world.rng.chance(0.5) ? fClan : mClan;
+              else if (fRoom) birthClan = fClan;
+              else if (mRoom) birthClan = mClan;
+            }
           } else {
-            birthClan = fClan || mClan || null;
+            const only = fClan || mClan;
+            birthClan = hasRoom(only) ? only : null;
           }
           const birthSurname = birthClan ? birthClan.surname : (father?.surname || mother?.surname || null);
           const child = createPerson(world, {
@@ -117,11 +126,9 @@ export function updateDemography(world) {
             }
             if (!mother.spouseId && father) mother.spouseId = father.id;
           }
-          // 家族延续：父母有家族的子女必入抽签所选家族并随族姓
+          // 家族延续：入抽签所选家族（受成员上限约束）；血脉遗传仅在入族后生效
           const clan = birthClan;
-          if (clan && clan.alive) {
-            addToClan(world, clan, child, { silent: true });
-            // 血脉遗传：开启后子嗣必承父母之一的天赋
+          if (clan && clan.alive && addToClan(world, clan, child, { silent: true })) {
             if (clan.bloodline) {
               const pool = [...new Set([...(father?.talents || []), ...(mother?.talents || [])])].filter((t) => !child.talents.includes(t));
               if (pool.length) child.talents.push(world.rng.pick(pool));

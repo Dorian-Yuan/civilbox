@@ -1,6 +1,43 @@
 // 家族（氏族/家族）：姓氏、成员、族长、皇族、历史
 import { genClanName } from '../data/naming.js';
 import { logEvent } from '../sim/events.js';
+import { clamp } from '../core/util.js';
+
+// 参考 WorldBox 原版 Clan：基础上限 10 人，家族每升 1 级上限 +2/+2/+2/+4（最高 5 级共 20 人）
+export const CLAN_BASE_MAX_MEMBERS = 10;
+export const CLAN_MAX_LEVEL = 5;
+export const CLAN_MONTHS_PER_LEVEL = 300;
+const CLAN_LEVEL_MEMBER_BONUS = [0, 2, 4, 6, 10];
+
+export function getClanLevel(clan) {
+  return clamp(Math.floor(clan?.level || 1), 1, CLAN_MAX_LEVEL);
+}
+
+export function getClanMaxMembers(clan) {
+  return CLAN_BASE_MAX_MEMBERS + (CLAN_LEVEL_MEMBER_BONUS[getClanLevel(clan) - 1] || 0);
+}
+
+export function updateClans(world) {
+  for (const clan of world.clans) {
+    if (!clan.alive) continue;
+    if (!clan.level) clan.level = 1;
+    if (clan.experience == null) clan.experience = 0;
+    const lvl = getClanLevel(clan);
+    if (lvl >= CLAN_MAX_LEVEL) { clan.level = CLAN_MAX_LEVEL; continue; }
+    clan.experience++;
+    if (clan.experience >= CLAN_MONTHS_PER_LEVEL * lvl) {
+      clan.experience = 0;
+      clan.level = lvl + 1;
+      logEvent(world, {
+        type: 'clan',
+        title: '家族兴旺',
+        text: `${clan.name}门庭日盛，晋为第${clan.level}等家族（族员上限${getClanMaxMembers(clan)}人）。`,
+        refs: { clanId: clan.id },
+        importance: 1,
+      });
+    }
+  }
+}
 
 export function foundClan(world, founder, city, opts = {}) {
   if (!founder) return null;
@@ -21,6 +58,7 @@ export function foundClan(world, founder, city, opts = {}) {
     members: [founder.id],
     royal: false,
     level: 1,
+    experience: 0,
     foundedYear: world.year,
     alive: true,
     endedYear: null,
@@ -40,12 +78,12 @@ export function foundClan(world, founder, city, opts = {}) {
   // 参考原版家族建立：族长同姓子嗣随父/母入族，形成血缘家族
   let kin = 0;
   for (const p of world.people) {
+    if (clan.members.length >= getClanMaxMembers(clan)) break;
     if (kin >= 12) break;
     if (!p.alive || p.clanId || p.id === founder.id) continue;
     if (p.surname !== founder.surname) continue;
     if ((p.fatherId && p.fatherId === founder.id) || (p.motherId && p.motherId === founder.id)) {
-      addToClan(world, clan, p, { silent: true });
-      kin++;
+      if (addToClan(world, clan, p, { silent: true })) kin++;
     }
   }
   if (!opts.silent) {
@@ -63,6 +101,8 @@ export function foundClan(world, founder, city, opts = {}) {
 export function addToClan(world, clan, person, opts = {}) {
   if (!clan || !person || !clan.alive) return false;
   if (person.clanId === clan.id) return true;
+  // 参考原版 addUnit：家族人数达到上限后不再接纳新成员（君主入皇族等可用 force 例外）
+  if (!opts.force && clan.members.length >= getClanMaxMembers(clan)) return false;
   if (person.clanId) removeFromClan(world, person, { silent: true });
   person.clanId = clan.id;
   person.notable = true;
@@ -73,7 +113,6 @@ export function addToClan(world, clan, person, opts = {}) {
   }
   if (!clan.members.includes(person.id)) clan.members.push(person.id);
   clan.history.peakMembers = Math.max(clan.history.peakMembers, clan.members.length);
-  if (clan.members.length > 40) clan.level = Math.min(5, 1 + Math.floor((clan.members.length - 10) / 10));
   return true;
 }
 

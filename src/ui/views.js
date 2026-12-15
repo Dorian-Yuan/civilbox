@@ -15,6 +15,7 @@ import {
   clanDetail, cityLords, clanChiefs, tradeRoutesOfKingdom,
 } from '../history/shiji.js';
 import { kingdomPop, kingdomArea } from '../entities/kingdom.js';
+import { getClanMaxMembers } from '../entities/clan.js';
 import { cityBuildingEffects, kingdomTechEffects } from '../sim/economy.js';
 import { techPointsForKingdom } from '../sim/research.js';
 import { autoTargetCount, desiredBuildingCount, upgradeMode, maxAllowedLevel, buildingUpgradeCost } from '../sim/building_ai.js';
@@ -574,7 +575,7 @@ export function renderPeoplePanel(app) {
           return `<button class="row" data-action="open" data-kind="clan" data-id="${cl.id}">
             <span class="avatar avatar-sm" style="background:${cl.royal ? '#c9973c' : '#7a63b8'}">${esc((cl.surname || '族').slice(0, 1))}</span>
             <div class="row-main"><div class="row-title">${esc(cl.name)} ${cl.royal ? '<span class="badge badge-gold">皇族</span>' : ''}</div>
-            <div class="row-sub">${chief ? '族长 ' + esc(chief.name) + ' · ' : ''}${cl.members.length}人 · 第${cl.foundedYear}年立</div></div>
+            <div class="row-sub">${chief ? '族长 ' + esc(chief.name) + ' · ' : ''}${cl.members.length}/${getClanMaxMembers(cl)}人 · 第${cl.foundedYear}年立</div></div>
             <span class="row-chevron">${icon('chevron')}</span>
           </button>`;
         }).join('') : `<div class="empty">未找到家族</div>`}
@@ -1147,7 +1148,7 @@ function renderClanSheet(app, sheet) {
   };
   const body = `
     <div class="stat-grid cols-4">
-      <div class="stat"><div class="stat-value">${aliveMembers}</div><div class="stat-label">在世成员</div></div>
+      <div class="stat"><div class="stat-value">${aliveMembers}/${getClanMaxMembers(clan)}</div><div class="stat-label">在世成员</div></div>
       <div class="stat"><div class="stat-value">${archivedMembers}</div><div class="stat-label">历代故人</div></div>
       <div class="stat"><div class="stat-value">${clan.level || 1}</div><div class="stat-label">家族等级</div></div>
       <div class="stat"><div class="stat-value">${w.year - clan.foundedYear}</div><div class="stat-label">传承年数</div></div>

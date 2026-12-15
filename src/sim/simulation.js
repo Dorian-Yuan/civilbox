@@ -14,6 +14,7 @@ import { updateWars } from './war.js';
 import { updateKingdomAI } from './kingdom_ai.js';
 import { checkStageEvolution } from './stages.js';
 import { refreshEra, finalizeReign } from './succession.js';
+import { updateClans } from '../entities/clan.js';
 import { kingdomPop } from '../entities/kingdom.js';
 import { citiesOfKingdom } from '../entities/city.js';
 import { logEvent } from './events.js';
@@ -47,6 +48,7 @@ export function runMonthly(world) {
   updateEconomy(world);
   updateKingdomEconomy(world);
   updateDemography(world);
+  updateClans(world);
   for (const city of world.cities.slice()) {
     if (city.alive) updateCityConstruction(world, city);
   }

@@ -7,7 +7,8 @@ import { landComponents, isWalkableAt } from '../src/world/map_ops.js';
 import { worldOverview, rankings, chronicle, notables, allKingdoms } from '../src/history/shiji.js';
 import { exportWorld, importWorld, saveGame, loadGame, listSaves, deleteSave } from '../src/save/persistence.js';
 import { makeTestWorld, pickLandSpots } from './helpers.mjs';
-import { addToClan } from '../src/entities/clan.js';
+import { addToClan, foundClan, getClanMaxMembers, updateClans } from '../src/entities/clan.js';
+import { createPerson } from '../src/entities/person.js';
 import { splitInheritTechs, techPointsForKingdom, theoreticalMaxMonthlyResearch } from '../src/sim/research.js';
 import { TECHS, totalTechCost } from '../src/data/techs.js';
 
@@ -78,6 +79,37 @@ test('科技节奏：理论最快约 2000 年研完全部科技，分裂国家�
   }
 });
 
+test('家族人数上限参考原版：基础 10 人，随家族等级提升至 20 人，满员不再纳新', () => {
+  const w = World.create({ templateId: 'small', width: 96, height: 120, seed: 3 });
+  const founder = createPerson(w, { ageYears: 30, surname: '赵' });
+  const clan = foundClan(w, founder, null, { silent: true });
+  assert.equal(getClanMaxMembers(clan), 10);
+  let accepted = 0;
+  for (let i = 0; i < 14; i++) {
+    const p = createPerson(w, { ageYears: 20 });
+    if (addToClan(w, clan, p, { silent: true })) accepted++;
+  }
+  assert.equal(accepted, 9, '基础容量下除开族者外只能再纳 9 人');
+  assert.equal(clan.members.length, 10);
+  // 所有成员随族姓
+  for (const id of clan.members) assert.equal(w.getPerson(id).surname, clan.surname);
+  // 300 个月升 2 级 → 上限 12
+  for (let i = 0; i < 300; i++) updateClans(w);
+  assert.equal(clan.level, 2);
+  assert.equal(getClanMaxMembers(clan), 12);
+  const extra1 = createPerson(w, { ageYears: 20 });
+  const extra2 = createPerson(w, { ageYears: 20 });
+  const extra3 = createPerson(w, { ageYears: 20 });
+  assert.equal(addToClan(w, clan, extra1, { silent: true }), true);
+  assert.equal(addToClan(w, clan, extra2, { silent: true }), true);
+  assert.equal(addToClan(w, clan, extra3, { silent: true }), false, '满员后拒绝入族');
+  assert.equal(clan.members.length, 12);
+  // 升至满级 5 级后上限 20
+  for (let i = 0; i < 300 + 600 + 900 + 1200; i++) updateClans(w);
+  assert.equal(clan.level, 5);
+  assert.equal(getClanMaxMembers(clan), 20);
+});
+
 test('家族姓氏一致：入族随族姓，子嗣在父母家族间抽签随姓', () => {
   const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 5, years: 40 });
   for (const p of w.people) {
@@ -103,14 +135,18 @@ test('家族姓氏一致：入族随族姓，子嗣在父母家族间抽签随�
     checked++;
   }
   assert.ok(checked > 0, '应能抽检到父母皆有家族的子嗣');
-  // 不同姓者入族后随族姓
-  const founder = w.people.find((p) => p.alive && p.clanId && p.age >= 25);
-  assert.ok(founder);
-  const cl = w.getClan(founder.clanId);
-  const outsider = w.people.find((p) => p.alive && !p.clanId && p.surname !== cl.surname);
-  if (outsider) {
+  // 不同姓者入族后随族姓（选择未满员的家族）
+  let cl = null;
+  let outsider = null;
+  for (const c of w.clans) {
+    if (!c.alive || c.members.length >= getClanMaxMembers(c)) continue;
+    const cand = w.people.find((p) => p.alive && !p.clanId && p.surname !== c.surname);
+    if (cand) { cl = c; outsider = cand; break; }
+  }
+  assert.ok(cl && outsider, '应存在未满员家族与不同姓的族外之人');
+  if (cl && outsider) {
     const given = outsider.given;
-    addToClan(w, cl, outsider, { silent: true });
+    assert.equal(addToClan(w, cl, outsider, { silent: true }), true);
     assert.equal(outsider.surname, cl.surname);
     assert.equal(outsider.name, `${cl.surname}${given}`);
   }
