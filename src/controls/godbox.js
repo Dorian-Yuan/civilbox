@@ -11,7 +11,7 @@ import {
 import { foundClan, addToClan, makeRoyalClan, pickClanChief } from '../entities/clan.js';
 import {
   installRuler, assignRulerByGod, assignLordByGod, assignLord, chooseLord, chooseSuccessor,
-  designateHeir, startReign, assignLord as relabelLord,
+  designateHeir, startReign, ensureCityLord, ensureKingdomLeadership, assignLord as relabelLord,
 } from '../sim/succession.js';
 import { cedeCity, makePeace, setTruce, captureCity } from '../sim/war.js';
 import { formAlliance, joinAlliance, dissolveAlliance, setVassal, releaseVassal } from '../sim/diplomacy.js';
@@ -141,8 +141,7 @@ export function godSplitCity(world, city) {
     p.cityId = newCity.id;
     newCity.pop = (newCity.pop || 0) + 1;
   }
-  const lord = chooseLord(world, newCity);
-  if (lord) assignLord(world, newCity, lord, { silent: true });
+  ensureCityLord(world, newCity);
   godEvent(world, '一城为二', `${city.name}析为二城，新城名曰${newCity.name}，仍属${kingdom.name}。`, { cityId: newCity.id, kingdomId: kingdom.id }, 2);
   return newCity;
 }
@@ -210,7 +209,7 @@ export function godFoundCity(world, tileIndex, kingdomId = null) {
     installRuler(world, kingdom, founder, { forceRoyal: true, newEra: true });
     foundClan(world, founder, city, { silent: true });
   }
-  if (!city.lordId) assignLord(world, city, founder, { silent: true });
+  ensureCityLord(world, city);
   godEvent(world, '神意筑城', `${founder.name}奉神意于${city.name}筑城而居${kingdom.cities.length === 1 ? `，${kingdom.name}始立` : `，仍奉${kingdom.name}`}。`, { cityId: city.id, kingdomId: kingdom.id }, 2);
   return { kingdom, city };
 }
@@ -237,7 +236,7 @@ export function godColonize(world, fromCity, tileIndex) {
     p.cityId = city.id;
     city.pop = (city.pop || 0) + 1;
   }
-  assignLord(world, city, founder, { silent: true });
+  ensureCityLord(world, city);
   godEvent(world, '神意拓荒', `${founder.name}率${movers.length}户自${fromCity.name}迁于${city.name}，另辟新邑。`, { cityId: city.id, kingdomId: kingdom.id }, 1);
   return city;
 }
@@ -245,13 +244,11 @@ export function godColonize(world, fromCity, tileIndex) {
 // ---------------- 家族与王位 ----------------
 
 export function godAssignKing(world, kingdom, person) {
-  assignRulerByGod(world, kingdom, person);
-  return true;
+  return assignRulerByGod(world, kingdom, person);
 }
 
 export function godAssignLord(world, city, person) {
-  assignLordByGod(world, city, person);
-  return true;
+  return assignLordByGod(world, city, person);
 }
 
 export function godDesignateHeir(world, kingdom, person, clear = false) {
@@ -472,6 +469,7 @@ export function godSetKingdomStage(world, kingdom, stage) {
         installRuler(world, kingdom, ruler, { forceRoyal: true, newEra: !kingdom.eraBase });
       } else {
         startReign(world, kingdom, ruler);
+        ensureKingdomLeadership(world, kingdom);
       }
     }
   }

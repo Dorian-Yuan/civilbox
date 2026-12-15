@@ -1,11 +1,14 @@
-// 城市 AI：边界扩张、殖民建城
+// 城市 AI：边界扩张、原版式殖民建城与迁徙、忠诚度
 import { STAGE_DEFS } from '../data/stages.js';
 import { claimTile, foundCity, citiesOfKingdom } from '../entities/city.js';
-import { assignLord, chooseLord } from './succession.js';
+import { assignLord, chooseLord, ensureCityLord } from './succession.js';
+import { isAtWar } from './war.js';
 import { findPath } from '../world/pathfinding.js';
 import { isWalkableAt, forNeighbors4, forNeighbors8 } from '../world/map_ops.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
+import { cityBuildingEffects } from './economy.js';
+import { computeGoodCitySites, findColonySiteForCity, areOnSameLandmass } from './city_sites.js';
 
 const MAX_CITIES = { tribe: 2, city: 3, kingdom: 5, empire: 8 };
 
@@ -13,7 +16,7 @@ export function maxCitiesFor(kingdom) {
   return MAX_CITIES[kingdom.stage] || 2;
 }
 
-/** 每月边界扩张 */
+/** 月度边界扩张 */
 export function updateCityTerritory(world) {
   const map = world.map;
   const expansionLaw = world.raceLaws?.expansion ?? 1;
@@ -114,127 +117,133 @@ export function updateCityLoyalty(world) {
   }
 }
 
-function cityCenterSet(world) {
-  const set = new Set();
-  for (const c of world.cities) if (c.alive) set.add(c.center);
-  return set;
+// ---------------- 原版式建城与迁徙 ----------------
+
+export function cityHousingTotal(city) {
+  return Math.floor(cityBuildingEffects(city).housing || 0);
 }
 
-function findColonySite(world, city) {
-  const map = world.map;
-  const cx = city.center % map.width;
-  const cy = Math.floor(city.center / map.width);
-  const w = map.width;
-  const h = map.height;
-  const occupiedCenters = cityCenterSet(world);
-  let best = -1;
-  let bestScore = -Infinity;
-  const minR = 6;
-  const maxR = Math.min(18, Math.max(10, Math.sqrt(w * h) * 0.11));
-  // 随机采样候选点
-  for (let tries = 0; tries < 120; tries++) {
-    const ang = world.rng.range(0, Math.PI * 2);
-    const r = world.rng.range(minR, maxR);
-    const x = Math.round(cx + Math.cos(ang) * r);
-    const y = Math.round(cy + Math.sin(ang) * r);
-    if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) continue;
-    const i = y * w + x;
-    if (map.owner[i] !== -1) continue;
-    if (!isWalkableAt(map, i)) continue;
-    const m = map.main[i];
-    if (m !== 4 && m !== 5) continue;
-    let tooClose = false;
-    for (const c of occupiedCenters) {
-      const ox = c % w;
-      const oy = Math.floor(c / w);
-      if (Math.hypot(ox - x, oy - y) < 6) { tooClose = true; break; }
-    }
-    if (tooClose) continue;
-    // 周边可建格数量与海岸加分
-    let land = 0;
-    let freeLand = 0;
-    let water = 0;
-    let blocked = 0;
-    for (let dy = -2; dy <= 2; dy++) {
-      for (let dx = -2; dx <= 2; dx++) {
-        const nx = x + dx;
-        const ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= w || ny >= h) { blocked++; continue; }
-        const j = ny * w + nx;
-        const mj = map.main[j];
-        if (mj === 4 || mj === 5) { land++; if (map.owner[j] === -1) freeLand++; }
-        else if (mj <= 2) water++;
-        else if (mj === 7) blocked++;
-      }
-    }
-    if (land < 10 || freeLand < 9 || blocked > 12) continue;
-    const score = freeLand + Math.min(water, 4) * 0.8 + (map.trees[i] ? 1 : 0) + world.rng.next() * 2;
-    if (score > bestScore) {
-      bestScore = score;
-      best = i;
-    }
-  }
-  return best;
+/**
+ * 原版 City.needSettlers：立城不足 5 年，或人口不足 22 且不是「屋多无人」的畸形空城，便需要移民迁入。
+ */
+export function cityNeedsSettlers(world, city) {
+  if (!city || !city.alive) return false;
+  const age = world.year - (city.foundedYear ?? world.year);
+  if (age < 5) return true;
+  const pop = city.pop || 0;
+  if (pop >= 22) return false;
+  const housing = cityHousingTotal(city);
+  const houses = city.buildings.filter((b) => b.type === 'house').length;
+  const houseLimit = Math.max(3, Math.floor((city.tiles?.length || 0) / 24));
+  if (pop < 22 && housing <= pop && age > 10 && houses >= houseLimit && houses > 2) return false;
+  return true;
 }
 
-/** 殖民建城（月内概率触发） */
-export function tryColonize(world, city) {
-  const kingdom = world.getKingdom(city.kingdomId);
+/** 城市能否派出移民/殖民队：原版要求无战事、人口 > 30、立城 >= 5 年（needSettlers 为假），且不是被围困状态 */
+function canSendSettlers(world, city, kingdom) {
   if (!kingdom || !kingdom.alive) return false;
-  if (city.pop < 150) return false;
-  const aliveCities = citiesOfKingdom(world, kingdom);
-  if (aliveCities.length >= maxCitiesFor(kingdom)) return false;
-  // 人口拥挤或足够多时才分出新城
-  const housing = 28 + city.buildings.filter((b) => b.type === 'house').reduce((s, b) => s + [0, 14, 26, 46][Math.min(3, b.level)], 0);
-  if (city.pop < 190 && city.pop < housing * 0.92) return false;
-  if (!world.rng.chance(0.22 * (world.raceLaws?.expansion ?? 1))) return false;
-  const site = findColonySite(world, city);
-  if (site < 0) return false;
-  // 需与母城陆路相连（或有航海可渡海）
-  const effHasSea = (kingdom.techs || []).includes('sailing');
-  const path = findPath(world.map, city.center, site, { allowSea: effHasSea, maxCost: effHasSea ? 60 : 26, maxExpand: 6000 });
-  if (!path) return false;
+  if (isAtWar(world, kingdom.id)) return false;
+  if ((world.year - (city.foundedYear ?? world.year)) < 5) return false;
+  if ((city.pop || 0) <= 30) return false;
+  if (city.captureTicks > 0 || city.beingCapturedBy) return false;
+  return true;
+}
 
-  // 挑选迁徙居民
-  const movers = [];
-  const targetCount = Math.min(26, Math.max(16, Math.floor(city.pop * 0.14)));
+function canReachSettlement(world, fromCity, toCity, kingdom) {
+  if (areOnSameLandmass(world, fromCity.center, toCity.center)) return true;
+  if (!(kingdom.techs || []).includes('sailing')) return false;
+  const path = findPath(world.map, fromCity.center, toCity.center, { allowSea: true, maxCost: 140, maxExpand: 12000 });
+  return !!path;
+}
+
+function pickSettlers(world, city, count) {
+  if (count <= 0) return [];
+  const pool = [];
   for (const p of world.people) {
     if (!p.alive || p.cityId !== city.id) continue;
-    if (['king', 'lord', 'heir', 'soldier', 'general'].includes(p.role)) continue;
+    if (p.age < 16 || p.age > 60) continue;
     if (p.armyId) continue;
-    if (p.age < 14 && world.rng.chance(0.55)) continue; // 部分家庭带孩童
-    movers.push(p);
-    if (movers.length >= targetCount) break;
+    if (['king', 'lord', 'heir', 'general', 'soldier'].includes(p.role)) continue;
+    pool.push(p);
   }
-  if (movers.length < 10) return false;
+  world.rng.shuffle(pool);
+  return pool.slice(0, Math.min(count, pool.length));
+}
 
+function moveSettlers(world, movers, targetCity) {
+  for (const p of movers) {
+    const old = p.cityId ? world.getCity(p.cityId) : null;
+    if (old && old.alive && old.id !== targetCity.id) old.pop = Math.max(0, (old.pop || 1) - 1);
+    p.cityId = targetCity.id;
+    p.kingdomId = targetCity.kingdomId;
+    if (old?.id !== targetCity.id) targetCity.pop = (targetCity.pop || 0) + 1;
+  }
+}
+
+/**
+ * 月度殖民/迁徙尝试（对应 CityBehCheckSettleTarget + CityBehCheckCitizenTasks 的 settler 逻辑）。
+ * 返回 { migrated?, target, count } 或 { founded, city, count } 或 null。
+ */
+export function tryColonize(world, city, sites = null) {
+  const kingdom = world.getKingdom(city.kingdomId);
+  if (!kingdom || !kingdom.alive) return null;
+  if (!canSendSettlers(world, city, kingdom)) return null;
+
+  // 1) 同国缺人城市优先迁入（原版 findCityForMigration）：每批最多 7 名成年移民
+  const liveCities = citiesOfKingdom(world, kingdom).filter((c) => c.id !== city.id);
+  const needy = liveCities.filter((c) => cityNeedsSettlers(world, c) && canReachSettlement(world, city, c, kingdom));
+  if (needy.length) {
+    const target = world.rng.pick(needy);
+    const maxSend = Math.min(7, Math.max(0, (city.pop || 0) - 22));
+    if (maxSend > 0) {
+      const movers = pickSettlers(world, city, maxSend);
+      if (movers.length) {
+        moveSettlers(world, movers, target);
+        target.settleCooldown = (target.settleCooldown || 0);
+        city.settleCooldown = world.rng.int(2, 5);
+        ensureCityLord(world, target);
+        return { migrated: true, target, count: movers.length };
+      }
+    }
+  }
+
+  // 2) 新建城市：受国家城数上限与原版选址规则约束
+  if (citiesOfKingdom(world, kingdom).length >= maxCitiesFor(kingdom)) return null;
+  const site = findColonySiteForCity(world, city, sites, kingdom);
+  if (!site) return null;
+  const movers = pickSettlers(world, city, 7);
+  if (!movers.length) return null;
   const founder = movers.find((p) => p.age >= 18 && p.age <= 58) || movers[0];
   const newCity = foundCity(world, {
     kingdom,
-    center: site,
+    center: site.center,
     founderName: founder.name,
     radius: 2,
   });
-  // 迁移居民
-  for (const p of movers) {
-    const old = world.getCity(p.cityId);
-    if (old && old.alive) old.pop = Math.max(0, (old.pop || 1) - 1);
-    p.cityId = newCity.id;
-    p.kingdomId = kingdom.id;
-    newCity.pop = (newCity.pop || 0) + 1;
-  }
-  // 携带部分物资
-  newCity.resources.food += Math.min(60, Math.floor((city.resources.food || 0) * 0.2));
-  newCity.resources.wood += Math.min(60, Math.floor((city.resources.wood || 0) * 0.25));
-  newCity.resources.stone += Math.min(30, Math.floor((city.resources.stone || 0) * 0.2));
-  city.resources.food = Math.max(0, (city.resources.food || 0) - Math.min(60, Math.floor((city.resources.food || 0) * 0.2)));
-  city.resources.wood = Math.max(0, (city.resources.wood || 0) - Math.min(60, Math.floor((city.resources.wood || 0) * 0.25)));
-  city.resources.stone = Math.max(0, (city.resources.stone || 0) - Math.min(30, Math.floor((city.resources.stone || 0) * 0.2)));
+  // 携带少量物资（不超过母城 15~20% 且设上限）
+  const carry = (key, ratio, cap) => {
+    const amount = Math.min(cap, Math.floor((city.resources[key] || 0) * ratio));
+    if (amount > 0) {
+      city.resources[key] = Math.max(0, (city.resources[key] || 0) - amount);
+      newCity.resources[key] = (newCity.resources[key] || 0) + amount;
+    }
+  };
+  carry('food', 0.15, 40);
+  carry('wood', 0.2, 30);
+  carry('stone', 0.1, 20);
+  moveSettlers(world, movers, newCity);
 
-  // 城主：从迁徙者中选贤
-  founder.notable = true;
-  assignLord(world, newCity, founder, { silent: true });
-  if (!kingdom.cities.includes(newCity.id)) kingdom.cities.push(newCity.id);
+  // 新城安顿期（原版 settlerTargetTimer 100~400 世界时 ≈ 20~80 月，取较紧凑的 10~24 月）
+  newCity.settleCooldown = world.rng.int(10, 24);
+  // 原版 CityBehCheckLeader：城中至少 3 人方可立城主，优先皇族，无皇族才提拔平民开族
+  let lord = null;
+  if ((newCity.pop || 0) >= 3) {
+    const cand = chooseLord(world, newCity);
+    if (cand) {
+      assignLord(world, newCity, cand, { silent: true });
+      lord = cand;
+    }
+  }
   logEvent(world, {
     type: 'founding',
     title: '殖民建城',
@@ -243,12 +252,21 @@ export function tryColonize(world, city) {
     importance: 1,
   });
   if (kingdom.reign) kingdom.reign.coloniesFounded = (kingdom.reign.coloniesFounded || 0) + 1;
-  return true;
+  return { founded: true, city: newCity, lord, count: movers.length };
 }
 
 export function updateCityAI(world) {
-  for (const city of world.cities) {
+  let sites = computeGoodCitySites(world);
+  for (const city of world.cities.slice()) {
     if (!city.alive) continue;
-    tryColonize(world, city);
+    if (city.settleCooldown == null) city.settleCooldown = world.rng.int(0, 6);
+    if (city.settleCooldown > 0) {
+      city.settleCooldown--;
+      continue;
+    }
+    const res = tryColonize(world, city, sites);
+    if (res?.founded) {
+      sites = computeGoodCitySites(world);
+    }
   }
 }

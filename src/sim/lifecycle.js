@@ -1,6 +1,6 @@
 // 人物生命周期：死亡、归档、移除记录，并触发王位/城主继承
 import { removeFromClan } from '../entities/clan.js';
-import { handleRulerDeath, handleLordDeath } from './succession.js';
+import { handleRulerDeath, handleLordDeath, handleGeneralDeath } from './succession.js';
 
 /** 归档显赫者（供家族谱系与历史查询） */
 export function archivePerson(world, p) {
@@ -74,6 +74,9 @@ export function killPerson(world, p, cause = '病逝', opts = {}) {
     }
     if (city && city.alive && city.lordId === p.id) {
       handleLordDeath(world, city, p, cause);
+    }
+    if (city && city.alive && city.generalId === p.id) {
+      handleGeneralDeath(world, city, p, cause);
     }
   }
   world.emit('personDied', p);

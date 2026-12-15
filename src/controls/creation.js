@@ -1,12 +1,11 @@
 // 创世撒人：在选定地点放下一支人类迁徙队伍，稍后择地筑城，文明自此诞生
 import { createPerson } from '../entities/person.js';
 import { createKingdom } from '../entities/kingdom.js';
-import { foundCity, claimTile } from '../entities/city.js';
-import { installRuler, assignLord } from '../sim/succession.js';
-import { foundClan } from '../entities/clan.js';
+import { foundCity } from '../entities/city.js';
+import { installRuler } from '../sim/succession.js';
 import { logEvent } from '../sim/events.js';
-import { isWalkableAt, forNeighbors4 } from '../world/map_ops.js';
-import { TILE } from '../core/constants.js';
+import { isWalkableAt } from '../world/map_ops.js';
+import { findCitySiteForInitialBand } from '../sim/city_sites.js';
 
 export function nearestWalkableTile(world, tileIndex, maxRadius = 8) {
   const map = world.map;
@@ -29,58 +28,6 @@ export function nearestWalkableTile(world, tileIndex, maxRadius = 8) {
   return best;
 }
 
-function chooseSettleSite(world, centerTile) {
-  const map = world.map;
-  const w = map.width;
-  const h = map.height;
-  const cx = centerTile % w;
-  const cy = Math.floor(centerTile / w);
-  const centers = world.cities.filter((c) => c.alive).map((c) => c.center);
-  let best = -1;
-  let bestScore = -Infinity;
-  for (let r = 0; r <= 5; r++) {
-    for (let dy = -r; dy <= r; dy++) {
-      for (let dx = -r; dx <= r; dx++) {
-        if (Math.abs(dx) + Math.abs(dy) > r) continue;
-        const x = cx + dx;
-        const y = cy + dy;
-        if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue;
-        const i = y * w + x;
-        if (map.owner[i] !== -1) continue;
-        if (!isWalkableAt(map, i)) continue;
-        const m = map.main[i];
-        if (m !== TILE.SOIL_LOW && m !== TILE.SOIL_HIGH) continue;
-        let tooClose = false;
-        for (const c of centers) {
-          const ox = c % w;
-          const oy = Math.floor(c / w);
-          if (Math.hypot(ox - x, oy - y) < 4.5) { tooClose = true; break; }
-        }
-        if (tooClose) continue;
-        let land = 0;
-        let water = 0;
-        for (let ddy = -2; ddy <= 2; ddy++) {
-          for (let ddx = -2; ddx <= 2; ddx++) {
-            const nx = x + ddx;
-            const ny = y + ddy;
-            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-            const mj = map.main[ny * w + nx];
-            if (mj === 4 || mj === 5) land++;
-            else if (mj <= 2) water++;
-          }
-        }
-        const score = land + Math.min(water, 4) * 0.6 - r * 0.7 + world.rng.next() * 1.5;
-        if (score > bestScore) {
-          bestScore = score;
-          best = i;
-        }
-      }
-    }
-    if (best >= 0 && r >= 1) break;
-  }
-  return best;
-}
-
 /** 撒下一支迁徙人群（玩家创世操作） */
 export function spawnBand(world, tileIndex, count = 36, opts = {}) {
   const tile = nearestWalkableTile(world, tileIndex, 10);
@@ -94,10 +41,7 @@ export function spawnBand(world, tileIndex, count = 36, opts = {}) {
     personIds: [],
   };
   const bandKey = `band_${band.id}`;
-  for (let i = 0; i < count; i++) {
-    const ageRoll = world.rng.next();
-    const age = ageRoll < 0.26 ? world.rng.int(2, 14) : ageRoll < 0.88 ? world.rng.int(16, 44) : world.rng.int(45, 60);
-    const p = createPerson(world, { city: null, ageYears: age });
+  const addMember = (p) => {
     p.cityId = 0;
     p.kingdomId = 0;
     p.bandId = band.id;
@@ -107,6 +51,40 @@ export function spawnBand(world, tileIndex, count = 36, opts = {}) {
     p.x = (tile % w) + Math.cos(ang) * rad;
     p.y = Math.floor(tile / w) + Math.sin(ang) * rad;
     band.personIds.push(p.id);
+    return p;
+  };
+  // 以家族为单位组成迁徙队：成婚父母 + 成年子女 + 少量幼童（使开国皇族有足够族人）
+  let guard = 0;
+  while (band.personIds.length < count && guard++ < 300) {
+    const rem = count - band.personIds.length;
+    if (rem >= 4 && world.rng.chance(0.72)) {
+      const fatherAge = world.rng.int(44, 58);
+      const motherAge = world.rng.int(40, 52);
+      const father = addMember(createPerson(world, { city: null, gender: 'm', ageYears: fatherAge }));
+      const mother = addMember(createPerson(world, { city: null, gender: 'f', ageYears: motherAge }));
+      father.spouseId = mother.id;
+      mother.spouseId = father.id;
+      father.children = father.children || [];
+      mother.children = mother.children || [];
+      const maxChildAge = Math.max(18, Math.min(26, fatherAge - 20, motherAge - 20));
+      const c1 = addMember(createPerson(world, { city: null, ageYears: world.rng.int(18, maxChildAge), father, mother }));
+      father.children.push(c1.id);
+      mother.children.push(c1.id);
+      if (band.personIds.length < count && world.rng.chance(0.75)) {
+        const c2 = addMember(createPerson(world, { city: null, ageYears: world.rng.int(16, maxChildAge), father, mother }));
+        father.children.push(c2.id);
+        mother.children.push(c2.id);
+      }
+      if (band.personIds.length < count && world.rng.chance(0.55)) {
+        const c3 = addMember(createPerson(world, { city: null, ageYears: world.rng.int(2, 12), father, mother }));
+        father.children.push(c3.id);
+        mother.children.push(c3.id);
+      }
+    } else {
+      const ageRoll = world.rng.next();
+      const age = ageRoll < 0.26 ? world.rng.int(2, 14) : ageRoll < 0.88 ? world.rng.int(16, 44) : world.rng.int(45, 60);
+      addMember(createPerson(world, { city: null, ageYears: age }));
+    }
   }
   world.bands.push(band);
   world.bandById.set(band.id, band);
@@ -129,7 +107,9 @@ export function settleBand(world, band, opts = {}) {
     removeBand(world, band);
     return null;
   }
-  const site = chooseSettleSite(world, band.center);
+  // 原版式择地：同岛最近的「完整平地 8×8 格、无丘陵、岛屿>=300 格、远离既有城址」的可建城格
+  const siteInfo = findCitySiteForInitialBand(world, band.center);
+  const site = siteInfo ? siteInfo.center : -1;
   if (site < 0) {
     // 无处可居：就近并入已有城市
     const map = world.map;
@@ -144,7 +124,7 @@ export function settleBand(world, band, opts = {}) {
       const d = Math.hypot(dx, dy);
       if (d < nd) { nd = d; nearest = c; }
     }
-    if (nearest && nd < 14) {
+    if (nearest && nd < 40) {
       nearest.pop = (nearest.pop || 0) + people.length;
       for (const p of people) {
         p.cityId = nearest.id;
@@ -170,8 +150,14 @@ export function settleBand(world, band, opts = {}) {
   const adultPool = candidates.length ? candidates : people;
   let founder = adultPool[0];
   let bestScore = -Infinity;
-  for (const p of adultPool) {
-    const score = p.attr.zheng * 0.3 + p.attr.mei * 0.28 + p.attr.wu * 0.18 + p.attr.zhi * 0.16 + p.age * 0.04 + world.rng.next() * 6;
+  // 优先择有成年同姓子嗣的家长为开国者：皇族一脉方有足够族人分任城主与将军
+  const withKin = adultPool.filter((p) => people.some((q) => q.alive && q.age >= 16 && q.id !== p.id
+    && (q.fatherId === p.id || q.motherId === p.id) && q.surname === p.surname));
+  const finalPool = withKin.length ? withKin : adultPool;
+  for (const p of finalPool) {
+    const adultKin = people.filter((q) => q.alive && q.age >= 16 && q.id !== p.id
+      && (q.fatherId === p.id || q.motherId === p.id) && q.surname === p.surname).length;
+    const score = p.attr.zheng * 0.3 + p.attr.mei * 0.28 + p.attr.wu * 0.18 + p.attr.zhi * 0.16 + p.age * 0.04 + adultKin * 2 + world.rng.next() * 4;
     if (score > bestScore) { bestScore = score; founder = p; }
   }
   founder.notable = true;
@@ -195,10 +181,9 @@ export function settleBand(world, band, opts = {}) {
     city.pop = (city.pop || 0) + 1;
   }
   kingdom.capitalCityId = city.id;
-  installRuler(world, kingdom, founder);
-  assignLord(world, city, founder, { silent: true });
-  foundClan(world, founder, city, { silent: true });
-  // 初始建筑：一座农庄与民居（由 AI 后续营造）
+  // 君主立国并确立皇族；城主/将军另由皇族优先规则补任（君主、城主、将军互斥）
+  installRuler(world, kingdom, founder, { forceRoyal: true });
+  // 初始建筑由 AI 后续营造
   city.morale = 72;
   city.prosperity = 42;
   removeBand(world, band);

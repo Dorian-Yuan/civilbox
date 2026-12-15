@@ -798,6 +798,7 @@ export function endBattle(world, battle, winnerSide, reason = '') {
       }
       // 将领阵亡：从幸存者中推举新将
       const leader = army.leaderId ? world.getPerson(army.leaderId) : null;
+      const homeCity = army.homeCityId ? world.getCity(army.homeCityId) : null;
       if (army.units.length && (!leader || !leader.alive)) {
         const living = army.units.map((au) => world.getPerson(au.pid)).filter((p) => p && p.alive);
         if (living.length) {
@@ -807,6 +808,21 @@ export function endBattle(world, battle, winnerSide, reason = '') {
           army.leaderId = next.id;
           next.notable = true;
           if (!['king', 'lord', 'heir'].includes(next.role)) next.role = 'general';
+          // 征军主将阵亡：接任者补任本城将军（若本城将军已空缺）
+          if (army.kind === 'field' && homeCity && homeCity.alive) {
+            const curG = homeCity.generalId ? world.getPerson(homeCity.generalId) : null;
+            if (!curG || !curG.alive || curG.role !== 'general') {
+              if (next.cityId !== homeCity.id) {
+                const oldCity = next.cityId ? world.getCity(next.cityId) : null;
+                if (oldCity && oldCity.alive) oldCity.pop = Math.max(0, (oldCity.pop || 1) - 1);
+                next.cityId = homeCity.id;
+                next.kingdomId = homeCity.kingdomId;
+                homeCity.pop = (homeCity.pop || 0) + 1;
+              }
+              homeCity.generalId = next.id;
+              next.role = 'general';
+            }
+          }
         } else {
           army.leaderId = null;
         }
@@ -946,7 +962,13 @@ export function disbandArmy(world, army) {
     const p = world.getPerson(au.pid);
     if (p && p.alive) {
       p.armyId = null;
-      if (!['king', 'lord', 'heir'].includes(p.role)) p.role = 'citizen';
+      if (p.role === 'general') {
+        // 将军归城仍任原职（若仍是本城在任将军）；否则解职
+        const c = p.cityId ? world.getCity(p.cityId) : null;
+        if (!(c && c.alive && c.generalId === p.id && c.kingdomId === p.kingdomId)) p.role = 'citizen';
+      } else if (!['king', 'lord', 'heir'].includes(p.role)) {
+        p.role = 'citizen';
+      }
     }
   }
   army.units = [];

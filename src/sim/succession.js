@@ -185,7 +185,7 @@ export function chooseSuccessor(world, kingdom, dead, opts = {}) {
 
 /** 加冕/即位并开启新的治世记录（王国阶段起改元） */
 export function installRuler(world, kingdom, person, opts = {}) {
-  if (!kingdom || !person) return;
+  if (!kingdom || !person) return false;
   crownKing(world, kingdom, person, opts);
   if (isKingdomStage(kingdom.stage)) {
     if (opts.newEra !== false) newEraFor(world, kingdom);
@@ -193,6 +193,8 @@ export function installRuler(world, kingdom, person, opts = {}) {
   } else {
     refreshEra(world, kingdom);
   }
+  ensureKingdomLeadership(world, kingdom);
+  return true;
 }
 
 /** 进入王国阶段：确立皇族、年号与首任国王治世记录 */
@@ -202,6 +204,7 @@ export function onKingdomStageReached(world, kingdom) {
   if (ruler) {
     crownKing(world, kingdom, ruler, { forceRoyal: true });
     startReign(world, kingdom, ruler);
+    ensureKingdomLeadership(world, kingdom);
   }
 }
 
@@ -232,6 +235,7 @@ export function handleRulerDeath(world, kingdom, dead, cause) {
     newEraFor(world, kingdom);
     crownKing(world, kingdom, succ);
     startReign(world, kingdom, succ);
+    ensureKingdomLeadership(world, kingdom);
     const title = record?.title ? `，谥【${record.title}】` : '';
     logEvent(world, {
       type: 'succession',
@@ -243,6 +247,7 @@ export function handleRulerDeath(world, kingdom, dead, cause) {
   } else {
     crownKing(world, kingdom, succ);
     startReign(world, kingdom, succ);
+    ensureKingdomLeadership(world, kingdom);
     logEvent(world, {
       type: 'succession',
       title: '首领继任',
@@ -255,8 +260,9 @@ export function handleRulerDeath(world, kingdom, dead, cause) {
 
 /** 神盒：直接指派/废黜君主 */
 export function assignRulerByGod(world, kingdom, person, opts = {}) {
+  if (!kingdom || !kingdom.alive || !person || !person.alive) return false;
   const prev = kingdom.rulerId ? world.getPerson(kingdom.rulerId) : null;
-  if (prev && prev.id === person.id) return;
+  if (prev && prev.id === person.id) return false;
   if (prev && prev.alive) {
     if (isKingdomStage(kingdom.stage) && kingdom.reign) {
       finalizeReign(world, kingdom, prev, { cause: opts.depose ? '被废' : '让位' });
@@ -271,6 +277,7 @@ export function assignRulerByGod(world, kingdom, person, opts = {}) {
     refs: { kingdomId: kingdom.id, personId: person.id },
     importance: 2,
   });
+  return true;
 }
 
 export function markKingdomEnded(world, kingdom, cause) {
@@ -317,48 +324,165 @@ export function finalizeKingdomEnd(world, kingdom, cause = '亡国') {
   });
 }
 
-// ---------------- 城主 ----------------
+// ---------------- 职官：君主 / 城主 / 将军（三者互斥） ----------------
 
+function findLordCity(world, person) {
+  if (!person) return null;
+  return world.cities.find((c) => c.alive && c.lordId === person.id) || null;
+}
+
+function findGeneralCity(world, person) {
+  if (!person) return null;
+  return world.cities.find((c) => c.alive && c.generalId === person.id) || null;
+}
+
+export function isKingPerson(world, person) {
+  if (!person) return false;
+  if (person.role === 'king') return true;
+  return world.kingdoms.some((k) => k.alive && k.rulerId === person.id);
+}
+
+function eligibleOfficeCandidate(p, minAge, maxAge) {
+  if (!p || !p.alive) return false;
+  if (p.age < minAge || p.age > maxAge) return false;
+  if (p.armyId) return false;
+  if (p.role !== 'citizen') return false; // 君主、城主、将军、王储、士兵均不参与任命
+  return true;
+}
+
+function shiftPersonToCity(world, person, city) {
+  if (person.cityId === city.id) {
+    person.kingdomId = city.kingdomId;
+    return;
+  }
+  const old = person.cityId ? world.getCity(person.cityId) : null;
+  if (old && old.alive) old.pop = Math.max(0, (old.pop || 1) - 1);
+  person.cityId = city.id;
+  person.kingdomId = city.kingdomId;
+  city.pop = (city.pop || 0) + 1;
+}
+
+function detachFromArmy(world, person) {
+  if (!person?.armyId) return;
+  const army = world.getArmy ? world.getArmy(person.armyId) : world.armies.find((a) => a.id === person.armyId);
+  if (army) {
+    const idx = army.units.findIndex((u) => u.pid === person.id);
+    if (idx >= 0) army.units.splice(idx, 1);
+    if (army.leaderId === person.id) army.leaderId = null;
+  }
+  person.armyId = null;
+}
+
+export function vacateLordOffice(world, city, opts = {}) {
+  if (!city) return;
+  const p = city.lordId ? world.getPerson(city.lordId) : null;
+  if (p) {
+    const rec = city.history?.lords?.find((l) => l.personId === p.id && l.toYear == null);
+    if (rec) rec.toYear = world.year;
+  }
+  city.lordId = null;
+  if (p && p.alive && p.role === 'lord' && opts.demote !== false) p.role = 'citizen';
+}
+
+export function vacateGeneralOffice(world, city, opts = {}) {
+  if (!city) return;
+  const p = city.generalId ? world.getPerson(city.generalId) : null;
+  city.generalId = null;
+  if (p && p.alive && p.role === 'general' && opts.demote !== false) p.role = 'citizen';
+}
+
+/**
+ * 原版 CityBehCheckLeader.tryGetClanLeader：
+ * 先在全境皇族中选任（按年齿排序），无可用皇族时才从本城平民中择贤开族。
+ */
 export function chooseLord(world, city, dead = null) {
+  if (!city || !city.alive) return null;
+  const k = world.getKingdom(city.kingdomId);
+  if (!k || !k.alive) return null;
+  const royalClan = k.royalClanId ? world.getClan(k.royalClanId) : null;
+  if (royalClan && royalClan.alive) {
+    const royal = clanAliveMembers(world, royalClan).filter((p) => p.id !== dead?.id && p.kingdomId === k.id && eligibleOfficeCandidate(p, 16, 80));
+    if (royal.length) {
+      royal.sort((a, b) => (a.age !== b.age ? b.age - a.age : a.id - b.id));
+      return royal[0];
+    }
+  }
+  // 无皇族可用：从本城未入族平民中择贤（实在无未入族者才从非皇族族人中选）
   const pool = [];
   for (const p of world.people) {
-    if (!p.alive || p.cityId !== city.id) continue;
-    if (p.age < 16) continue;
-    if (p.role === 'king') continue;
-    if (p.id === dead?.id) continue;
-    if (p.armyId) continue;
-    let score = p.attr.zheng * 0.35 + p.attr.mei * 0.25 + p.attr.wu * 0.15 + p.attr.zhi * 0.1 + p.age * 0.05;
-    if (p.clanId) score += 12;
-    if (p.notable) score += 10;
-    if (p.id === city.lordId) score += 100;
+    if (!p.alive || p.id === dead?.id) continue;
+    if (p.cityId !== city.id || p.kingdomId !== k.id) continue;
+    if (!eligibleOfficeCandidate(p, 16, 80)) continue;
+    if (p.clanId === k.royalClanId) continue;
+    const score = p.attr.zheng * 0.35 + p.attr.mei * 0.25 + p.attr.wu * 0.15 + p.attr.zhi * 0.1 + p.age * 0.05 + (p.clanId ? 0 : 6);
     pool.push({ p, score });
   }
   if (!pool.length) return null;
-  pool.sort((a, b) => b.score - a.score);
-  return pool[0].p;
+  const clanless = pool.filter((x) => !x.p.clanId);
+  const list = clanless.length ? clanless : pool;
+  list.sort((a, b) => (b.score - a.score) || (a.p.id - b.p.id));
+  return list[0].p;
+}
+
+export function chooseGeneralForCity(world, city, dead = null) {
+  if (!city || !city.alive) return null;
+  const k = world.getKingdom(city.kingdomId);
+  if (!k || !k.alive) return null;
+  const martial = (p) => p.attr.wu * 0.55 + p.attr.jian * 0.18 + p.attr.zhi * 0.15 + p.attr.ye * 0.08 + p.age * 0.04;
+  // 先皇族
+  const royalClan = k.royalClanId ? world.getClan(k.royalClanId) : null;
+  if (royalClan && royalClan.alive) {
+    const royal = clanAliveMembers(world, royalClan).filter((p) => p.id !== dead?.id && p.kingdomId === k.id && eligibleOfficeCandidate(p, 18, 58));
+    if (royal.length) {
+      royal.sort((a, b) => (martial(b) - martial(a)) || (a.id - b.id));
+      return royal[0];
+    }
+  }
+  // 无皇族可用：本城平民择勇武
+  const pool = [];
+  for (const p of world.people) {
+    if (!p.alive || p.id === dead?.id) continue;
+    if (p.cityId !== city.id || p.kingdomId !== k.id) continue;
+    if (!eligibleOfficeCandidate(p, 18, 58)) continue;
+    if (p.clanId === k.royalClanId) continue;
+    pool.push({ p, score: martial(p) + (p.clanId ? 0 : 6) });
+  }
+  if (!pool.length) return null;
+  const clanless = pool.filter((x) => !x.p.clanId);
+  const list = clanless.length ? clanless : pool;
+  list.sort((a, b) => (b.score - a.score) || (a.p.id - b.p.id));
+  return list[0].p;
 }
 
 export function assignLord(world, city, person, opts = {}) {
-  if (!city || !person) return;
+  if (!city || !city.alive || !person || !person.alive) return false;
+  const k = world.getKingdom(city.kingdomId);
+  if (!k || !k.alive) return false;
+  // 君主不得兼任城主
+  if (isKingPerson(world, person)) return false;
+  // 互斥：卸去别处城主/将军之职
+  const oldLordCity = findLordCity(world, person);
+  if (oldLordCity && oldLordCity.id !== city.id) vacateLordOffice(world, oldLordCity, { demote: false, silent: true });
+  const oldGenCity = findGeneralCity(world, person);
+  if (oldGenCity) vacateGeneralOffice(world, oldGenCity, { demote: false, silent: true });
+  if (person.armyId) detachFromArmy(world, person);
   const prev = city.lordId ? world.getPerson(city.lordId) : null;
-  if (prev && prev.id !== person.id && prev.alive && prev.role === 'lord') prev.role = 'citizen';
-  if (person.role !== 'king') person.role = 'lord';
-  person.notable = true;
-  person.kingdomId = city.kingdomId;
-  if (person.cityId !== city.id) {
-    const oldCity = person.cityId ? world.getCity(person.cityId) : null;
-    if (oldCity && oldCity.alive) oldCity.pop = Math.max(0, (oldCity.pop || 1) - 1);
-    city.pop = (city.pop || 0) + 1;
-    person.cityId = city.id;
+  if (prev && prev.id !== person.id) {
+    const rec = city.history.lords.find((l) => l.personId === prev.id && l.toYear == null);
+    if (rec) rec.toYear = world.year;
+    if (prev.alive && prev.role === 'lord') prev.role = 'citizen';
   }
+  person.role = 'lord';
+  person.notable = true;
+  shiftPersonToCity(world, person, city);
+  person.kingdomId = k.id;
   city.lordId = person.id;
   const open = city.history.lords.find((l) => l.toYear == null);
   if (open) open.toYear = world.year;
   city.history.lords.push({ personId: person.id, name: person.name, fromYear: world.year, toYear: null, title: '城主' });
-  // 参考原版家族建立：新任城主若尚无家族，则在本城开宗立族
+  // 参考原版家族建立：无皇族可用的平民城主上任时开宗立族
   if (!person.clanId) foundClan(world, person, city, { silent: !!opts.silent });
   if (!opts.silent) {
-    const k = world.getKingdom(city.kingdomId);
     logEvent(world, {
       type: 'succession',
       title: '城主继任',
@@ -367,24 +491,108 @@ export function assignLord(world, city, person, opts = {}) {
       importance: city.id === k?.capitalCityId ? 1 : 0,
     });
   }
+  return true;
+}
+
+export function assignGeneral(world, city, person, opts = {}) {
+  if (!city || !city.alive || !person || !person.alive) return false;
+  const k = world.getKingdom(city.kingdomId);
+  if (!k || !k.alive) return false;
+  if (isKingPerson(world, person)) return false;
+  if (person.role === 'lord' || findLordCity(world, person)) return false;
+  const oldGenCity = findGeneralCity(world, person);
+  if (oldGenCity && oldGenCity.id !== city.id) vacateGeneralOffice(world, oldGenCity, { demote: false, silent: true });
+  if (person.armyId) detachFromArmy(world, person);
+  const prev = city.generalId ? world.getPerson(city.generalId) : null;
+  if (prev && prev.id !== person.id && prev.alive && prev.role === 'general') prev.role = 'citizen';
+  person.role = 'general';
+  person.notable = true;
+  shiftPersonToCity(world, person, city);
+  person.kingdomId = k.id;
+  city.generalId = person.id;
+  // 平民将军上任时同样开宗立族
+  if (!person.clanId) foundClan(world, person, city, { silent: !!opts.silent });
+  if (!opts.silent) {
+    logEvent(world, {
+      type: 'succession',
+      title: '将军受命',
+      text: `${person.name}受命为${city.name}将军。`,
+      refs: { cityId: city.id, kingdomId: k.id, personId: person.id },
+      importance: 0,
+    });
+  }
+  return true;
 }
 
 export function handleLordDeath(world, city, dead, cause) {
   const rec = city.history.lords.find((l) => l.personId === dead.id && l.toYear == null);
   if (rec) rec.toYear = world.year;
+  city.lordId = null;
   const succ = chooseLord(world, city, dead);
   if (succ) {
     assignLord(world, city, succ, { silent: false });
   } else {
-    city.lordId = null;
     city.history.lords.push({ personId: null, name: '无主', fromYear: world.year, toYear: null, title: '空位' });
   }
 }
 
-/** 神盒：指派城主 */
+export function handleGeneralDeath(world, city, dead, cause) {
+  if (!city || city.generalId !== dead.id) return;
+  city.generalId = null;
+  // 若将军正在征军之中，由战役结算推举接任者；否则即刻补任
+  if (!dead.armyId) ensureCityGeneral(world, city);
+}
+
+/** 补齐城主：城中至少 3 人；优先皇族，无皇族才提拔平民开族 */
+export function ensureCityLord(world, city) {
+  if (!city || !city.alive) return false;
+  const k = world.getKingdom(city.kingdomId);
+  if (!k || !k.alive) return false;
+  const cur = city.lordId ? world.getPerson(city.lordId) : null;
+  if (cur && cur.alive && cur.role === 'lord' && cur.kingdomId === k.id) return true;
+  if (cur) {
+    const rec = city.history?.lords?.find((l) => l.personId === cur.id && l.toYear == null);
+    if (rec) rec.toYear = world.year;
+  }
+  city.lordId = null;
+  if ((city.pop || 0) < 3) return false;
+  const cand = chooseLord(world, city);
+  if (!cand) return false;
+  return assignLord(world, city, cand, { silent: true });
+}
+
+/** 补齐将军：每城人口满 100 可设一将（每城至多一员）；皇族优先，无皇族才提拔平民开族 */
+export function ensureCityGeneral(world, city) {
+  if (!city || !city.alive) return false;
+  const k = world.getKingdom(city.kingdomId);
+  if (!k || !k.alive) return false;
+  const cur = city.generalId ? world.getPerson(city.generalId) : null;
+  if (cur && cur.alive && cur.role === 'general' && cur.kingdomId === k.id) return true;
+  city.generalId = null;
+  if ((city.pop || 0) < 100) return false;
+  // 旧存档兼容：城内已有无职将军则直接归位
+  const legacy = world.people.find((p) => p.alive && p.cityId === city.id && p.kingdomId === k.id && p.role === 'general' && !p.armyId);
+  if (legacy) return assignGeneral(world, city, legacy, { silent: true });
+  const cand = chooseGeneralForCity(world, city);
+  if (!cand) return false;
+  return assignGeneral(world, city, cand, { silent: true });
+}
+
+export function ensureKingdomLeadership(world, kingdom) {
+  if (!kingdom || !kingdom.alive) return;
+  for (const cid of kingdom.cities) {
+    const city = world.getCity(cid);
+    if (!city || !city.alive) continue;
+    ensureCityLord(world, city);
+    ensureCityGeneral(world, city);
+  }
+}
+
+/** 神盒：指派城主（君主不可兼任；原将军职自动卸去） */
 export function assignLordByGod(world, city, person) {
-  if (!city || !person || !person.alive) return;
-  assignLord(world, city, person, { silent: true });
+  if (!city || !city.alive || !person || !person.alive) return false;
+  const ok = assignLord(world, city, person, { silent: true });
+  if (!ok) return false;
   logEvent(world, {
     type: 'godbox',
     title: '指派城主',
@@ -392,20 +600,35 @@ export function assignLordByGod(world, city, person) {
     refs: { cityId: city.id, kingdomId: city.kingdomId, personId: person.id },
     importance: 1,
   });
+  return true;
 }
 
-/** 指定继承人（王储） */
+/** 指定继承人（王储）：若原任城主/将军则卸去原职并另补人选 */
 export function designateHeir(world, kingdom, person, opts = {}) {
   if (!kingdom || !person) return;
+  if (!opts.clear && isKingPerson(world, person)) return; // 君主不可册为储君
   if (kingdom.heirId && kingdom.heirId !== person.id) {
     const old = world.getPerson(kingdom.heirId);
     if (old && old.alive && old.role === 'heir') old.role = 'citizen';
   }
-  kingdom.heirId = opts.clear ? null : person.id;
-  if (!opts.clear) {
-    person.role = 'heir';
-    person.notable = true;
-    person.kingdomId = kingdom.id;
+  if (opts.clear) {
+    kingdom.heirId = null;
+    return;
+  }
+  const vacated = [];
+  for (const c of world.cities) {
+    if (!c.alive) continue;
+    if (c.lordId === person.id) { vacateLordOffice(world, c, { demote: false, silent: true }); vacated.push({ city: c, kind: 'lord' }); }
+    if (c.generalId === person.id) { vacateGeneralOffice(world, c, { demote: false, silent: true }); vacated.push({ city: c, kind: 'general' }); }
+  }
+  kingdom.heirId = person.id;
+  person.role = 'heir';
+  person.notable = true;
+  person.kingdomId = kingdom.id;
+  for (const v of vacated) {
+    if (!v.city.alive) continue;
+    if (v.kind === 'lord') ensureCityLord(world, v.city);
+    else ensureCityGeneral(world, v.city);
   }
 }
 

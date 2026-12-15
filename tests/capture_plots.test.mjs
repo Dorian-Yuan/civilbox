@@ -145,13 +145,18 @@ test('停战议和：数度易手的城市按战前归属归还，不因末次�
 
 function preparePlotWorld() {
   const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 6, years: 30 });
-  // 选一个城邦阶段（城数上限 3）的 3 城国家，再割 1 城给它，使其达到 4 城 > 上限（原版小国裂土条件）
-  const k = w.kingdoms.find((x) => x.alive && x.stage === 'city' && x.cities.length === 3)
+  // 选一个王国阶段（城数上限 5）的国家，割 4 城使其达到 6 城 > 上限（原版小国裂土条件：<=6 城须超出城数上限）
+  const k = w.kingdoms.find((x) => x.alive && x.stage === 'kingdom' && x.cities.length >= 2)
     || w.kingdoms.find((x) => x.alive && x.cities.length >= 2);
-  const extra = w.cities.find((c) => c.alive && c.kingdomId !== k.id && c.id !== k.capitalCityId);
-  assert.ok(extra, '应有可供割让的城市');
-  const ok = godTransferCity(w, extra, k.id) || cedeCity(w, extra, k);
-  assert.ok(ok || extra.kingdomId === k.id);
+  assert.ok(k, '应有可扩城的国家');
+  let guard = 0;
+  while (k.cities.length < 6 && guard++ < 12) {
+    const extra = w.cities.find((c) => c.alive && c.kingdomId !== k.id && c.id !== k.capitalCityId);
+    if (!extra) break;
+    const ok = godTransferCity(w, extra, k.id) || cedeCity(w, extra, k);
+    if (!ok && extra.kingdomId !== k.id) break;
+  }
+  assert.ok(k.cities.length >= 6, '测试国应有 6 城以越过城数上限');
   let city = null;
   let lord = null;
   for (const cid of k.cities) {
@@ -166,19 +171,24 @@ function preparePlotWorld() {
   lord.age = 32;
   lord.influence = 600;
   lord.role = 'lord';
+  // 仅选定的起事城人心思变，其余城市保持安定
+  for (const cid of k.cities) {
+    const c = w.getCity(cid);
+    if (c && c.alive) c.loyalty = 70;
+  }
   city.loyalty = 40; // 人心思变（低于 48）
   // 给起事城市补足守军（≥10），且确保能压过都城守军折减阈值
   const g = ensureGarrison(w, city);
-  while (cityArmyOf(w, city) < 12) {
+  while (cityArmyOf(w, city) < 16) {
     const p = createPerson(w, { city, ageYears: 24, attr: { wu: 55, zhi: 50, zheng: 50, mei: 50, ye: 50, jian: 55 }, talents: [] });
     addUnitToArmy(w, g, p, false);
   }
-  return { w, k, city, lord, extra };
+  return { w, k, city, lord };
 }
 
 test('叛乱密谋：起事条件参考原版（国龄>15年、非都城人心思变、守军≥10、小国须超城限）', () => {
   const { w, k, city, lord } = preparePlotWorld();
-  assert.ok(k.cities.length > 3, '测试国应有 4 城以越过城数上限');
+  assert.ok(k.cities.length >= 6, '测试国应有 6 城以越过城数上限');
   assert.equal(canLaunchRebellion(w, k, city, lord), true);
   // 国龄须 >15 年
   const fy = k.foundedYear;
@@ -234,7 +244,7 @@ test('叛乱密谋：城主需 500 影响力发起，谋划 24 个月（720 日�
   assert.equal(lord.role, 'king');
   assert.equal(k.cities.includes(city.id), false);
   assert.ok((k.reign?.rebellions || 0) >= 1);
-  const war = w.wars.find((x) => x.active && x.type === 'rebellion');
+  const war = w.wars.find((x) => x.active && x.type === 'rebellion' && x.defenders.includes(newK.id));
   assert.ok(war, '应爆发起义战事');
   assert.ok(war.attackers.includes(k.id));
   assert.ok(war.defenders.includes(newK.id));

@@ -724,10 +724,11 @@ function renderKingdomSheet(app, sheet) {
         <div class="card card-soft" style="padding:4px 14px"><div class="row-list">
           ${cities.length ? cities.map((c) => {
             const lord = c.lordId ? w.getPerson(c.lordId) : null;
+            const gen = c.generalId ? w.getPerson(c.generalId) : null;
             return `<button class="row" data-action="open" data-kind="city" data-id="${c.id}">
               <span class="dot dot-lg" style="background:${k.color || '#888'}"></span>
               <div class="row-main"><div class="row-title">${c.id === k.capitalCityId ? '★ ' : ''}${esc(c.name)} ${c.id === k.capitalCityId ? '<span class="badge badge-gold">都城</span>' : ''}</div>
-              <div class="row-sub">${lord ? '城主 ' + esc(lord.name) : '城主空缺'} · ${formatPop(c.pop || 0)}人</div></div>
+              <div class="row-sub">${lord ? '城主 ' + esc(lord.name) : '城主空缺'}${gen && gen.alive ? ' · 将军 ' + esc(gen.name) : ''} · ${formatPop(c.pop || 0)}人</div></div>
               <span class="row-aside">${(c.prosperity || 0) | 0}</span>
             </button>`;
           }).join('') : `<div class="empty">暂无城市</div>`}
@@ -909,6 +910,7 @@ function renderCitySheet(app, sheet) {
   const k = w.getKingdom(city.kingdomId);
   const tab = sheet.tab || 'overview';
   const lord = city.lordId ? w.getPerson(city.lordId) : null;
+  const general = city.generalId ? w.getPerson(city.generalId) : null;
   const alive = city.alive;
   const tabs = [
     { id: 'overview', name: '概览' }, { id: 'build', name: '营建' }, { id: 'people', name: '人口' },
@@ -1101,6 +1103,7 @@ function renderCitySheet(app, sheet) {
       k ? `归属 ${link('kingdom', k.id, k.name)}` : '',
       k?.eraBase ? `年号 ${esc(k.motto || k.eraBase)}` : '',
       lord ? `城主 ${link('person', lord.id, lord.name)}` : (alive ? '城主空缺' : ''),
+      general && general.alive ? `将军 ${link('person', general.id, general.name)}` : (alive && (city.pop || 0) >= 100 ? '将军空缺' : ''),
       city.foundedYear ? `${city.foundedYear}年建` : '',
     ].filter(Boolean).join(' · '),
     tabs,
@@ -1331,7 +1334,7 @@ function renderArmySheet(app, sheet) {
     </div>
     <div class="card card-soft" style="margin-top:10px">
       <div class="kv"><span class="k">所属</span><span class="v">${k ? link('kingdom', k.id, k.name) : '—'}</span></div>
-      <div class="kv"><span class="k">主将</span><span class="v">${leader ? link('person', leader.id, leader.name) : '无将'}</span></div>
+      <div class="kv"><span class="k">${a.kind === 'field' ? '将军' : '主将'}</span><span class="v">${leader ? link('person', leader.id, leader.name) : '无将'}</span></div>
       <div class="kv"><span class="k">驻地</span><span class="v">${home ? link('city', home.id, home.name) : '—'}</span></div>
       <div class="kv"><span class="k">目标</span><span class="v">${target ? `${a.objective === 'defend' ? '回防 ' : '进军 '}${link('city', target.id, target.name)}` : '无'}</span></div>
       ${a.kind === 'field' ? `<div class="kv"><span class="k">补给</span><span class="v" style="color:${(a.supply ?? 60) <= 10 ? 'var(--c-danger)' : 'var(--c-ink)'}">${Math.round(a.supply ?? 60)} / ${a.maxSupply ?? 60} 日</span></div>` : ''}
@@ -1355,7 +1358,7 @@ function renderArmySheet(app, sheet) {
     </div>`;
   return sheetFrame({
     titleHtml: `${crest((k?.name || '军').slice(0, 1), k?.color || '#888')}<span>${esc(k?.name || '')}${a.kind === 'garrison' ? '守军' : (leader ? leader.name + '军' : '征军')}</span> <span class="badge ${a.kind === 'garrison' ? '' : 'badge-good'}">${a.kind === 'garrison' ? '守军' : '征军'}</span>`,
-    subtitleHtml: `${leader ? '主将 ' + link('person', leader.id, leader.name) : '主将空缺'}${home ? ' · 驻 ' + link('city', home.id, home.name) : ''}`,
+    subtitleHtml: `${leader ? (a.kind === 'field' ? '将军 ' : '主将 ') + link('person', leader.id, leader.name) : '主将空缺'}${home ? ' · 驻 ' + link('city', home.id, home.name) : ''}`,
     tabs: [{ id: 'army', name: '军队' }],
     activeTab: 'army',
     bodyHtml: body,

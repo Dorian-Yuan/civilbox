@@ -178,8 +178,8 @@ test('50 年演化：国家/家族/科技/战争/史书记载齐全', () => {
   assert.ok(chronicle(w, { limit: 1000 }).length > 20);
   assert.ok(chronicle(w, { filter: 'stage', limit: 100 }).length > 0);
   assert.ok(chronicle(w, { filter: 'tech', limit: 100 }).length > 0);
-  // 商路
-  assert.ok(w.routes.length > 0);
+  // 外交关系
+  assert.ok(Object.keys(w.relations).length > 0, '应有外交关系记录');
   // 曾建国称王者有治世记录与谥号
   const withKings = w.kingdoms.filter((k) => (k.history?.kings || []).length > 0);
   assert.ok(withKings.length > 0, '应有已故君主的治世记录');
