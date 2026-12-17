@@ -352,3 +352,33 @@ test('城市核心保护半径（CITY_CORE_RADIUS = 4.5）：战时边境倾轧�
   const lostOuter = outerTilesB.filter((ti) => map.owner[ti] !== cityB.id).length;
   assert.ok(lostOuter > 0, '核心半径外围领土在战时倾轧中应正常被蚕食');
 });
+
+test('城邦单道细径拓扑不形成大块 2x2 泥块，且渲染器不再绘制城内装饰性假小人', () => {
+  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 4, years: 30 });
+  const map = w.map;
+  const W = map.width;
+  const H = map.height;
+  let roadTiles = 0;
+  let cityTiles = 0;
+  let quads2x2 = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      if (map.owner[i] !== -1) cityTiles++;
+      if ((map.road[i] || 0) > 0) {
+        roadTiles++;
+        if (x + 1 < W && y + 1 < H
+          && map.road[i + 1] > 0 && map.road[i + W] > 0 && map.road[i + W + 1] > 0) {
+          quads2x2++;
+        }
+      }
+    }
+  }
+  assert.ok(roadTiles > 100, `应正常生成城邦小径网（实际 ${roadTiles} 格）`);
+  const ratio = roadTiles / Math.max(1, cityTiles);
+  assert.ok(ratio < 0.22, `路面占比应克制轻盈（<22%），当前 ${(ratio * 100).toFixed(1)}%`);
+  assert.ok(quads2x2 <= Math.max(4, Math.floor(roadTiles * 0.04)), `2×2 实心路块应极少，当前 ${quads2x2}/${roadTiles}`);
+
+  const rendererSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/render/renderer.js'), 'utf8');
+  assert.equal(rendererSrc.includes("'citizen'"), false, '渲染器不应再绘制城内装饰性假小人');
+});
