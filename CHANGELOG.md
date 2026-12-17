@@ -2,6 +2,15 @@
 
 本项目遵循 `A.B.C` 版本：C 修复/优化/微调 +1，B 较大功能或 UI 升级 +1，A 重大重构 +1。
 
+## v0.13.5（2026-12-17）放大浏览顶底安全区全景可见与史记快讯底栏轻量化重构
+
+- **相机 HUD 安全区夹紧与全览居中（`src/render/camera.js` / `src/ui/app.js`）**：
+  - `Camera` 新增 `setInsets({ top, bottom, left, right })`，由 `_syncHudVars()` 实时同步顶栏高度与底部工具坞/工具条高度；
+  - `clampView()` 与 `fitAll()` 全面计入 HUD 安全区，放大任意倍率时均可把地图最北端（`y = 0`）拖至顶栏下方、把地图最南端（`y = mapH`）拖至底栏上方，彻底解决放大后看不到最上面和最下面的问题。
+- **史记快讯播报脱离顶部、改为底部轻量化细条（`styles/pixel.css` / `src/ui/app.js` / `src/ui/views.js`）**：
+  - 将原先盘踞在地图上方的厚重双行横幅移至底部工具坞上方（宽屏停靠左下角、移动端单行半透明 `28px` 细条），彻底不再遮挡地图上方区域；
+  - 新增右侧快速关闭按钮 `×`、队列收紧至最多 2 条且展示时长缩为 `2.6s`、打开面板/工具条/创世态时自动隐藏避让，并在「史记 · 编年」筛选栏提供持久化「播报：开/关」开关。
+
 ## v0.13.4（2026-12-17）修复移动端/iOS PWA 底部不透明遮挡块与无法全屏问题
 
 - **回退 `index.html` 状态栏元标签至 v0.11.0（`default`）并统一主题色**：将 `apple-mobile-web-app-status-bar-style` 从 `black-translucent` 恢复为 `default`，`theme-color` 与 `manifest.webmanifest` 统一为与起始页背景一致的 `#1c322c`，彻底消除 iOS 独立 PWA 模式下因 `black-translucent` + `height: 100%` 触发的底部约 54–59px 不透明遮挡条；

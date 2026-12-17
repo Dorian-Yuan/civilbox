@@ -71,7 +71,11 @@ export class App {
     this._hoverText = '';
     this.wakeLock = null;
     this.wakeRequested = false;
-    try { this.wakeRequested = localStorage.getItem('civilbox_wake') === '1'; } catch (e) { /* ignore */ }
+    this.bannerEnabled = true;
+    try {
+      this.wakeRequested = localStorage.getItem('civilbox_wake') === '1';
+      this.bannerEnabled = localStorage.getItem('civilbox_banner') !== '0';
+    } catch (e) { /* ignore */ }
     this._buildTools();
     this._bind();
     this.showStart();
@@ -219,7 +223,7 @@ export class App {
     });
     this.gameUi.innerHTML = `
       <div class="topbar" id="topbar"></div>
-      <div id="event-banner" class="event-banner" data-action="open-banner-target"></div>
+      <div id="event-banner" class="event-banner" role="status" aria-live="polite"></div>
       <div class="zoom-hud" id="zoom-hud">
         <button class="top-fab" data-action="zoom-in" aria-label="放大" title="放大视角">${icon('plus')}</button>
         <button class="top-fab" data-action="zoom-out" aria-label="缩小" title="缩小视角">${icon('minus')}</button>
@@ -250,6 +254,7 @@ export class App {
       this.gameUi.classList.remove('creation-mode');
       this.renderAll();
     }
+    this.renderer.camera.fitAll(10);
     if (this.wakeRequested) this.acquireWakeLock();
   }
 
@@ -319,30 +324,62 @@ export class App {
   }
 
   showEventBanner(e) {
-    if (!this.eventBannerEl || !e) return;
-    if (this._bannerQueue.length >= 4) this._bannerQueue.shift();
+    if (!this.bannerEnabled || !this.eventBannerEl || !e) return;
+    if (this.ui.sheet || this.ui.tool || this.ui.creationMode) return;
+    if (this._bannerQueue.length >= 2) this._bannerQueue.shift();
     this._bannerQueue.push(e);
     if (!this._bannerActive) this._pumpEventBanner();
   }
 
+  dismissEventBanner(clearQueue = false) {
+    clearTimeout(this._bannerTimer);
+    if (clearQueue) this._bannerQueue = [];
+    this._bannerActive = false;
+    this.eventBannerEl?.classList.remove('show');
+    this.gameUi?.classList.remove('has-banner');
+    if (!clearQueue && this._bannerQueue.length) {
+      this._bannerTimer = setTimeout(() => this._pumpEventBanner(), 140);
+    }
+  }
+
+  toggleBannerEnabled() {
+    this.bannerEnabled = !this.bannerEnabled;
+    try { localStorage.setItem('civilbox_banner', this.bannerEnabled ? '1' : '0'); } catch (e) { /* ignore */ }
+    if (!this.bannerEnabled) this.dismissEventBanner(true);
+    this.toast(this.bannerEnabled ? '史记快讯播报已开启' : '史记快讯播报已关闭');
+    this.renderSheetRoot();
+  }
+
   _pumpEventBanner() {
     const el = this.eventBannerEl;
-    if (!el) return;
+    if (!el || !this.bannerEnabled || this.ui.sheet || this.ui.tool || this.ui.creationMode) {
+      this._bannerActive = false;
+      el?.classList.remove('show');
+      this.gameUi?.classList.remove('has-banner');
+      return;
+    }
     const next = this._bannerQueue.shift();
     if (!next) {
       this._bannerActive = false;
       el.classList.remove('show');
+      this.gameUi?.classList.remove('has-banner');
       return;
     }
     this._bannerActive = true;
     this._currentBannerEvent = next;
-    el.innerHTML = `${icon('book')}<span>${esc(`${next.year}年${next.month}月 · ${next.text}`)}</span>`;
+    el.innerHTML = `
+      <button class="event-banner-body" data-action="open-banner-target" title="点击查看详情">
+        ${icon('book')}<span>${esc(`${next.year}年${next.month}月 · ${next.text}`)}</span>
+      </button>
+      <button class="event-banner-close" data-action="dismiss-banner" aria-label="关闭消息" title="关闭">${icon('close')}</button>`;
     el.classList.add('show');
+    this.gameUi?.classList.add('has-banner');
     clearTimeout(this._bannerTimer);
     this._bannerTimer = setTimeout(() => {
       el.classList.remove('show');
-      this._bannerTimer = setTimeout(() => this._pumpEventBanner(), 180);
-    }, 3400);
+      this.gameUi?.classList.remove('has-banner');
+      this._bannerTimer = setTimeout(() => this._pumpEventBanner(), 160);
+    }, 2600);
   }
 
   _syncHudVars() {
@@ -351,10 +388,15 @@ export class App {
     const dockH = Math.ceil(this.dockEl?.getBoundingClientRect().height || 0);
     const toolEl = this.toolbarRoot?.querySelector('.tool-bar');
     const toolH = Math.ceil(toolEl?.getBoundingClientRect().height || 0);
-    const toastBottom = (this.ui.creationMode ? 12 : dockH + 14) + (toolH > 0 ? toolH + 8 : 0);
+    const bottomInset = (this.ui.creationMode ? 0 : dockH) + (toolH > 0 ? toolH + 10 : 0);
+    const toastBottom = (this.ui.creationMode ? 12 : dockH + 38) + (toolH > 0 ? toolH + 8 : 0);
     document.documentElement.style.setProperty('--hud-top', `${topH}px`);
     document.documentElement.style.setProperty('--dock-real-h', `${dockH || 94}px`);
     document.documentElement.style.setProperty('--toast-bottom', `${toastBottom}px`);
+    if (this.renderer?.camera) {
+      this.renderer.camera.setInsets({ top: topH, bottom: bottomInset, left: 0, right: 0 });
+      if (this.world) this.renderer.camera.clampView();
+    }
     if (this.gameUi) {
       this.gameUi.classList.toggle('has-sheet', !!this.ui.sheet);
       this.gameUi.classList.toggle('has-tool', !!this.ui.tool);
@@ -1678,8 +1720,7 @@ export class App {
       }
       case 'open-banner-target': {
         const ev = this._currentBannerEvent;
-        if (this.eventBannerEl) this.eventBannerEl.classList.remove('show');
-        this._bannerActive = false;
+        this.dismissEventBanner(true);
         if (ev?.refs?.warId) { this.openEntity('war', ev.refs.warId); break; }
         if (ev?.refs?.cityId) { this.locateEntity('city', ev.refs.cityId); this.openEntity('city', ev.refs.cityId); break; }
         if (ev?.refs?.kingdomId) { this.locateEntity('kingdom', ev.refs.kingdomId); this.openEntity('kingdom', ev.refs.kingdomId); break; }
@@ -1690,6 +1731,14 @@ export class App {
         this.renderAll();
         break;
       }
+      case 'dismiss-banner':
+        sfx.play('tap');
+        this.dismissEventBanner(false);
+        break;
+      case 'toggle-banner':
+        sfx.play('tap');
+        this.toggleBannerEnabled();
+        break;
       case 'tool-cancel':
         this.cancelTool();
         break;

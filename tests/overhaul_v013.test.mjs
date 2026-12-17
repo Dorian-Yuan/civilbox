@@ -11,6 +11,7 @@ import { formAlliance, createJoinAlliancePlot, createStopWarPlot } from '../src/
 import { declareWar } from '../src/sim/war.js';
 import { stepPlotsDaily, plotIconName, plotTitle } from '../src/sim/plots.js';
 import { capturedTileSlice } from '../src/render/renderer.js';
+import { Camera } from '../src/render/camera.js';
 import { evaluatePosthumous } from '../src/history/posthumous.js';
 import { PIXEL_ICONS, icon } from '../src/ui/icons.js';
 import { renderStart } from '../src/ui/views.js';
@@ -145,4 +146,37 @@ test('开局页 1:1 保持 v0.11.0 结构，且全部 PWA 像素图标尺寸与�
   assert.ok(baseCss.includes('(display-mode: standalone)') && baseCss.includes('height: 100vh'));
   const swJs = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');
   assert.ok(swJs.includes("req.mode === 'navigate'"), 'Service Worker 导航请求必须走网络优先以避免旧 HTML 滞留');
+});
+
+test('相机计入 HUD 顶底安全区：放大后可完整拖动看到地图最上端与最下端', () => {
+  const cam = new Camera();
+  cam.setViewport(390, 844);
+  cam.setMap(128, 192);
+  cam.setInsets({ top: 74, bottom: 94, left: 0, right: 0 });
+  cam.fitAll(10);
+  // 全览态：地图顶底必须完全落在顶栏下方与底栏上方之间
+  assert.ok(cam.worldToScreen(64, 0).y >= 74, '全览时地图最上端不应被顶栏遮挡');
+  assert.ok(cam.worldToScreen(64, 192).y <= 844 - 94, '全览时地图最下端不应被底栏遮挡');
+
+  // 放大至多种高倍率，拖到最上端与最下端都必须完整露在 HUD 之间
+  for (const s of [6, 12, 24]) {
+    cam.scale = s;
+    cam.y = -999;
+    cam.clampView();
+    const topScreenY = cam.worldToScreen(64, 0).y;
+    assert.ok(topScreenY >= 74 + 8, `scale=${s} 拖到最顶时，地图北缘 y=0 应位于顶栏(74px)下方，实际=${topScreenY}`);
+
+    cam.y = 9999;
+    cam.clampView();
+    const botScreenY = cam.worldToScreen(64, 192).y;
+    assert.ok(botScreenY <= 844 - 94 - 8, `scale=${s} 拖到最底时，地图南缘 y=192 应位于底栏(750px)上方，实际=${botScreenY}`);
+  }
+});
+
+test('史记播报改为底部轻量细条，不再遮挡地图上方且支持关闭与开关', () => {
+  const pixelCss = fs.readFileSync(path.join(ROOT_DIR, 'styles/pixel.css'), 'utf8');
+  const blockMatch = pixelCss.match(/\.event-banner\s*\{[^}]*\}/);
+  assert.ok(blockMatch, '应存在 .event-banner 样式');
+  assert.ok(blockMatch[0].includes('bottom:'), '.event-banner 应定位于底部而非顶部');
+  assert.ok(!blockMatch[0].includes('top:'), '.event-banner 不应再使用 top 遮挡地图上方');
 });

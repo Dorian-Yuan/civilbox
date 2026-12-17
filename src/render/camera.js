@@ -10,12 +10,22 @@ export class Camera {
     this.mapH = 1;
     this.minScale = 1.2;
     this.maxScale = 30;
+    this.insets = { top: 0, bottom: 0, left: 0, right: 0 };
     this._anim = null;
   }
 
   setViewport(w, h) {
     this.vw = Math.max(1, w);
     this.vh = Math.max(1, h);
+  }
+
+  setInsets({ top = 0, bottom = 0, left = 0, right = 0 } = {}) {
+    this.insets = {
+      top: Math.max(0, Number(top) || 0),
+      bottom: Math.max(0, Number(bottom) || 0),
+      left: Math.max(0, Number(left) || 0),
+      right: Math.max(0, Number(right) || 0),
+    };
   }
 
   setMap(w, h) {
@@ -25,22 +35,42 @@ export class Camera {
 
   fitAll(padding = 12) {
     this._anim = null;
-    const sx = (this.vw - padding * 2) / this.mapW;
-    const sy = (this.vh - padding * 2) / this.mapH;
+    const padTop = this.insets.top + padding;
+    const padBottom = this.insets.bottom + padding;
+    const padLeft = this.insets.left + padding;
+    const padRight = this.insets.right + padding;
+    const usableW = Math.max(60, this.vw - padLeft - padRight);
+    const usableH = Math.max(60, this.vh - padTop - padBottom);
+    const sx = usableW / this.mapW;
+    const sy = usableH / this.mapH;
     this.scale = Math.max(0.8, Math.min(sx, sy));
     this.minScale = Math.max(0.8, Math.min(sx, sy) * 0.9);
-    this.x = this.mapW / 2;
-    this.y = this.mapH / 2;
+    this.x = this.mapW / 2 + (padRight - padLeft) / (2 * this.scale);
+    this.y = this.mapH / 2 + (padBottom - padTop) / (2 * this.scale);
   }
 
   clampView() {
-    const margin = 4; // 允许少量越界
-    const halfW = this.vw / (2 * this.scale);
-    const halfH = this.vh / (2 * this.scale);
-    if (halfW * 2 >= this.mapW + margin * 2) this.x = this.mapW / 2;
-    else this.x = Math.min(this.mapW + margin - halfW, Math.max(-margin + halfW, this.x));
-    if (halfH * 2 >= this.mapH + margin * 2) this.y = this.mapH / 2;
-    else this.y = Math.min(this.mapH + margin - halfH, Math.max(-margin + halfH, this.y));
+    const margin = 4; // 允许少量越界，确保顶底边缘彻底避开顶栏与底栏
+    const padTop = this.insets.top + 8;
+    const padBottom = this.insets.bottom + 8;
+    const padLeft = this.insets.left + 6;
+    const padRight = this.insets.right + 6;
+
+    const minX = (this.vw / 2 - padLeft) / this.scale - margin;
+    const maxX = this.mapW - (this.vw / 2 - padRight) / this.scale + margin;
+    if (minX >= maxX) {
+      this.x = this.mapW / 2 + (padRight - padLeft) / (2 * this.scale);
+    } else {
+      this.x = Math.min(maxX, Math.max(minX, this.x));
+    }
+
+    const minY = (this.vh / 2 - padTop) / this.scale - margin;
+    const maxY = this.mapH - (this.vh / 2 - padBottom) / this.scale + margin;
+    if (minY >= maxY) {
+      this.y = this.mapH / 2 + (padBottom - padTop) / (2 * this.scale);
+    } else {
+      this.y = Math.min(maxY, Math.max(minY, this.y));
+    }
   }
 
   panPixels(dx, dy) {

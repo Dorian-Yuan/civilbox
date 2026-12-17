@@ -472,6 +472,7 @@ function renderShijiTab(app) {
     const events = chronicle(w, { filter, limit: 140 });
     body = `
       <div class="chip-row" style="margin-bottom:12px">
+        <button class="chip ${app.bannerEnabled ? 'chip-gold' : ''}" data-action="toggle-banner" title="切换地图底部史记快讯播报">${app.bannerEnabled ? '播报：开' : '播报：关'}</button>
         ${filters.map(([id, name]) => `<button class="chip ${filter === id ? 'active' : ''}" data-action="shiji-filter" data-filter="${id}">${name}</button>`).join('')}
       </div>
       ${timelineHtml(events)}`;
