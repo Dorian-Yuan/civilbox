@@ -7,7 +7,7 @@ export function plotBubbleMetrics(scale = 3) {
   const ip = scale >= 6 ? 2 : 1; // 图标像素大小
   const pad = 3 * ip + 2; // 5 / 8
   const maxGrow = 2 * ip; // 呼吸最大扩张像素 2 / 4
-  const boxW = 12 * ip + 2 * (pad + maxGrow);
+  const boxW = 14 * ip + 2 * (pad + maxGrow);
   const boxH = boxW;
   const tailUnit = ip; // 尾尖每行像素高度
   const tailH = tailUnit * 3;
@@ -41,7 +41,7 @@ export function drawPlotBubble(ctx, sx, sy, opts = {}) {
   const phase = isGhost ? 0 : (Math.sin((timeMs / period + seed) * Math.PI * 2) + 1) / 2;
   const grow = isGhost ? 0 : Math.round(phase * m.maxGrow);
   const pad = m.pad + grow;
-  const boxW = 12 * m.ip + 2 * pad;
+  const boxW = 14 * m.ip + 2 * pad;
   const boxH = boxW;
   const cx = Math.round(sx);
   const tipY = Math.round(sy - m.tipGap) - (isGhost ? Math.round(ghostRise) : 0);

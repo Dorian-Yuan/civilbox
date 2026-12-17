@@ -478,7 +478,7 @@ export class Renderer {
         ctx.fillRect(Math.round(cx - 10), Math.round(cy - 10), 20, 20);
         ctx.fillStyle = '#a43129';
         ctx.fillRect(Math.round(cx - 8), Math.round(cy - 8), 16, 16);
-        drawPixelIcon(ctx, 'sword', cx, cy, 1, '#ffe4a0', '#2d1c10');
+        drawPixelIcon(ctx, 'sword', cx, cy, 1, 'multi', null);
         this.labelHits.push({ x: cx - 11, y: cy - 11, w: 22, h: 22, kind: 'war', id: war.id });
       }
     }
@@ -760,12 +760,12 @@ export class Renderer {
           ctx.fillRect(Math.round(sx) - 1, Math.round(sy) - 1, 3, 3);
         }
       }
-      if (isCap && (mode === 'political' || mode === 'war')) drawPixelIcon(ctx, 'crown', sx, sy - r - 7, scale >= 3.4 ? 1.3 : 1, '#ffe08a', '#2d1c10');
+      if (isCap && (mode === 'political' || mode === 'war')) drawPixelIcon(ctx, 'crown', sx, sy - r - 8, scale >= 3.4 ? 1.2 : 1, 'multi', null);
       if (mode === 'trade' && (city.local?.tradeRoutes > 0 || (city.buildings || []).some((b) => b.type === 'market' || b.type === 'dock'))) {
-        drawPixelIcon(ctx, 'gold', sx, sy - r - 7, scale >= 3.4 ? 1.2 : 1, '#ffd45e', '#2d1c10');
+        drawPixelIcon(ctx, 'gold', sx, sy - r - 8, scale >= 3.4 ? 1.15 : 1, 'multi', null);
       }
       // 密谋中的城市：城头火种标记，概览缩放亦可见
-      if (!isCap && plotByCity.has(city.id)) drawPixelIcon(ctx, 'fire', sx, sy - r - 8, scale >= 3.4 ? 1.3 : 1, '#d67a2e', '#2d1c10');
+      if (!isCap && plotByCity.has(city.id)) drawPixelIcon(ctx, 'fire', sx, sy - r - 8, scale >= 3.4 ? 1.2 : 1, 'multi', null);
       cityInfos.push({ city, k, sx, sy, color, isCap, isSel });
     }
 
@@ -802,7 +802,7 @@ export class Renderer {
     const nameFs = scale >= 4.6 ? 19 : 16;
     const subFs = scale >= 4.6 ? 12 : 11;
     const iconPix = 1;
-    const ICON_SZ = Math.ceil(12 * iconPix);
+    const ICON_SZ = Math.ceil(14 * iconPix);
     const subH = 15;
     const dotW = 15;
     const HALO = 'rgba(252,246,229,0.92)';
@@ -959,7 +959,7 @@ export class Renderer {
         if (!rect) continue;
         this.labelHits.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h, kind: 'alliance', id: al.id });
         const ly = rect.y + rect.h / 2;
-        drawPixelIcon(ctx, 'alliance', rect.x + 7, ly, 1, col, '#2d1c10');
+        drawPixelIcon(ctx, 'alliance', rect.x + 8, ly, 1, 'multi', null);
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.strokeStyle = HALO;
@@ -1367,7 +1367,7 @@ export class Renderer {
         ctx.fillRect(bx + 2, by + 2, pw - 4, 1);
         const midX = bx + pw / 2;
         // 第一行：双方国名 + 色块，中央刀剑
-        drawPixelIcon(ctx, 'sword', midX, by + 13, 1, '#ffe6a0', '#2d1c10');
+        drawPixelIcon(ctx, 'sword', midX, by + 13, 1, 'multi', null);
         ctx.font = `700 12px ${TAG_FONT}`;
         ctx.textBaseline = 'middle';
         const cutName = (s) => {

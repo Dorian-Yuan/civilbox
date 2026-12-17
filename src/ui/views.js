@@ -67,7 +67,7 @@ export function buildingIcon(type, level = 1, color = '#3F9B6B') {
 }
 
 // ============================================================
-// 起始页（双栏桌面一屏全览 + 一键演化预设）
+// 起始页（恢复 v0.11.0 居中单栏复古羊皮纸风格 · 免翻动一屏直达）
 // ============================================================
 export function renderStart(app) {
   const c = app.creation;
@@ -78,32 +78,26 @@ export function renderStart(app) {
       <h1 class="start-title">CIVIL<em>BOX</em></h1>
     </header>
     <section class="start-panel">
-      <div class="start-layout">
-        <div class="start-col-left">
-          <div class="start-step"><span class="step-no">1</span><h2>选择天下地貌</h2></div>
-          <div class="template-grid">
-            ${MAP_TEMPLATES.map((t) => `
-              <button class="template-card ${t.id === c.templateId ? 'active' : ''}" data-action="start-template" data-id="${t.id}">
-                <canvas class="template-preview" data-template="${t.id}" width="96" height="144"></canvas>
-                <span class="template-name">${esc(t.name)}</span>
-              </button>`).join('')}
-          </div>
-        </div>
-        <div class="start-col-right">
-          <div class="start-step"><span class="step-no">2</span><h2>世界尺寸</h2></div>
-          <div class="chip-row">
-            ${sizes.map((s) => `<button class="chip ${s.id === c.sizeId ? 'active' : ''}" data-action="start-size" data-id="${s.id}">${esc(s.name)} ${s.width}×${s.height}</button>`).join('')}
-          </div>
-          <div class="start-step"><span class="step-no">3</span><h2>世界种子</h2></div>
-          <div class="start-seed-row">
-            <div class="search-box">${icon('globe')}<input id="seed-input" type="text" inputmode="numeric" value="${esc(c.seed)}" data-role="seed" aria-label="世界种子" /></div>
-            <button class="btn btn-ghost" data-action="start-random-seed">随机</button>
-          </div>
-          <div class="start-actions">
-            <button class="btn btn-primary btn-lg" data-action="start-generate">${icon('sparkle')}进入创世（亲手撒人）</button>
-            <button class="btn btn-ghost" data-action="start-open-saves" aria-label="读取已有存档" title="读取已有存档">${icon('save')}读档</button>
-          </div>
-        </div>
+      <div class="start-step"><span class="step-no">1</span><h2>选择世界模板</h2></div>
+      <div class="template-grid">
+        ${MAP_TEMPLATES.map((t) => `
+          <button class="template-card ${t.id === c.templateId ? 'active' : ''}" data-action="start-template" data-id="${t.id}">
+            <canvas class="template-preview" data-template="${t.id}" width="96" height="144"></canvas>
+            <span class="template-name">${esc(t.name)}</span>
+          </button>`).join('')}
+      </div>
+      <div class="start-step"><span class="step-no">2</span><h2>世界尺寸</h2></div>
+      <div class="chip-row">
+        ${sizes.map((s) => `<button class="chip ${s.id === c.sizeId ? 'active' : ''}" data-action="start-size" data-id="${s.id}">${esc(s.name)} · ${s.width}×${s.height}</button>`).join('')}
+      </div>
+      <div class="start-step"><span class="step-no">3</span><h2>世界种子</h2></div>
+      <div class="start-seed-row">
+        <div class="search-box">${icon('globe')}<input id="seed-input" type="text" inputmode="numeric" value="${esc(c.seed)}" data-role="seed" aria-label="世界种子" /></div>
+        <button class="btn btn-ghost" data-action="start-random-seed">随机</button>
+      </div>
+      <div class="start-actions">
+        <button class="btn btn-primary btn-lg" data-action="start-generate">${icon('sparkle')}进入创世（亲手撒人）</button>
+        <button class="btn btn-ghost" data-action="start-open-saves" aria-label="读取已有存档" title="读取已有存档">${icon('save')}读档</button>
       </div>
     </section>
     <span class="version-tag start-version">v${APP_VERSION}</span>
