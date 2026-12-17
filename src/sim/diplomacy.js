@@ -2,13 +2,143 @@
 import { genAllianceName } from '../data/naming.js';
 import { STAGE_DEFS } from '../data/stages.js';
 import { pairKey, clamp } from '../core/util.js';
-import { addRelation, getRelation, setRelation, getAllianceOf } from '../entities/kingdom.js';
-import { isAtWar, warsOf, hasTruce } from './war.js';
+import { addRelation, getRelation, setRelation, getAllianceOf, leaveAlliance, kingdomPop } from '../entities/kingdom.js';
+import { citiesOfKingdom } from '../entities/city.js';
+import { computeGoodCitySites, areReachableByCity } from './city_sites.js';
+import { cityHousingTotal } from './economy.js';
+import {
+  isAtWar, isAtWarPair, warsOf, hasTruce, getNeutralKingdoms,
+  kingdomWarriorsCount, getWarAttackers, getWarDefenders, isWarAttacker, isWarDefender, isTotalWar,
+  WAR_DIPLOMACY_TIMEOUT_YEARS, WAR_MIN_WARRIORS, WAR_MIN_TARGET_AGE_YEARS, NEW_WAR_PLOT_COST,
+  WAR_TRUCE_YEARS, yearsSinceWarEnded,
+} from './war.js';
 import { setTradeAgreement, hasTradeAgreement } from './trade.js';
 import { logEvent } from './events.js';
 import {
   PLAN_PLOT_MONTHS, PLAN_PLOT_DAYS, plotPower, registerPlot, personHasActivePlot,
 } from './plot_shared.js';
+
+// 原版 DiplomacyHelpers.isWarNeeded 常量
+export const WAR_MAX_FREE_CITY_SITES = 200; // city_place_finder.zones.Count > 200
+export const WAR_POP_PRESSURE_RATIO = 0.6; // num < num2 * 0.6f
+
+export function isOpinionGood(world, aId, bId) {
+  if (aId === bId) return true;
+  // 原版 OpinionLibrary.opinion_in_war = -500：交战即视为关系不友好
+  if (isAtWarPair(world, aId, bId)) return false;
+  return getRelation(world, aId, bId) >= 0;
+}
+
+/** 原版 CivSystemObject.getAge()(王国)：已过年数 + 1（按公历年计，建国当年即 1 岁） */
+export function kingdomAgeYears(world, k) {
+  return Math.max(0, world.year - (k?.foundedYear ?? world.year)) + 1;
+}
+
+export function allianceWarriorsCount(world, alliance) {
+  if (!alliance || !alliance.active) return 0;
+  let total = 0;
+  for (const mid of alliance.members || []) {
+    const m = world.getKingdom(mid);
+    if (m && m.alive) total += kingdomWarriorsCount(world, mid);
+  }
+  return total;
+}
+
+/**
+ * 原版 WorldBox DiplomacyHelpers.isWarNeeded(pKingdom)（1:1 复刻）：
+ * 1) 有存世城市与都城；
+ * 2) 距上次终战已超过 5 年（diplomacy_years_war_timeout = 5）；
+ * 3) 当前未卷入任何战争（!wars.hasWars）；
+ * 4) 全国可战兵力 > 10（diplomacy_years_war_min_warriors = 10）；
+ * 5) 若城数 < 4：无空地可殖民则开战；若有 > 200 处可建城行政格则不开战；若总人口 < 住房容量 × 60% 则不开战。
+ */
+export function isWarNeeded(world, k, opts = {}) {
+  if (!k || !k.alive) return false;
+  const cities = citiesOfKingdom(world, k);
+  if (cities.length === 0) return false;
+  const capital = world.getCity(k.capitalCityId);
+  if (!capital || !capital.alive) return false;
+  if (k.lastWarEndDay != null && k.lastWarEndDay >= 0) {
+    const yearsSince = Math.floor(Math.max(0, (world.dayIndex - k.lastWarEndDay) / 360));
+    if (yearsSince <= WAR_DIPLOMACY_TIMEOUT_YEARS) return false;
+  }
+  if (isAtWar(world, k.id)) return false;
+  if (kingdomWarriorsCount(world, k.id) <= WAR_MIN_WARRIORS) return false;
+  if (cities.length < 4) {
+    const sites = opts.goodCitySites ?? computeGoodCitySites(world);
+    if (!sites.length) return true;
+    if (sites.length > WAR_MAX_FREE_CITY_SITES) return false;
+    const pop = kingdomPop(world, k);
+    let popCap = 0;
+    for (const c of cities) popCap += cityHousingTotal(c, k, world);
+    if (pop < popCap * WAR_POP_PRESSURE_RATIO) return false;
+  }
+  return true;
+}
+
+/** 原版 PlotsLibrary.new_war.check_launch：isWarNeeded 且同盟内无其他盟国国王正在谋划宣战 */
+export function canLaunchNewWarPlot(world, k, opts = {}) {
+  if (!isWarNeeded(world, k, opts)) return false;
+  const al = getAllianceOf(world, k.id);
+  if (al && al.active) {
+    for (const mid of al.members || []) {
+      if (mid === k.id) continue;
+      const ally = world.getKingdom(mid);
+      if (!ally || !ally.alive || !ally.rulerId) continue;
+      for (const p of world.plots || []) {
+        if (p.state === 'active' && p.type === 'war' && (p.initiatorPersonId === ally.rulerId || (p.supporters || []).includes(ally.rulerId))) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * 原版 WorldBox DiplomacyHelpers.getWarTarget(pInitiatorKingdom)（逐行复刻）：
+ * - 仅从中立国（isInWarWith 为假且非同一同盟）中筛选；
+ * - 目标须有城有都、getAge() >= 5（已过年数 >= 4，建国当年算 1 岁）；
+ * - 己方兵力（在盟则计全盟兵力）>= 目标兵力（在盟则计目标全盟兵力）；
+ * - 首都可达：同陆块，或发起国已掌握造船术（sailing）可跨海（不采用原版海洋 2500 格阈值）；
+ * - getYearsSince(relation.timestamp_last_war_ended) >= 5（默认时间戳 0，故开世 5 年内不选敌）
+ *   且 !isOpinionTowardsKingdomGood（关系 / 交战判定）；
+ * - 在全部符合条件的目标中择取距首都最近者。
+ */
+export function getWarTarget(world, k) {
+  if (!k || !k.alive) return null;
+  const myCap = world.getCity(k.capitalCityId);
+  if (!myCap || !myCap.alive) return null;
+  const neutrals = getNeutralKingdoms(world, k.id);
+  const myAl = getAllianceOf(world, k.id);
+  const myArmy = myAl ? allianceWarriorsCount(world, myAl) : kingdomWarriorsCount(world, k.id);
+
+  let best = null;
+  let bestDist = Infinity;
+  for (const item of neutrals) {
+    const itemCities = citiesOfKingdom(world, item);
+    const itemCap = world.getCity(item.capitalCityId);
+    if (!itemCities.length || !itemCap || !itemCap.alive) continue;
+    if (kingdomAgeYears(world, item) < WAR_MIN_TARGET_AGE_YEARS) continue;
+
+    const itemAl = getAllianceOf(world, item.id);
+    const itemArmy = itemAl ? allianceWarriorsCount(world, itemAl) : kingdomWarriorsCount(world, item.id);
+    if (myArmy < itemArmy) continue;
+
+    if (!areReachableByCity(world, myCap.center, itemCap.center, k)) continue;
+    // 原版：getYearsSince(timestamp_last_war_ended) < minimum_years_between_wars 则跳过
+    if (yearsSinceWarEnded(world, k.id, item.id) < WAR_TRUCE_YEARS) continue;
+    if (hasTruce(world, k.id, item.id)) continue;
+    if (isOpinionGood(world, k.id, item.id)) continue;
+
+    const d = kingdomDistance(world, k, item);
+    if (best === null || d < bestDist) {
+      bestDist = d;
+      best = item;
+    }
+  }
+  return best;
+}
 
 export function militaryStrength(world, k) {
   let s = 0;
@@ -186,15 +316,12 @@ export function releaseVassal(world, vassalId) {
 }
 
 export function pairAtWar(world, aId, bId) {
-  return (world.wars || []).some((w) => w.active && (
-    (w.attackers.includes(aId) && w.defenders.includes(bId))
-    || (w.attackers.includes(bId) && w.defenders.includes(aId))
-  ));
+  return isAtWarPair(world, aId, bId);
 }
 
 /**
  * 国王谋划宣战（原版 PlotsLibrary.new_war）：先整军备战 24 个月，期间都城顶气泡图标，
- * 期满由 plots.js 统一执行 declareWar；无影响力门槛以保留本作既有的战争节奏。
+ * 期满由 plots.js 统一执行 declareWar（固定为普通征服战 conquest，绝非宿怨总战 spite）。
  */
 export function createWarPlot(world, k, target, opts = {}) {
   if (!k || !target || !k.alive || !target.alive || k.id === target.id) return null;
@@ -203,6 +330,9 @@ export function createWarPlot(world, k, target, opts = {}) {
   const capital = world.getCity(k.capitalCityId) || world.getCity(k.cities[0]);
   if (!capital || !capital.alive) return null;
   if (hasTruce(world, k.id, target.id) || pairAtWar(world, k.id, target.id)) return null;
+  const myAl = getAllianceOf(world, k.id);
+  const tgtAl = getAllianceOf(world, target.id);
+  if (myAl && tgtAl && myAl.id === tgtAl.id) return null;
   if (personHasActivePlot(world, king.id)) return null;
   const id = world.nextId('plot');
   const plot = {
@@ -216,12 +346,13 @@ export function createWarPlot(world, k, target, opts = {}) {
     targetKingdomId: target.id,
     supporters: [king.id],
     leaderPersonId: king.id,
-    warType: opts.warType || ((king.attr?.ye ?? 50) > 60 ? 'conquest' : 'spite'),
+    warType: opts.warType || 'conquest',
     createdDay: world.dayIndex,
     createdYear: world.year,
     createdMonth: world.month,
-    progressMaxDays: PLAN_PLOT_DAYS,
-    cost: 0,
+    progressMaxDays: opts.durationDays ?? PLAN_PLOT_DAYS,
+    cost: opts.cost ?? 0,
+    enforceWarNeeded: !!opts.enforceWarNeeded,
     power: plotPower(king),
     byGod: false,
   };
@@ -343,14 +474,14 @@ export function createJoinAlliancePlot(world, k, alliance, opts = {}) {
  * 发起国王都城顶起和鸽气泡，默认 24 个月（720 日，PlotAsset.time_needed_months = 24）期满罢兵议和。
  */
 export function createStopWarPlot(world, war, initiatorK, opts = {}) {
-  if (!war || !war.active || !initiatorK || !initiatorK.alive) return null;
-  const isAtt = war.attackers.includes(initiatorK.id);
-  const isDef = war.defenders.includes(initiatorK.id);
+  if (!war || !war.active || isTotalWar(war) || !initiatorK || !initiatorK.alive) return null;
+  const isAtt = isWarAttacker(war, initiatorK.id);
+  const isDef = isWarDefender(world, war, initiatorK.id);
   if (!isAtt && !isDef) return null;
   if ((world.plots || []).some((p) => p.state === 'active' && p.type === 'stop_war' && p.targetWarId === war.id)) return null;
   const otherId = isAtt
-    ? (war.defenders.find((id) => world.getKingdom(id)?.alive) ?? null)
-    : (war.attackers.find((id) => world.getKingdom(id)?.alive) ?? null);
+    ? (getWarDefenders(world, war)[0] ?? null)
+    : (getWarAttackers(world, war)[0] ?? null);
   const otherK = otherId != null ? world.getKingdom(otherId) : null;
   if (!otherK || !otherK.alive) return null;
   const king = initiatorK.rulerId ? world.getPerson(initiatorK.rulerId) : null;
@@ -428,7 +559,7 @@ export function updateDiplomacy(world) {
     const ka = world.getKingdom(a);
     const kb = world.getKingdom(b);
     if (!ka || !kb || !ka.alive || !kb.alive) continue;
-    const atWarPair = world.wars.some((w) => w.active && ((w.attackers.includes(a) && w.defenders.includes(b)) || (w.attackers.includes(b) && w.defenders.includes(a))));
+    const atWarPair = isAtWarPair(world, a, b);
     if (!atWarPair) {
       // 和平岁月自然缓和旧怨
       v += (0 - v) * 0.01;
@@ -453,46 +584,10 @@ export function updateDiplomacy(world) {
   world.rng.shuffle(order);
   for (const k of order) {
     if (!k.alive) continue;
-    const myWars = warsOf(world, k.id);
     const myStrength = militaryStrength(world, k);
     const ruler = k.rulerId ? world.getPerson(k.rulerId) : null;
-    const ambition = ruler ? ruler.attr.ye / 100 : 0.4;
 
-    // 1) 宣战谋划：国王先整军备战（24 个月），期满才宣战；须本国已有可统兵出征的将军，避免空城虚战
-    const hasGeneral = k.cities.some((cid) => {
-      const c = world.getCity(cid);
-      return c && c.alive && c.generalId;
-    });
-    if (ruler && ruler.alive && hasGeneral && !personHasActivePlot(world, ruler.id) && myWars.length < maxWars(k)) {
-      let bestTarget = null;
-      let bestScore = -Infinity;
-      for (const other of kingdoms) {
-        if (other.id === k.id || !other.alive) continue;
-        if (isAtWar(world, other.id) && warsOf(world, other.id).length >= maxWars(other) + 1) continue;
-        if (hasTruce(world, k.id, other.id)) continue;
-        const rel = getRelation(world, k.id, other.id);
-        if (rel > -10) continue;
-        const adj = adjacency.has(pairKey(k.id, other.id));
-        const dist = kingdomDistance(world, k, other);
-        if (!adj && dist > 40 && !(hasTech(k, 'sailing') && dist <= 90)) continue;
-        const strength = militaryStrength(world, other);
-        const ratio = myStrength / Math.max(1, strength);
-        if (ratio < 0.85) continue;
-        const alli = getAllianceOf(world, other.id);
-        if (alli && myWars.length >= 1) continue;
-        let score = -rel * 0.5 + (adj ? 22 : 0) - dist * 0.15 + Math.min(18, ratio * 8) + (ruler?.attr.ye || 0) * 0.1;
-        if (score > bestScore) { bestScore = score; bestTarget = other; }
-      }
-      if (bestTarget) {
-        const rel = getRelation(world, k.id, bestTarget.id);
-        const ratio = myStrength / Math.max(1, militaryStrength(world, bestTarget));
-        const chance = 0.036 * (k.ai?.aggression || 1) * aggrLaw * (0.6 + ambition) * (rel < -45 ? 1.5 : 1) * (ratio > 1.25 ? 1.4 : 1);
-        if (world.rng.chance(chance)) {
-          const type = ambition > 0.6 || ratio > 1.25 ? 'conquest' : 'spite';
-          createWarPlot(world, k, bestTarget, { warType: type });
-        }
-      }
-    }
+    // 1) AI 宣战（new_war）与停战（stop_war）已完全移交 plots.js 按原版 WorldBox ClanManager + DiplomacyHelpers 逻辑执行
 
     // 2) 同盟 / 通商 / 联姻 / 宗藩
     const stageIdx = ['tribe', 'city', 'kingdom', 'empire'].indexOf(k.stage);
@@ -563,4 +658,4 @@ function kingdomDistance(world, a, b) {
   return Math.hypot((ca.center % map.width) - (cb.center % map.width), Math.floor(ca.center / map.width) - Math.floor(cb.center / map.width));
 }
 
-export { tryRoyalMarriage };
+export { tryRoyalMarriage, leaveAlliance, NEW_WAR_PLOT_COST };

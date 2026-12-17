@@ -2,6 +2,59 @@
 
 本项目遵循 `A.B.C` 版本：C 修复/优化/微调 +1，B 较大功能或 UI 升级 +1，A 重大重构 +1。
 
+## v0.20.1（2026-12-17）跨海可达性改以造船术为门槛
+
+- **宣战选敌的可达性判定（`src/sim/city_sites.js` / `src/sim/diplomacy.js`）**：
+  - 不再采用原版 2500 格海洋面积阈值（`goodForDocks()`）；`areReachableByCity` 改为：同一陆块直接可达，跨海要求发起国已掌握「造船术」（`sailing`）科技；
+  - `getWarTarget` 传入发起国调用，使 AI 在拥有造船术后可跨海选定宣战目标，未掌握时只考虑同陆块邻国。
+
+## v0.20.0（2026-12-17）按原版源码逐行对齐战争开始/参战/脱战/终战/一对多/城破归属
+
+- **开战与参战（`src/sim/war.js`，对照 `DiplomacyManager.startWar/startTotalWar`、`ClanManager.tryPlotWar`）**：
+  - `startWar` 只在“主攻国—主守国”已有战事（`getWar` 默认 `pOnlyMain=true`）时返回 `null`，不再返回既有战事；不再自行检查停战期、关系或兵力（这些交由 `getWarTarget` / 谋划 / 国王 AI）；
+  - `startTotalWar` 按原版：存世王国 ≤1 或攻方已主战一场总战则拒绝，攻方先退出同盟；`main_defender = null`，`war.defenders` 名单为空（动态守方只由 `getDefenders()` 返回除主攻外全部存世国）；
+  - `alliance_join`（conquest / whisper）拉入双方同盟全部成员，`joinAttackers/joinDefenders` 按原版仅做“不在本侧名单则加入”，不再写关系负值、不改压对方名单；
+  - `isDefender` 只看守方名单（total_war 下恒为 false），`hasKingdom` 对 total_war 恒为 true，`isInWarWith` 对 total_war 只以主攻国为敌对轴心。
+- **战争结束判定（`War.isActive` / `WarManager.update`）**：
+  - 年龄语义修正为原版 `getAge() = 已过年数 + 1`：`getAge() > 10` 等价于已过满 10 年才检查主攻/主守无城；`stop_war` 求和门槛同样改为已过满 10 年（`getAge() > 10`）即可；叛乱国龄门槛与宣战目标国龄门槛同步改为 `getAge() <= 15` / `< 5` 判定（已过 ≥15 年 / ≥4 年即可）；
+  - 非 total_war：主攻或主守任一覆灭即整战结束（一对多中主守覆灭，其余盟邦全部随止）；非主战盟邦覆灭只从当前名单剔除并记入战史全名单，战事继续；
+  - total_war：单个守方覆灭不终战，唯主攻覆灭、攻方名单清空或天下仅余 ≤1 国时终战。
+- **终战处理（`WarManager.endWar` / `War.endForSides`）**：
+  - 只做原版两件事：为“结束时仍在攻/守名单中”的国家写 `lastWarEndDay`，为“结束时攻方名单 × 守方名单”逐对写停战时间戳（默认时间戳 0 语义：开世不足 5 年 AI 不选敌）；total_war 守方名单为空，故终战不会给动态守方写停战/冷却；
+  - **移除自创的“和谈归还城池 / 保留已占选项”**：原版终战不改领土归属，城破后已易主城池保持现状；战争面板去掉“罢兵还地”按钮；
+  - GodBox 25% 和谈割地保留为独立可关扩展（非原版核心），仅在非灭国、非总战、非 silent 的和谈终战时按世界法则概率触发。
+- **单国/同盟脱战（`War.removeFromWar`、`godFriendship`）**：
+  - 按原版只做：按身份（攻方→当前守方 / 非攻方→当前攻方）逐国写关系停战时间戳、从攻守两份名单移除、主攻或主守被移除才置 `Ended`（下一帧终战）、无论是否主战都写该国 `lastWarEndDay`；
+  - total_war 下非主攻国调用该接口不会退出总战（`hasKingdom/isInWarWith` 对总战恒成立）；`godFriendship` 按 `eventFriendship` 对同盟全部成员逐个 `removeFromWar`（不因战事已结束而中断），并返回与原版一致的实际效果。
+- **城破归属（`City.findKingdomToJoinAfterCapture`）**：
+  - 跳过 total_war；仅考虑旧主国在战且攻取国与其敌对的战事；攻取国为该战主攻/主守则归自己；否则按原版“主战领袖与城相邻 ? 主战领袖 :（攻取者与城相邻 ? 攻取者 : 主战领袖）”三元式决定归属（旧主国为攻方看 `main_defender`，为守方看 `main_attacker`）。
+- **谋划与选敌（`src/sim/plots.js` / `src/sim/diplomacy.js`）**：
+  - `new_war` / `stop_war` / `rebellion` 的续存校验对齐 `PlotsLibrary.check_should_continue + PlotManager.checkIsRunning`：`new_war` 仅依赖发起者/城市/国家/目标存续、非同一同盟、`isWarNeeded` 持续成立；`stop_war` 仅依赖战事活跃与发起者存活；`rebellion` 校验发起者非国王且仍属旧国、支持者同国存活；
+  - 补回原版 `ClanManager._timestamp_last_plot` 全局 2 个月谋划节拍（`world.lastPlotDay`，随存档持久化）；
+  - `getWarTarget` 可达性改为原版 `City.reachableFrom`（同岛，或经同一片 ≥2500 格海洋连通；不再以航海术作为门槛）；`isOpinionGood` 在交战期间判为不友好（对应 `opinion_in_war = -500`）；`WAR_MIN_TARGET_AGE` 等年龄比较统一使用 `kingdomAgeYears`（已过年数+1）。
+- **战役与数据**：`warEndDay` 写入世界持久化；新增 `tests/overhaul_v020.test.mjs` 覆盖开战/参战/总战名单/终战结算/脱战/城破归属/年龄与谋划节拍，原 v0.17–v0.19 测试同步到原版阈值语义；全量 118 项测试通过。
+
+## v0.19.0（2026-12-17）1:1 复刻 WorldBox 0.22.9 完整战争体系
+
+- **5 类战争配置完全对齐原版 `WarTypeLibrary`（`src/sim/war.js`）**：
+  - 统一 `WAR_TYPES`：`conquest`（原版 `normal`，拉双方同盟、可密议息兵）、`spite`（宿怨总战，`total_war = true, forced_war = true`，退盟独战天下、不可密议息兵）、`rebellion`（叛乱独立，不自动拉全盟、以叛方命名、可密议息兵）、`inspire`（神力/政变起义，旧朝主攻叛方主守、不自动拉同盟、可密议息兵）、`whisper`（驱虎吞狼，拉双方同盟、不可密议息兵）；
+  - 修正 AI 不再错误发动 `spite` 战事，AI 宣战谋划一律发起普通征服战（`conquest`）。
+- **战争发动完全复刻 `DiplomacyHelpers.isWarNeeded` / `getWarTarget` 与 `ClanManager.tryPlotWar`（`src/sim/diplomacy.js` / `src/sim/plots.js`）**：
+  - AI 宣战条件严格对齐原版：距上次终战 > 5 年（`diplomacy_years_war_timeout`）、当前未在战争中（`!wars.hasWars`）、全国兵力 > 10（`diplomacy_years_war_min_warriors`）、城数 < 4 时检视空地与 60% 住房人口压力、同盟内无其他盟邦正在谋划宣战、国王年满 18 岁且消耗 **800 影响力** 发起 24 个月宣战谋划；
+  - 选敌规则严格对齐 `getWarTarget`：仅从中立国中筛出立国 ≥ 5 年、己方（或全盟）兵力 ≥ 目标（或目标全盟）兵力、首都可达（同陆块或航海术）、无 5 年停战期且关系 `< 0` 的国家，择距首都最近者宣战；谋划途中若结成同盟或不再满足 `isWarNeeded` 则中止。
+- **参战与加入既有战事规则 1:1 复刻（`src/sim/war.js` / `src/sim/plots.js` / `src/controls/godbox.js`）**：
+  - **同盟参战**：仅 `allianceJoin = true`（`conquest` / `whisper`）自动拉入双方同盟成员；
+  - **叛乱参战**：旧主若已有进行中的叛乱战，新叛国直接加入守方（`joinWarDefenders`）；新起叛乱战时仅旧主同盟中对旧主关系 `>= 0` 的友好盟邦加入攻方平叛；
+  - **驱虎吞狼（`whisper_of_war`）**：1:1 复刻 `ActionLibrary.whisperOfWar`——同阵营先将目标脱战、同盟仅令发动方退盟（3+ 国同盟保留余盟）、若目标已陷非总战且无共同敌人则发动方直接加入该战对立面，否则另启 `whisper` 新战；
+  - **宿怨总战（`spite`）**：新增神盒「举世皆敌」（`godSpiteWar`），发动国自动退盟并动态与天下所有其余存世国家开战。
+- **终战结算、脱战与一对多灭国处理 1:1 复刻 `War.isActive` / `War.endForSides` / `War.removeFromWar`（`src/sim/war.js` / `src/sim/battle.js` / `src/sim/simulation.js` / `src/controls/godbox.js`）**：
+  - **一对多 / 同盟战灭国逻辑**：消灭**非主战盟邦**仅将该亡国从活跃参战列表剔除（战史名单保留），战事在余部间继续；消灭**主目标国（`main_defender`）或主攻国（`main_attacker`）**则于**当日立即终结整场战争**，全部存活盟邦同步退场；
+  - **宿怨总战（`total_war`）例外**：消灭单个守方不终战，仅主攻国覆灭或天下仅余 ≤1 国时终战；
+  - **战后统一结算**：无论和谈或灭国终战，均执行原版 `endForSides`——为所有存活参战国写入 `lastWarEndDay`（5 年外交宣战冷却）、在存活敌对国间写入 5 年停战期、即时脱离进行中的战役与无效围城并解散无战征军，和平议和仍保留 GodBox 25% 和谈割地；
+  - **单国 / 同盟脱战（`godFriendship`）**：新增神盒「化干戈」（复刻 `eventFriendship`）——非主战国脱战后其余各国继续交战，主战国脱战则整场战事立即终结。
+- **战史战报、战争视图与 UI 适配（`src/history/shiji.js` / `src/render/renderer.js` / `src/ui/views.js` / `src/ui/app.js`）**：
+  - 战争卡片显示战争类型徽章与一对多/总战动态守方，战争视图支持宿怨总战多线战弧渲染。
+
 ## v0.18.0（2026-12-17）原版职官选任、谋反显赫立王、飞地丢弃与建筑脱籍、3 倍科技速率
 
 - **城主与将军选任完全复刻 WorldBox `CityBehCheckLeader`（`src/sim/succession.js`）**：

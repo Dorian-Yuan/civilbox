@@ -238,10 +238,12 @@ test('叛乱密谋：起事条件参考原版（国龄>15年、非都城人心�
   const { w, k, city, lord } = preparePlotWorld();
   assert.ok(k.cities.length >= 6, '测试国应有 6 城以越过城数上限');
   assert.equal(canLaunchRebellion(w, k, city, lord), true);
-  // 国龄须 >15 年
+  // 原版 getAge() <= 15 拒绝：getAge = 已过年数 + 1，故已过 >=15 年即可；已过 14 年（getAge=15）拒绝
   const fy = k.foundedYear;
-  k.foundedYear = w.year - 15;
+  k.foundedYear = w.year - 14;
   assert.equal(canLaunchRebellion(w, k, city, lord), false);
+  k.foundedYear = w.year - 15;
+  assert.equal(canLaunchRebellion(w, k, city, lord), true);
   k.foundedYear = fy;
   // 城市须人心思变（原版忠诚度 < 0）
   city.loyalty = 40;

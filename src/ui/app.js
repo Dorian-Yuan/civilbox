@@ -15,7 +15,7 @@ import { setResearchTarget } from '../sim/research.js';
 import {
   setBuildingPolicy, buildingPolicySummary, autoTargetCount, desiredBuildingCount, upgradeMode, maxAllowedLevel,
 } from '../sim/building_ai.js';
-import { makePeace } from '../sim/war.js';
+import { makePeace, getActiveWarBetween } from '../sim/war.js';
 import { foundClan, addToClan, getClanMaxMembers } from '../entities/clan.js';
 import { personDetail, notables, allKingdoms, allCities, allClans } from '../history/shiji.js';
 import {
@@ -815,7 +815,9 @@ export class App {
       toggleBloodline: T('血脉遗传', 'users', { needs: ['clan'], prompts: { clan: '选择家族' } }),
       setKingdomSuccessionLaw: T('王位继承法', 'law', { directMap: true, needs: ['kingdom', 'law'], prompts: { kingdom: '选择国家', law: '选择王位继承法' }, hint: '点击地图上的国家，再改定继承法。' }),
       instigateRebellion: T('挑唆叛乱', 'fire', { directMap: true, needs: ['city'], prompts: { city: '选择举旗的非都城市' }, hint: '点击地图上非都城邦，挑动城主两年后举旗自立。' }),
-      whisperWar: T('挑唆战端', 'sword', { directMap: true, twoStep: true, needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择兴兵方（攻方）', kingdom2: '选择被攻方（守方）' }, hint: '先后点击地图上两国疆域，驱虎吞狼挑起战火！' }),
+      whisperWar: T('挑唆战端', 'sword', { directMap: true, twoStep: true, needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择兴兵方（攻方）', kingdom2: '选择被攻方（守方）' }, hint: '先后点击地图上两国疆域；若乙国已在战火中则乘隙参战，否则另起新战。' }),
+      spiteWar: T('举世皆敌', 'fire', { directMap: true, needs: ['kingdom'], prompts: { kingdom: '选择与天下为敌的国家' }, hint: '点击地图上的国家，令其退出同盟并独自向天下诸国宣战。' }),
+      friendship: T('化干戈', 'dove', { directMap: true, needs: ['kingdom'], prompts: { kingdom: '选择退出战事的国家' }, hint: '点击地图上的交战国，令其及盟邦退出一场战争（若为主战国则整战结束）。' }),
       alliance: T('缔结同盟', 'handshake', { directMap: true, twoStep: true, needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择第一国', kingdom2: '选择第二国' }, hint: '先后点击地图上两国疆域，令其会盟誓约。' }),
       sacredAlliance: T('神圣同盟', 'sparkle', { directMap: true, twoStep: true, needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择第一国', kingdom2: '选择第二国' }, hint: '先后点击地图上两国疆域，立下神圣同盟。' }),
       dissolveAlliance: T('解散同盟', 'dove', { needs: ['alliance'], prompts: { alliance: '选择要解散的同盟' } }),
@@ -1360,7 +1362,19 @@ export class App {
         case 'whisperWar': {
           const war = G.godWhisperWar(w, d.kingdom, d.kingdom2);
           ok = !!war;
-          msg = ok ? `战端既启！「${war.name}」` : '挑衅未成（需两国皆存且非同国）';
+          msg = ok ? `战端既启！「${war.name}」` : '挑衅未成（需两国皆存、非同国且尚未交战）';
+          break;
+        }
+        case 'spiteWar': {
+          const war = G.godSpiteWar(w, d.kingdom);
+          ok = !!war;
+          msg = ok ? `举世皆敌！「${war.name}」` : '发动未成（需天下尚有余国且未处于宿怨总战中）';
+          break;
+        }
+        case 'friendship': {
+          const res = G.godFriendship(w, d.kingdom);
+          ok = !!res;
+          msg = ok ? (res.ended ? `战事已息！「${res.war.name}」` : `已退出「${res.war.name}」`) : '该国当前未卷入战事或无法单独退出宿怨总战';
           break;
         }
         case 'coup': {
@@ -1451,9 +1465,9 @@ export class App {
       if (fxTarget) {
         const wx = (fxTarget.center % w.width) + 0.5;
         const wy = Math.floor(fxTarget.center / w.width) + 0.5;
-        const isHostile = ['whisperWar', 'instigateRebellion', 'coup'].includes(tool.id);
+        const isHostile = ['whisperWar', 'spiteWar', 'instigateRebellion', 'coup'].includes(tool.id);
         this.renderer.triggerFx(isHostile ? 'shock' : 'bless', wx, wy, isHostile ? '#e65a48' : '#ffe08a');
-        sfx.play(isHostile ? 'war' : tool.id.includes('alliance') || tool.id.includes('Peace') || tool.id === 'ceasefire' ? 'peace' : 'bless');
+        sfx.play(isHostile ? 'war' : tool.id.includes('alliance') || tool.id.includes('Peace') || tool.id === 'ceasefire' || tool.id === 'friendship' ? 'peace' : 'bless');
       } else {
         sfx.play(ok ? 'bless' : 'cancel');
       }
@@ -1909,13 +1923,9 @@ export class App {
     const w = this.world;
     const ka = w.getKingdom(battle.sides[0].kingdomId);
     const kb = w.getKingdom(battle.sides[1].kingdomId);
-    for (const war of w.wars) {
-      if (!war.active) continue;
-      if (ka && kb) {
-        const aIn = war.attackers.includes(ka.id) || war.defenders.includes(ka.id);
-        const bIn = war.attackers.includes(kb.id) || war.defenders.includes(kb.id);
-        if (aIn && bIn) return war.id;
-      }
+    if (ka && kb) {
+      const war = getActiveWarBetween(w, ka.id, kb.id);
+      if (war) return war.id;
     }
     const any = w.wars.find((x) => x.active);
     return any ? any.id : 0;

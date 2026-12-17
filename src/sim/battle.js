@@ -871,13 +871,16 @@ export function endBattle(world, battle, winnerSide, reason = '') {
     reason,
   };
 
-  // 关联战争：更新战争分数与伤亡
+  // 关联战争：更新战争分数与伤亡（兼容全战 total_war）
   let war = null;
   if (kA && kB && kA.id !== kB.id) {
     for (const w of world.wars) {
       if (!w.active) continue;
-      const aIn = w.attackers.includes(kA.id) || w.defenders.includes(kA.id);
-      const bIn = w.attackers.includes(kB.id) || w.defenders.includes(kB.id);
+      if (w.totalWar || w.type === 'spite') {
+        const mainA = w.mainAttackerId ?? w.attackers?.[0];
+        if (kA.id === mainA || kB.id === mainA) { war = w; break; }
+        continue;
+      }
       const kaAtt = w.attackers.includes(kA.id);
       const kaDef = w.defenders.includes(kA.id);
       const kbAtt = w.attackers.includes(kB.id);
@@ -983,4 +986,37 @@ export function disbandArmy(world, army) {
   }
   army.units = [];
   removeArmy(world, army);
+}
+
+/** 和平或脱战时立即脱离进行中的战役（双方不再交战时不再继续厮杀） */
+export function disengageBattle(world, battle) {
+  if (!battle || !battle.active) return;
+  battle.active = false;
+  const bi = world.battles.indexOf(battle);
+  if (bi >= 0) world.battles.splice(bi, 1);
+  world.battleById?.delete(battle.id);
+  for (const side of battle.sides || []) {
+    const aids = side.armyIds?.length ? side.armyIds : (side.armyId ? [side.armyId] : []);
+    for (const aid of aids) {
+      const army = world.getArmy ? world.getArmy(aid) : world.armies.find((a) => a.id === aid);
+      if (!army || !army.alive) continue;
+      army.units = (army.units || []).filter((au) => {
+        const p = world.getPerson(au.pid);
+        return p && p.alive;
+      });
+      army.battleId = null;
+      if (army.kind === 'garrison') {
+        army.state = 'garrison';
+        army.objective = 'garrison';
+        army.targetCityId = null;
+      } else {
+        army.state = 'idle';
+        army.objective = 'defend';
+        army.targetCityId = null;
+        army.path = [];
+        army.pathIdx = 0;
+        army.siegeProgress = 0;
+      }
+    }
+  }
 }

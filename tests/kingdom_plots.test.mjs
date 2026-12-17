@@ -1,12 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeTestWorld } from './helpers.mjs';
-import { createWarPlot, createAlliancePlot, formAlliance } from '../src/sim/diplomacy.js';
+import { createWarPlot, createAlliancePlot, formAlliance, isWarNeeded } from '../src/sim/diplomacy.js';
+import { citiesOfKingdom, foundCity } from '../src/entities/city.js';
+import { createPerson } from '../src/entities/person.js';
+import { addUnitToArmy, ensureGarrison } from '../src/sim/armies.js';
 import { getAllianceOf, getRelation, setRelation } from '../src/entities/kingdom.js';
 import {
   stepPlotsDaily, plotAnchorCityIds, plotIconName, plotAccentColor,
   PLAN_PLOT_DAYS, PLAN_PLOT_MONTHS,
 } from '../src/sim/plots.js';
+
+
+function makeWarReady(w, k) {
+  // 原版 isWarNeeded：清掉参战/终战冷却，补足 >=4 城（绕开城数<4 的选址/人口压力判定）与 >10 兵力
+  for (const war of w.wars) {
+    if (war.active && (war.mainAttackerId === k.id || war.mainDefenderId === k.id || (war.attackers || []).includes(k.id) || (war.defenders || []).includes(k.id))) war.active = false;
+  }
+  k.lastWarEndDay = -1;
+  let guard = 0;
+  while (citiesOfKingdom(w, k).length < 4 && guard++ < 20) {
+    let center = -1;
+    for (let i = 0; i < w.map.owner.length; i++) {
+      if (w.map.owner[i] !== -1 || (w.map.main[i] !== 4 && w.map.main[i] !== 5)) continue;
+      const cx = i % w.width, cy = Math.floor(i / w.width);
+      const near = w.cities.some((c) => c.alive && Math.hypot((c.center % w.width) - cx, Math.floor(c.center / w.width) - cy) < 10);
+      if (!near) { center = i; break; }
+    }
+    if (center < 0) break;
+    foundCity(w, { kingdom: k, center, radius: 1, isColony: true });
+  }
+  const cap = w.getCity(k.capitalCityId) || w.getCity(k.cities[0]);
+  const g = ensureGarrison(w, cap);
+  let troops = 0;
+  for (const a of w.armies) if (a.alive && a.kingdomId === k.id) troops += a.units.filter((u) => w.getPerson(u.pid)?.alive).length;
+  for (let i = troops; i <= 12; i++) {
+    const p = createPerson(w, { city: cap, ageYears: 24, attr: { wu: 55, zhi: 50, zheng: 50, mei: 50, ye: 50, jian: 55 } });
+    addUnitToArmy(w, g, p, false);
+  }
+}
 
 function twoKingdoms(seed = 42) {
   const w = makeTestWorld({ seed, width: 128, height: 192, bands: 4, years: 22 });
@@ -19,8 +51,10 @@ function twoKingdoms(seed = 42) {
 
 test('宣战谋划：国王先整军备战 24 个月，都城顶气泡，期满才宣战', () => {
   const { w, kA, kB } = twoKingdoms();
-  // 清理两人已有外交纠葛，保证可宣战
+  // 清理两人已有外交纠葛，保证原版 isWarNeeded 成立
   w.truces = {};
+  makeWarReady(w, kA);
+  assert.equal(isWarNeeded(w, kA), true, '测试前置：kA 应满足原版 isWarNeeded');
   const plot = createWarPlot(w, kA, kB, { warType: 'conquest' });
   assert.ok(plot, '应创建宣战谋划');
   assert.equal(plot.type, 'war');
@@ -59,6 +93,7 @@ test('宣战谋划：国王先整军备战 24 个月，都城顶气泡，期满�
 test('宣战谋划：国王身故或目标覆灭则谋划中止，不宣战', () => {
   const { w, kA, kB } = twoKingdoms(42);
   w.truces = {};
+  makeWarReady(w, kA);
   const plot = createWarPlot(w, kA, kB);
   assert.ok(plot);
   const king = w.getPerson(kA.rulerId);
@@ -69,6 +104,7 @@ test('宣战谋划：国王身故或目标覆灭则谋划中止，不宣战', ()
   // 另起一局：目标国王身故（仍存国家）不影响宣战谋划；目标覆灭则中止
   const { w: w2, kA: a2, kB: b2 } = twoKingdoms(43);
   w2.truces = {};
+  makeWarReady(w2, a2);
   const p2 = createWarPlot(w2, a2, b2);
   assert.ok(p2);
   for (const cid of b2.cities.slice()) {

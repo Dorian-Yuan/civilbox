@@ -20,8 +20,9 @@ import { totalTechCost } from '../src/data/techs.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('v0.18.x 版本号与 package.json / sw.js 同步维护', () => {
-  assert.ok(/^0\.18\.\d+$/.test(APP_VERSION), `预期 0.18.x，实际 ${APP_VERSION}`);
+test('v0.18+ 版本号与 package.json / sw.js 同步维护', () => {
+  const [maj, min] = APP_VERSION.split('.').map(Number);
+  assert.ok(maj > 0 || min >= 18, `预期 >= 0.18，实际 ${APP_VERSION}`);
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(pkg.version, APP_VERSION);
   const sw = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');

@@ -4,7 +4,7 @@
 // 3) 每日按原版状态机推进占领值（0~100）：攻方控制点必须压过守方 + 箭塔才能推进；
 //    无兵驻守/守方占优/第三国争夺时按比例衰减，达到 100 则完成占领。
 import { clamp } from '../core/util.js';
-import { isAtWarPair, warsOf, captureCity } from './war.js';
+import { isAtWarPair, warsOf, captureCity, isTotalWar, isWarAttacker, isWarDefender, warHasKingdom, warIsInWarWith } from './war.js';
 import { endBattle } from './battle.js';
 import { forNeighbors4 } from '../world/map_ops.js';
 
@@ -190,36 +190,46 @@ function cityNeighbourKingdoms(world, city) {
 }
 
 /**
- * 原版 City.findKingdomToJoinAfterCapture：
- * 若攻取者是某场非主战盟国（并非主攻/主守），战果原则上归该战争中敌方的主战领袖；
- * 仅当主战领袖与攻取者都不与城市相邻时（或主战领袖不相邻而攻取者相邻）才归攻取者。
+ * 原版 City.findKingdomToJoinAfterCapture（逐行复刻）：
+ * 遍历攻取国（pKingdom = topK）参与的战事：
+ * - 跳过 total_war（原版：!war.getAsset().total_war）；
+ * - 仅考虑旧主国在该战事中、且攻取国与旧主国互为敌对的战事；
+ * - 若攻取国是该战事的主攻或主守 -> 归攻取国（break）；
+ * - 旧主国是攻方且存在 main_defender：main_defender 与城相邻 → 归 main_defender；
+ *   否则若攻取者与城相邻 → 归攻取者；否则仍归 main_defender；
+ * - 旧主国是守方且存在 main_attacker 时同理；
+ * - 都不满足则默认归攻取国。
  */
 export function findKingdomToJoinAfterCapture(world, city, topK) {
   if (!topK || !topK.alive) return topK;
   const cityK = world.getKingdom(city.kingdomId);
   if (!cityK) return topK;
-  let join = topK;
-  for (const war of warsOf(world, topK.id)) {
+  let join = null;
+  const pWars = warsOf(world, topK.id);
+  for (const war of pWars) {
     if (!war.active) continue;
-    const attackers = war.attackers || [];
-    const defenders = war.defenders || [];
-    const topSide = attackers.includes(topK.id) ? 'attackers' : defenders.includes(topK.id) ? 'defenders' : null;
-    const citySide = attackers.includes(cityK.id) ? 'attackers' : defenders.includes(cityK.id) ? 'defenders' : null;
-    if (!topSide || !citySide || topSide === citySide) continue;
-    const mainAtt = war.mainAttackerId ?? attackers[0] ?? null;
-    const mainDef = war.mainDefenderId ?? defenders[0] ?? null;
-    if (mainAtt === topK.id || mainDef === topK.id) break; // 主战方亲自攻取
-    // cityK 为攻方时，其对手主守；cityK 为守方时，其对手主攻
-    const leaderId = citySide === 'attackers' ? mainDef : mainAtt;
-    const leader = leaderId != null ? world.getKingdom(leaderId) : null;
-    if (leader && leader.alive && leader.id !== topK.id && isAtWarPair(world, leader.id, cityK.id)) {
-      const neighbours = cityNeighbourKingdoms(world, city);
-      const leaderNear = neighbours.has(leader.id);
-      const topNear = neighbours.has(topK.id);
-      join = (!leaderNear && topNear) ? topK : leader;
+    if (isTotalWar(war)) continue;
+    if (!warHasKingdom(world, war, cityK.id)) continue;
+    if (!warIsInWarWith(world, war, topK.id, cityK.id)) continue;
+    const mainA = war.mainAttackerId ?? null;
+    const mainD = war.mainDefenderId ?? null;
+    if (mainA === topK.id || mainD === topK.id) break;
+    const neighbours = cityNeighbourKingdoms(world, city);
+    if (isWarAttacker(war, cityK.id) && mainD != null) {
+      join = !neighbours.has(mainD)
+        ? (!neighbours.has(topK.id) ? world.getKingdom(mainD) : topK)
+        : world.getKingdom(mainD);
+      break;
     }
-    break;
+    if (isWarDefender(world, war, cityK.id) && mainA != null) {
+      join = !neighbours.has(mainA)
+        ? (!neighbours.has(topK.id) ? world.getKingdom(mainA) : topK)
+        : world.getKingdom(mainA);
+      break;
+    }
   }
+  if (!join) join = topK;
+  // 原版种族校验：本作只有人类一种族，恒等通过
   return join && join.alive ? join : topK;
 }
 

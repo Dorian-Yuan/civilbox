@@ -11,8 +11,8 @@ const PERSIST_KEYS = [
   'version', 'seed', 'name', 'templateId', 'width', 'height', 'map',
   'year', 'month', 'day', 'dayIndex', 'rngState',
   'kingdoms', 'cities', 'clans', 'people', 'armies', 'wars', 'alliances', 'routes', 'plots', 'bands',
-  'relations', 'tradeAgreements', 'truces', 'vassals', 'marriages',
-  'chronicle', 'history', 'settings', 'raceLaws', 'nextIds', 'usedNames', 'stats', 'battles',
+  'relations', 'tradeAgreements', 'truces', 'warEndDay', 'vassals', 'marriages',
+  'chronicle', 'history', 'settings', 'raceLaws', 'nextIds', 'usedNames', 'stats', 'battles', 'lastPlotDay',
   'worldRecords', 'flags', 'selected',
 ];
 
@@ -53,6 +53,7 @@ export class World {
       relations: {},
       tradeAgreements: [],
       truces: {},
+      warEndDay: {},
       vassals: {},
       marriages: [],
       chronicle: [],
@@ -67,6 +68,7 @@ export class World {
       stats: null,
       worldRecords: {},
       flags: {},
+      lastPlotDay: -99999,
     };
     const world = new World(data);
     world.rng = rng;
@@ -107,6 +109,8 @@ export class World {
     this.warById = new Map(this.wars.map((x) => [x.id, x]));
     this.allianceById = new Map(this.alliances.map((x) => [x.id, x]));
     this.routeById = new Map(this.routes.map((x) => [x.id, x]));
+    if (!this.truces) this.truces = {};
+    if (!this.warEndDay) this.warEndDay = {};
     if (!this.plots) this.plots = [];
     this.plotById = new Map(this.plots.map((x) => [x.id, x]));
     this.bandById = new Map(this.bands.map((x) => [x.id, x]));

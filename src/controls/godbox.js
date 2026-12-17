@@ -3,7 +3,7 @@
 import { genCityName, genKingdomName, genAllianceName, splitPersonName } from '../data/naming.js';
 import { STAGE_DEFS, STAGE_FLOW, isKingdomStage } from '../data/stages.js';
 import { BUILDING_BY_ID } from '../data/buildings.js';
-import { createKingdom, crownKing, kingdomPop, kingdomCities, getAllianceOf } from '../entities/kingdom.js';
+import { createKingdom, crownKing, kingdomPop, kingdomCities, getAllianceOf, leaveAlliance } from '../entities/kingdom.js';
 import {
   createCityObject, foundCity, claimTile, releaseTile, cityAddBuilding, cityRemoveBuilding,
   findBuildingTile, transferCity, citiesOfKingdom,
@@ -13,7 +13,12 @@ import {
   installRuler, assignRulerByGod, assignLordByGod, assignLord, chooseLord, chooseSuccessor,
   designateHeir, startReign, ensureCityLord, ensureKingdomLeadership, assignLord as relabelLord,
 } from '../sim/succession.js';
-import { cedeCity, makePeace, setTruce, captureCity, declareWar, isAtWar } from '../sim/war.js';
+import {
+  cedeCity, makePeace, setTruce, captureCity, declareWar, startTotalWar,
+  isAtWar, isAtWarPair, isTotalWar, isWarAttacker, warOnSameSide,
+  isInWarTogether, haveCommonEnemy, getRandomWarFor,
+  joinWarAttackers, joinWarDefenders, removeKingdomFromWar,
+} from '../sim/war.js';
 import { formAlliance, joinAlliance, dissolveAlliance, setVassal, releaseVassal } from '../sim/diplomacy.js';
 import { stageCoup, personalUnion, createRebellionPlot, sameRoyalClan, pickRebelRulerFromScope } from '../sim/plots.js';
 import { spawnBand, nearestWalkableTile } from './creation.js';
@@ -385,19 +390,91 @@ export function godCeasefire(world, aId, bId, years = 5) {
   return true;
 }
 
-/** 驱虎吞狼 / 挑起战端（参考 WorldBox whisper_of_war）：打破旧约或和平，令甲国向乙国宣战 */
+/**
+ * 驱虎吞狼 / 挑起战端（1:1 复刻 WorldBox ActionLibrary.whisperOfWar）：
+ * 1) 若两国已敌对 -> 放弃；
+ * 2) 若两国当前在同一场非总战中并肩作战 -> 先将乙国从该战移出（removeFromWar）；
+ * 3) 若两国同属一同盟 -> 仅令甲国退出该同盟（Alliance.leave，3+ 盟国时其余盟邦继续同盟）；
+ * 4) 若乙国已陷于某场非总战且甲乙无共同敌人 -> 甲国直接加入该战与乙国对立的一方（joinAttackers / joinDefenders）；
+ * 5) 否则开启一场新的驱虎吞狼战事（whisper，双方同盟自动卷入，且不可靠 AI 密议息兵结束）。
+ */
 export function godWhisperWar(world, attackerId, defenderId) {
   const a = world.getKingdom(attackerId);
   const b = world.getKingdom(defenderId);
   if (!a || !b || !a.alive || !b.alive || a.id === b.id) return null;
+  if (isAtWarPair(world, a.id, b.id)) return null;
+
+  if (isInWarTogether(world, a.id, b.id)) {
+    for (const w of (world.wars || []).slice()) {
+      if (w.active && !isTotalWar(w) && warOnSameSide(world, w, a.id, b.id)) {
+        removeKingdomFromWar(world, w, b, { silent: true });
+      }
+    }
+  }
+  const commonEnemy = haveCommonEnemy(world, a.id, b.id);
   const alA = getAllianceOf(world, a.id);
   const alB = getAllianceOf(world, b.id);
-  if (alA && alB && alA.id === alB.id) dissolveAlliance(world, alA);
+  if (alA && alB && alA.id === alB.id) {
+    leaveAlliance(world, a.id);
+  }
+  const existingWar = getRandomWarFor(world, b.id);
+  if (existingWar && !isTotalWar(existingWar) && !commonEnemy) {
+    if (isWarAttacker(existingWar, b.id)) {
+      joinWarDefenders(world, existingWar, a);
+    } else {
+      joinWarAttackers(world, existingWar, a);
+    }
+    godEvent(world, '乘隙参战', `神意暗中唆使，${a.name}借「${existingWar.name}」兴兵攻打${b.name}！`, { kingdomId: a.id, warId: existingWar.id }, 2);
+    return existingWar;
+  }
   const war = declareWar(world, a.id, b.id, 'whisper', { ignoreTruce: true });
   if (war) {
     godEvent(world, '挑起战端', `神意暗中唆使，${a.name}向${b.name}兴兵发难！`, { kingdomId: a.id, warId: war.id }, 2);
   }
   return war;
+}
+
+/** 宿怨总战（1:1 复刻 WorldBox DiplomacyManager.eventSpite）：令该国退出同盟并独自向天下所有其余国家宣战 */
+export function godSpiteWar(world, kingdomId) {
+  const k = world.getKingdom(kingdomId);
+  if (!k || !k.alive) return null;
+  const war = startTotalWar(world, k.id);
+  if (war) {
+    godEvent(world, '宿怨总战', `神降怨毒，${k.name}与天下诸国决裂，四面皆敌！`, { kingdomId: k.id, warId: war.id }, 3);
+  }
+  return war;
+}
+
+/**
+ * 化干戈为玉帛（逐行复刻 WorldBox DiplomacyManager.eventFriendship）：
+ * 1) 从该国参与的战事中随机取一场（wars.getWars(kingdom).GetRandom）；
+ * 2) 若该国无同盟：仅对该国调用 war.removeFromWar(kingdom)；
+ * 3) 否则对同盟内全部成员逐个调用 war.removeFromWar(member)（不因战事已 Ended 而中断）；
+ * 4) 主攻/主守被移除时该战事随之终结；total_war 下非主攻国调用 removeFromWar 并不能退出总战。
+ */
+export function godFriendship(world, kingdomId) {
+  const k = world.getKingdom(kingdomId);
+  if (!k || !k.alive) return null;
+  const war = getRandomWarFor(world, k.id);
+  if (!war) return null;
+  const totalWar = isTotalWar(war);
+  const al = getAllianceOf(world, k.id);
+  let touched = false;
+  if (!al || !al.active) {
+    touched = removeKingdomFromWar(world, war, k, { silent: true });
+  } else {
+    for (const mid of [...(al.members || [])]) {
+      const m = world.getKingdom(mid);
+      if (!m) continue;
+      if (removeKingdomFromWar(world, war, m, { silent: true })) touched = true;
+    }
+  }
+  if (!touched) return null;
+  if (totalWar && war.active) return null;
+  godEvent(world, '化干戈为玉帛', war.active
+    ? `神降仁德，${k.name}${al ? '及诸盟邦' : ''}退出「${war.name}」，独享太平。`
+    : `神降仁德，${k.name}罢兵息战，「${war.name}」就此终结。`, { kingdomId: k.id, warId: war.id }, 2);
+  return { war, ended: !war.active };
 }
 
 /** 干预正在进行的谋划：cancel 中止 / finish 立即促成（仅推进至完成） */
@@ -639,8 +716,10 @@ export const GODBOX = {
   releaseVassal: godReleaseVassal,
   enfeoff: godEnfeoff,
   forcePeace: godForcePeace,
+  friendship: godFriendship,
   ceasefire: godCeasefire,
   whisperWar: godWhisperWar,
+  spiteWar: godSpiteWar,
   plotIntervene: godPlotIntervene,
   coup: godCoup,
   personalUnion: godPersonalUnion,

@@ -120,9 +120,11 @@ test('完全复刻 WorldBox 原版求和算法：无早期超时停火，须满 
   assert.equal(kingdomWarriorsCount(w, a.id), 20);
   assert.equal(kingdomWarriorsCount(w, b.id), 8);
 
-  // 2) 战龄 <= 10 年：不能发起 stop_war
-  w.dayIndex = war.startDay + WAR_STOP_MIN_AGE_YEARS * 360; // 正好 10 年（原版 <= 10 拒绝）
-  assert.equal(canStartStopWarPlot(w, war, a, kingA), false, '战龄未超过 10 年不得发起求和');
+  // 2) 原版 current.getAge() <= 10 拒绝：getAge = 已过年数 + 1，故已过 >=10 年即可（差 1 日仍拒绝）
+  w.dayIndex = war.startDay + WAR_STOP_MIN_AGE_YEARS * 360 - 1;
+  assert.equal(canStartStopWarPlot(w, war, a, kingA), false, '已过未满 10 年不得发起求和');
+  w.dayIndex = war.startDay + WAR_STOP_MIN_AGE_YEARS * 360; // 正好 10 年（getAge=11）
+  assert.equal(canStartStopWarPlot(w, war, a, kingA), true, '已过满 10 年（getAge=11）即可发起求和');
 
   // 3) 战龄 > 10 年后，依次验证各项阻断条件
   w.dayIndex = war.startDay + (WAR_STOP_MIN_AGE_YEARS + 1) * 360;
