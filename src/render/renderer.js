@@ -587,7 +587,8 @@ export class Renderer {
         if (!k) continue;
         const cx = city.center % mw, cy = Math.floor(city.center / mw);
         const scx = sxOf(cx + 0.5), scy = syOf(cy + 0.5);
-        if (scx < -90 || scy < -90 || scx > vw + 90 || scy > vh + 90) continue;
+        const cullM = Math.max(140, scale * 24);
+        if (scx < -cullM || scy < -cullM || scx > vw + cullM || scy > vh + cullM) continue;
         for (const b of city.buildings) {
           if (b.x > vis.x1 + 2 || b.x < vis.x0 - 2 || b.y > vis.y1 + 2 || b.y < vis.y0 - 2) continue;
           const isPalace = b.type === 'palace';

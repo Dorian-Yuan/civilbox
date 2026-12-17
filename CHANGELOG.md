@@ -2,6 +2,16 @@
 
 本项目遵循 `A.B.C` 版本：C 修复/优化/微调 +1，B 较大功能或 UI 升级 +1，A 重大重构 +1。
 
+## v0.16.0（2026-12-17）城邦建筑分区铺展与战时疆界互相倾轧
+
+- **城邦建筑分区铺展，彻底解决扎堆城心（`src/entities/city.js` / `src/render/renderer.js`）**：
+  - 重写 `findBuildingTile`，参考 WorldBox `CityBehBuild` 引入通用院落间距防拥挤机制与全城功能分区：民居分散铺展于全城各街区（22%~88% 城径，自动借道路连片）、农庄优先落于外围开阔肥田带（45%~95% 城径）、伐木场/采石场/矿场贴合林地与山丘富集处、瞭望塔与城墙布防外围边境并拉开纵深间隔、市政商业建筑错落环绕中内环；
+  - 放宽地图渲染器建筑视口快速剔除边距（`Math.max(140, scale * 24)`），放大查看城邦外围街区建筑时绝不被误裁切。
+- **两国交战疆界互相倾轧（`src/sim/border_war.js` / `src/sim/simulation.js` / `src/entities/city.js`）**：
+  - 复刻 WorldBox `CityBehBorderSteal` 并扩展为双向战线推拉（`updateWartimeBorderPush`）：交战接壤敌城依双方局部兵力、守军、在场征军与箭塔压力比按月互相蚕食无建筑边境地块，呈现真实拉锯战线；
+  - 新增征军踏境推进（`stepArmyBorderPush`）：野战大军进犯敌国边境时，每 4 日直接沿军锋将接壤友城疆界向前推进 1~2 格；
+  - 严格保护敌城城心、现有建筑所在格与核心领土（≥12 格），并在地块易主时自动清理旧城未完工程。
+
 ## v0.15.1（2026-12-17）修复君主与显赫者个人声望恒为 0 问题
 
 - **个人声望积累与功绩结算（`src/sim/prestige.js` / `src/sim/simulation.js` / `src/sim/succession.js` / `src/sim/stages.js` / `src/sim/research.js` / `src/sim/battle.js` / `src/sim/war.js` / `src/entities/clan.js`）**：

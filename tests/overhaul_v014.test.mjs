@@ -331,6 +331,11 @@ test('无家族新生儿随机取姓（不传承父母姓氏），入族之子�
   }
   const overflowChildren = [];
   for (let round = 0; round < 30 && overflowChildren.length < 10; round++) {
+    // 保持家族满员（防止测试推进数年中填充成员自然死亡空出名额）
+    while (clan.members.length < getClanMaxMembers(clan)) {
+      const filler = createPerson(w, { city, ageYears: 20 });
+      addToClan(w, clan, filler, { silent: true });
+    }
     father.lastChildMonth = null;
     mother.lastChildMonth = null;
     father.children = [];
