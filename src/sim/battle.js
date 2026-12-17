@@ -4,6 +4,7 @@ import { baseBattleStats } from '../entities/person.js';
 import { techsUnlockedEffects } from '../data/techs.js';
 import { formationOffsets, placeOffsets, FORMATIONS } from './formation.js';
 import { killPerson } from './lifecycle.js';
+import { addPersonPrestige } from './prestige.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
 import { TILE } from '../core/constants.js';
@@ -895,11 +896,20 @@ export function endBattle(world, battle, winnerSide, reason = '') {
     const delta = 6 + Math.min(6, Math.abs(dead[0] - dead[1]) * 0.15);
     war.score = clamp((war.score || 0) + (winnerIsAttacker ? delta : -delta), -120, 120);
   }
-  // 君主治世统计
+  // 君主治世统计与战功声望
   const wk = winnerK;
   const lk = loserK;
   if (wk && wk.reign) wk.reign.battlesWon = (wk.reign.battlesWon || 0) + 1;
   if (lk && lk.reign) lk.reign.battlesLost = (lk.reign.battlesLost || 0) + 1;
+  const loserDead = dead[1 - winnerSide] || 0;
+  const wLeader = winnerMeta.leaderId ? world.getPerson(winnerMeta.leaderId) : null;
+  const lLeader = loserMeta.leaderId ? world.getPerson(loserMeta.leaderId) : null;
+  if (wLeader && wLeader.alive) addPersonPrestige(wLeader, 25 + Math.min(40, Math.floor(loserDead / 2)));
+  if (lLeader && lLeader.alive) addPersonPrestige(lLeader, -6);
+  const wKing = wk?.rulerId ? world.getPerson(wk.rulerId) : null;
+  const lKing = lk?.rulerId ? world.getPerson(lk.rulerId) : null;
+  if (wKing && wKing.alive) addPersonPrestige(wKing, 15 + Math.min(25, Math.floor(loserDead / 3)));
+  if (lKing && lKing.alive) addPersonPrestige(lKing, -4);
 
   if (!world.history.battles) world.history.battles = [];
   world.history.battles.push(report);

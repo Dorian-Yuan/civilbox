@@ -2,6 +2,7 @@
 import { STAGE_DEFS } from '../data/stages.js';
 import { setKingdomStage, kingdomPop } from '../entities/kingdom.js';
 import { onKingdomStageReached } from './succession.js';
+import { addPersonPrestige } from './prestige.js';
 import { logEvent } from './events.js';
 
 export function kingdomStageMetrics(world, k) {
@@ -44,6 +45,10 @@ export function checkStageEvolution(world) {
     ) {
       const old = k.stage;
       setKingdomStage(world, k, next, { silent: true });
+      const rulerP = k.rulerId ? world.getPerson(k.rulerId) : null;
+      if (rulerP && rulerP.alive) {
+        addPersonPrestige(rulerP, next === 'empire' ? 100 : next === 'kingdom' ? 60 : 30);
+      }
       if (next === 'kingdom' || next === 'empire') {
         onKingdomStageReached(world, k);
         if (next === 'empire') {

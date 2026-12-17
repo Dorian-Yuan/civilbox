@@ -2,6 +2,7 @@
 // 分裂/独立时，新国家会回退一部分最先进科技并独立攀升，旧国科技不变但会因人口/经济流失而变慢
 import { TECHS, TECH_BY_ID, isTechAvailable, techsUnlockedEffects } from '../data/techs.js';
 import { cityBuildingEffects, cityHousingTotal } from './economy.js';
+import { addPersonPrestige } from './prestige.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
 
@@ -96,6 +97,8 @@ export function updateResearch(world) {
     k.research.progress += techPointsForKingdom(world, k);
     if (k.research.progress >= tech.cost) {
       if (!k.techs.includes(tech.id)) k.techs.push(tech.id);
+      const rulerP = k.rulerId ? world.getPerson(k.rulerId) : null;
+      if (rulerP && rulerP.alive) addPersonPrestige(rulerP, 10 * (tech.tier || 1));
       k.research.current = null;
       k.research.progress = 0;
       logEvent(world, {

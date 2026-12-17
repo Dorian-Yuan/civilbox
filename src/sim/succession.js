@@ -6,6 +6,7 @@ import { logEvent } from './events.js';
 import { crownKing, kingdomPop, usedEraBases } from '../entities/kingdom.js';
 import { foundClan, addToClan, makeRoyalClan, clanAliveMembers, pickClanChief } from '../entities/clan.js';
 import { evaluatePosthumous } from '../history/posthumous.js';
+import { addPersonPrestige } from './prestige.js';
 
 export function refreshEra(world, kingdom) {
   if (!isKingdomStage(kingdom.stage) || !kingdom.eraBase) return;
@@ -62,6 +63,7 @@ export function startReign(world, kingdom, person) {
     talents: [...(person.talents || [])],
   };
   person.title = STAGE_DEFS[kingdom.stage]?.rulerTitle || '国王';
+  addPersonPrestige(person, kingdom.reign.index === 0 ? 35 : 20);
   refreshEra(world, kingdom);
 }
 
@@ -477,6 +479,7 @@ export function assignLord(world, city, person, opts = {}) {
   shiftPersonToCity(world, person, city);
   person.kingdomId = k.id;
   city.lordId = person.id;
+  addPersonPrestige(person, 10);
   const open = city.history.lords.find((l) => l.toYear == null);
   if (open) open.toYear = world.year;
   city.history.lords.push({ personId: person.id, name: person.name, fromYear: world.year, toYear: null, title: '城主' });
@@ -510,6 +513,7 @@ export function assignGeneral(world, city, person, opts = {}) {
   shiftPersonToCity(world, person, city);
   person.kingdomId = k.id;
   city.generalId = person.id;
+  addPersonPrestige(person, 10);
   // 平民将军上任时同样开宗立族
   if (!person.clanId) foundClan(world, person, city, { silent: !!opts.silent });
   if (!opts.silent) {

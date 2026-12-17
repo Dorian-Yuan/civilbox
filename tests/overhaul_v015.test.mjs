@@ -11,6 +11,7 @@ import { updateCityTerritory, cityZoneRange, maxCitiesFor } from '../src/sim/cit
 import { foundCity } from '../src/entities/city.js';
 import { createPerson } from '../src/entities/person.js';
 import { stableLabelSort, warDisplayProfile } from '../src/render/renderer.js';
+import { addPersonPrestige, updatePersonPrestige } from '../src/sim/prestige.js';
 import { APP_VERSION } from '../src/core/version.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -162,4 +163,21 @@ test('稳定标签排序与战时标牌分层降噪规则正确生效', () => {
   // 3) 城市概览中的忠诚构成折叠卡同样带稳定 data-acc
   const viewsSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/ui/views.js'), 'utf8');
   assert.ok(viewsSrc.includes('data-acc="city-loyalty-'), '忠诚构成折叠卡应具备稳定 data-acc 键');
+});
+
+test('君主/城主/将军/族长声望（p.prestige）随在位与功绩真实累积，不再恒为 0', () => {
+  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 2, years: 12 });
+  const k = w.kingdoms.find((x) => x.alive && x.rulerId);
+  assert.ok(k);
+  const king = w.getPerson(k.rulerId);
+  assert.ok(king && king.alive);
+  assert.ok((king.prestige || 0) > 50, `在位君主应已累积可观声望（当前 ${king.prestige}）`);
+  const cap = w.getCity(k.capitalCityId);
+  const lord = cap?.lordId ? w.getPerson(cap.lordId) : null;
+  assert.ok(lord && (lord.prestige || 0) > 20, `在任城主应已累积声望（当前 ${lord?.prestige}）`);
+
+  const before = king.prestige;
+  updatePersonPrestige(w);
+  assert.ok(king.prestige > before, '月度结算应持续提升在位君主声望');
+  assert.equal(addPersonPrestige(king, -999999), 0, '声望折损下限为 0');
 });
