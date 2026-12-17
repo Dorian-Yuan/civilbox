@@ -12,6 +12,7 @@ import { drawBoatIcon, boatPixelForScale } from './ships.js';
 import { drawPlotBubble, plotBubbleMetrics } from './plot_bubbles.js';
 import { plotAnchorCityIds, plotIconName, plotAccentColor, plotProgress } from '../sim/plot_shared.js';
 import { drawPixelUnit, drawDeadMarker, drawCaravanSprite } from './units.js';
+import { isAtWar, isTotalWar, getWarDefenders } from '../sim/war.js';
 
 // 地图标签采用非像素字体（宋体系），与像素 UI 形成层次
 const MAP_FONT = '"Songti SC", "Noto Serif SC", "STSong", "SimSun", serif';
@@ -154,7 +155,7 @@ export function modeColorOfCity(world, city, mode) {
     return al ? allianceColorOf(al) : mixHex(k.color, '#d8cfb8', 0.22);
   }
   if (mode === 'war') {
-    const atWar = world.wars.some((w) => w.active && (w.attackers.includes(k.id) || w.defenders.includes(k.id)));
+    const atWar = isAtWar(world, k.id);
     if (atWar) return city.captureTicks > 15 ? mixHex(k.color, '#e04838', 0.28) : k.color;
     return mixHex(k.color, '#857d6e', 0.72);
   }
@@ -258,7 +259,7 @@ export class Renderer {
     let sig = world.kingdoms.map((k) => `${k.id}:${k.color}`).join(',') + '|' + world.cities.filter((c) => c.alive).length;
     if (mode === 'clan') sig += '|' + world.cities.filter((c) => c.alive).map((c) => c.lordId || 0).join('.');
     if (mode === 'alliance') sig += '|' + world.alliances.filter((a) => a.active).map((a) => `${a.id}:${a.members.join('.')}`).join(';');
-    if (mode === 'war') sig += '|' + world.wars.filter((x) => x.active).map((x) => `${x.id}:${x.attackers.join('.')}-${x.defenders.join('.')}`).join(';');
+    if (mode === 'war') sig += '|' + world.wars.filter((x) => x.active).map((x) => `${x.id}:${x.type}:${x.attackers.join('.')}-${isTotalWar(x) ? 'ALL' : x.defenders.join('.')}`).join(';');
     if (mode === 'trade') sig += '|' + world.cities.filter((c) => c.alive).map((c) => `${c.id}:${c.local?.tradeRoutes || 0}`).join('.');
     if (mode === 'city') sig += '|' + world.cities.filter((c) => c.alive).map((c) => `${c.id}:${c.kingdomId}`).join('.');
     const key = `${ver}|${sig}|${mode}`;
@@ -553,45 +554,51 @@ export class Renderer {
       ctx.setLineDash([]);
     }
 
-    // 战争视图：交战双方主战都城之间的战线弧与双剑徽记（参考 WorldBox MapIconLibrary）
+    // 战争视图：交战双方主战都城之间的战线弧与双剑徽记（支持 total_war 一对多连线）
     if (mode === 'war') {
       for (const war of world.wars || []) {
         if (!war.active) continue;
         const ka = world.getKingdom(war.mainAttackerId ?? war.attackers?.[0]);
-        const kd = world.getKingdom(war.mainDefenderId ?? war.defenders?.[0]);
         const ca = ka ? world.getCity(ka.capitalCityId) : null;
-        const cd = kd ? world.getCity(kd.capitalCityId) : null;
-        if (!ca || !ca.alive || !cd || !cd.alive) continue;
+        if (!ca || !ca.alive) continue;
+        const defIds = isTotalWar(war)
+          ? getWarDefenders(world, war)
+          : [war.mainDefenderId ?? war.defenders?.[0]].filter((id) => id != null);
         const ax = sxOf((ca.center % mw) + 0.5);
         const ay = syOf(Math.floor(ca.center / mw) + 0.5);
-        const dx = sxOf((cd.center % mw) + 0.5);
-        const dy = syOf(Math.floor(cd.center / mw) + 0.5);
-        const mx = (ax + dx) / 2;
-        const my = (ay + dy) / 2 - Math.min(48, Math.hypot(dx - ax, dy - ay) * 0.18);
-        ctx.strokeStyle = 'rgba(20,10,6,0.38)';
-        ctx.lineWidth = 3.2;
-        ctx.setLineDash([7, 5]);
-        ctx.lineDashOffset = -(timeMs / 45);
-        ctx.beginPath();
-        ctx.moveTo(ax, ay);
-        ctx.quadraticCurveTo(mx, my, dx, dy);
-        ctx.stroke();
-        ctx.strokeStyle = 'rgba(229,77,59,0.74)';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.moveTo(ax, ay);
-        ctx.quadraticCurveTo(mx, my, dx, dy);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.lineDashOffset = 0;
-        const cx = (ax + dx) * 0.25 + mx * 0.5;
-        const cy = (ay + dy) * 0.25 + my * 0.5;
-        ctx.fillStyle = '#2d1c10';
-        ctx.fillRect(Math.round(cx - 8), Math.round(cy - 8), 16, 16);
-        ctx.fillStyle = '#a43129';
-        ctx.fillRect(Math.round(cx - 7), Math.round(cy - 7), 14, 14);
-        drawPixelIcon(ctx, 'sword', cx, cy, 0.9, 'multi', null);
-        this.labelHits.push({ x: cx - 10, y: cy - 10, w: 20, h: 20, kind: 'war', id: war.id });
+        for (const did of defIds) {
+          const kd = world.getKingdom(did);
+          const cd = kd ? world.getCity(kd.capitalCityId) : null;
+          if (!cd || !cd.alive) continue;
+          const dx = sxOf((cd.center % mw) + 0.5);
+          const dy = syOf(Math.floor(cd.center / mw) + 0.5);
+          const mx = (ax + dx) / 2;
+          const my = (ay + dy) / 2 - Math.min(48, Math.hypot(dx - ax, dy - ay) * 0.18);
+          ctx.strokeStyle = 'rgba(20,10,6,0.38)';
+          ctx.lineWidth = 3.2;
+          ctx.setLineDash([7, 5]);
+          ctx.lineDashOffset = -(timeMs / 45);
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.quadraticCurveTo(mx, my, dx, dy);
+          ctx.stroke();
+          ctx.strokeStyle = isTotalWar(war) ? 'rgba(243,150,31,0.82)' : 'rgba(229,77,59,0.74)';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.quadraticCurveTo(mx, my, dx, dy);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.lineDashOffset = 0;
+          const cx = (ax + dx) * 0.25 + mx * 0.5;
+          const cy = (ay + dy) * 0.25 + my * 0.5;
+          ctx.fillStyle = '#2d1c10';
+          ctx.fillRect(Math.round(cx - 8), Math.round(cy - 8), 16, 16);
+          ctx.fillStyle = isTotalWar(war) ? '#b85c14' : '#a43129';
+          ctx.fillRect(Math.round(cx - 7), Math.round(cy - 7), 14, 14);
+          drawPixelIcon(ctx, 'sword', cx, cy, 0.9, 'multi', null);
+          this.labelHits.push({ x: cx - 10, y: cy - 10, w: 20, h: 20, kind: 'war', id: war.id });
+        }
       }
     }
 

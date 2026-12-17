@@ -44,6 +44,8 @@ export function runDay(world, opts = {}) {
   }
   stepPlotsDaily(world);
   if (!opts.skipBattles) updateBattles(world, opts.battleDt ?? 0.2);
+  // 每日复核战争存续（复刻原版 WarManager.update：主攻/主守国覆灭当日即止战，不拖延至月末）
+  if ((world.wars || []).some((w) => w.active)) updateWars(world);
   if (newMonth) runMonthly(world);
   if (newYear) runYearly(world);
   world.syncRng();

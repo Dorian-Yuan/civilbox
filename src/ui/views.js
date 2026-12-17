@@ -26,6 +26,7 @@ import { getBuildingSprite } from '../render/sprites.js';
 import { RACE_LAW_META } from '../controls/godbox.js';
 import { TITLE_INFO, ANCESTOR_TITLES } from '../data/titles.js';
 import { plotAnchorCityIds, plotProgress, plotMonthsLeft, plotAccentColor, plotTitle, plotIconName } from '../sim/plot_shared.js';
+import { warsOf, isAtWarPair, isTotalWar, getWarTypeAsset } from '../sim/war.js';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (n) => formatInt(Number.isFinite(n) ? n : 0);
@@ -406,10 +407,12 @@ function renderWorldTab(app) {
         const ta = rep.totals.attackers.troops;
         const td = rep.totals.defenders.troops;
         const tot = ta + td || 1;
+        const aColor = w.getKingdom(war.mainAttackerId ?? war.attackers[0])?.color || '#c94f45';
+        const dColor = isTotalWar(war) ? '#f3961f' : (w.getKingdom(war.mainDefenderId ?? war.defenders[0])?.color || '#3c82c4');
         return `<button class="mini-war" style="width:100%;text-align:left" data-action="open" data-kind="war" data-id="${war.id}">
           <div class="mini-war-head"><span>${esc(war.name)}</span><span class="badge badge-danger">${war.startYear}年起</span></div>
           <div class="mini-war-sides">${esc(a)} <span class="badge">攻</span> vs <span class="badge">守</span> ${esc(d)}</div>
-          <div class="ratio-bar"><i style="width:${(ta / tot) * 100}%;background:${w.getKingdom(war.attackers[0])?.color || '#888'}"></i><i style="width:${(td / tot) * 100}%;background:${w.getKingdom(war.defenders[0])?.color || '#888'}"></i></div>
+          <div class="ratio-bar"><i style="width:${(ta / tot) * 100}%;background:${aColor}"></i><i style="width:${(td / tot) * 100}%;background:${dColor}"></i></div>
         </button>`;
       }).join('') : `<div class="hint-line">${icon('dove')}天下暂无战事，列国各安其境。</div>`}
     </div>
@@ -653,7 +656,10 @@ function renderGodboxTab(app) {
         ${godBtn('releaseVassal', '解除宗藩', 'flag')}
         ${godBtn('enfeoff', '裂土分封', 'crown')}
         ${godBtn('forcePeace', '和平之约', 'dove')}
+        ${godBtn('friendship', '化干戈', 'dove')}
         ${godBtn('ceasefire', '停火之约', 'hourglass')}
+        ${godBtn('whisperWar', '挑唆战端', 'sword', 'danger')}
+        ${godBtn('spiteWar', '举世皆敌', 'fire', 'danger')}
         ${godBtn('coup', '宫廷政变', 'swapCrown', 'danger')}
         ${godBtn('personalUnion', '共主联邦', 'ring')}
         ${godBtn('reintegrate', '迎还王统', 'ring')}
@@ -920,7 +926,7 @@ function renderKingdomSheet(app, sheet) {
       </div>
       `;
   } else if (tab === 'diplomacy') {
-    const activeWars = w.wars.filter((x) => x.active && (x.attackers.includes(k.id) || x.defenders.includes(k.id)));
+    const activeWars = warsOf(w, k.id);
     const al = (w.alliances || []).find((a) => a.active && a.members.includes(k.id)) || null;
     let allianceHtml = '';
     if (al) {
@@ -945,7 +951,7 @@ function renderKingdomSheet(app, sheet) {
     const others = allKingdoms(w, false).filter((x) => x.alive && x.id !== k.id);
     const relRows = others.map((o) => {
       const rel = getRel(w, k.id, o.id);
-      const atWar = activeWars.some((x) => (x.attackers.includes(k.id) && x.defenders.includes(o.id)) || (x.defenders.includes(k.id) && x.attackers.includes(o.id)));
+      const atWar = isAtWarPair(w, k.id, o.id);
       const allied = !!(al && al.members.includes(o.id));
       const vassalOf = w.vassals?.[o.id]?.suzerainId === k.id;
       const suzerainOf = w.vassals?.[k.id]?.suzerainId === o.id;
@@ -1657,8 +1663,9 @@ function renderArmySheet(app, sheet) {
 function warCardHtml(app, war, showActions = true) {
   const w = app.world;
   const rep = warReport(w, war);
-  const aColor = w.getKingdom(war.attackers[0])?.color || '#c94f45';
-  const dColor = w.getKingdom(war.defenders[0])?.color || '#3c82c4';
+  const typeAsset = getWarTypeAsset(war.type);
+  const aColor = w.getKingdom(war.mainAttackerId ?? war.attackers[0])?.color || '#c94f45';
+  const dColor = isTotalWar(war) ? '#f3961f' : (w.getKingdom(war.mainDefenderId ?? war.defenders[0])?.color || '#3c82c4');
   const ta = rep.totals.attackers.troops;
   const td = rep.totals.defenders.troops;
   const pa = rep.totals.attackers.pop;
@@ -1673,6 +1680,7 @@ function warCardHtml(app, war, showActions = true) {
   return `<div class="war-card">
     <div class="war-title-row">
       <span class="war-name">${esc(war.name)}</span>
+      <span class="badge ${isTotalWar(war) ? 'badge-gold' : ''}">${esc(typeAsset.label)}</span>
       <span class="badge ${war.active ? 'badge-danger' : ''}">${war.active ? '进行中' : '已结束'}</span>
       ${war.result ? `<span class="badge">${esc(war.result.summary || '')}</span>` : ''}
       <span class="row-aside" style="margin-left:auto">${war.startYear}年 · ${durMonths >= 12 ? `${Math.floor(durMonths / 12)}年${durMonths % 12}月` : `${durMonths}月`}</span>
@@ -1735,8 +1743,7 @@ function renderWarSheet(app, sheet) {
     </div></div></div>` : ''}
     ${casualties.length ? `<div class="section"><div class="section-title">阵亡</div><div class="action-row" style="margin-top:0">${casualties.map(([id, n]) => `<span class="badge badge-danger">${esc(w.getKingdom(Number(id))?.name || '?')} ${n}人</span>`).join('')}</div></div>` : ''}
     ${war.active ? `<div class="section"><div class="section-title">神盒调停</div><div class="god-grid">
-      <button class="god-btn" data-action="war-peace" data-war="${war.id}" data-keep="1">${icon('dove')}<span>战胜者保有所占</span></button>
-      <button class="god-btn" data-action="war-peace" data-war="${war.id}" data-keep="0">${icon('dove')}<span>罢兵还地</span></button>
+      <button class="god-btn" data-action="war-peace" data-war="${war.id}" data-keep="1">${icon('dove')}<span>神意停战</span></button>
     </div></div>` : ''}`;
   return sheetFrame({
     titleHtml: `<span>${esc(war.name)}</span> ${war.active ? '<span class="badge badge-danger">进行中</span>' : '<span class="badge">已结束</span>'}`,

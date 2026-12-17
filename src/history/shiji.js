@@ -4,6 +4,7 @@ import { TITLE_INFO, ANCESTOR_TITLES } from '../data/titles.js';
 import { TALENT_BY_ID } from '../data/talents.js';
 import { ROLE_NAMES } from '../core/constants.js';
 import { kingdomPop } from '../entities/kingdom.js';
+import { isTotalWar, getWarAttackers, getWarDefenders } from '../sim/war.js';
 
 export function worldOverview(world) {
   let pop = 0;
@@ -71,11 +72,22 @@ export function allWars(world) {
 }
 
 export function warSideNames(world, war) {
-  const names = (ids) => ids.map((id) => {
+  const names = (ids) => (ids || []).map((id) => {
     if (id === 0) return '叛军';
     return world.getKingdom(id)?.name || '佚名';
   }).join('、');
-  return { attackers: names(war.attackers), defenders: names(war.defenders) };
+  const attIds = war.active
+    ? getWarAttackers(world, war)
+    : (war.allAttackers?.length ? war.allAttackers : war.attackers);
+  if (isTotalWar(war)) {
+    const defIds = war.active ? getWarDefenders(world, war) : (war.allDefenders || []);
+    const defLabel = defIds.length > 3 ? `天下诸国（${defIds.length}国）` : (names(defIds) || '天下诸国');
+    return { attackers: names(attIds), defenders: defLabel };
+  }
+  const defIds = war.active
+    ? getWarDefenders(world, war)
+    : (war.allDefenders?.length ? war.allDefenders : war.defenders);
+  return { attackers: names(attIds), defenders: names(defIds) };
 }
 
 export function warReport(world, war) {
@@ -94,8 +106,12 @@ export function warReport(world, war) {
       names: warSideNames(world, war),
     };
   }
+  const sides = {
+    attackers: getWarAttackers(w, war),
+    defenders: getWarDefenders(w, war),
+  };
   for (const side of ['attackers', 'defenders']) {
-    for (const id of war[side]) {
+    for (const id of sides[side]) {
       const k = w.getKingdom(id);
       if (!k || !k.alive) continue;
       for (const cid of k.cities) {

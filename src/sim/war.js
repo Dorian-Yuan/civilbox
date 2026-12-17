@@ -1,17 +1,104 @@
-// 战争：宣战、占领城市、战争分数、WorldBox 原版停战议和与 GodBox 和谈割地
+// 战争：1:1 复刻 WorldBox 0.22.9（WarTypeLibrary / War / WarManager / DiplomacyManager）与 GodBox 和谈割地
 import { genWarName } from '../data/naming.js';
 import { logEvent } from './events.js';
 import { pairKey, clamp } from '../core/util.js';
-import { transferCity, findBuildingTile, citiesOfKingdom } from '../entities/city.js';
-import { finalizeKingdomEnd, checkKingdomAlive } from './succession.js';
-import { disbandArmy } from './battle.js';
+import { getAllianceOf, leaveAlliance } from '../entities/kingdom.js';
+import { transferCity, citiesOfKingdom } from '../entities/city.js';
+import { checkKingdomAlive } from './succession.js';
+import { disbandArmy, disengageBattle } from './battle.js';
 import { addPersonPrestige } from './prestige.js';
 import { cancelBuildProject } from './building_ai.js';
 
-// 原版 WorldBox SimGlobalAsset & GodBox PeaceLandCession 常量
+// 原版 WorldBox SimGlobalAsset / PlotsLibrary & GodBox PeaceLandCession 常量
 export const WAR_STOP_MIN_AGE_YEARS = 10; // SimGlobals.m.minimum_age_before_war_stop
 export const WAR_TRUCE_YEARS = 5; // SimGlobals.m.minimum_years_between_wars
+export const WAR_DIPLOMACY_TIMEOUT_YEARS = 5; // SimGlobals.m.diplomacy_years_war_timeout
+export const WAR_MIN_WARRIORS = 10; // SimGlobals.m.diplomacy_years_war_min_warriors
+export const WAR_MIN_TARGET_AGE_YEARS = 5; // SimGlobals.m.minimum_kingdom_age_for_attack
+export const NEW_WAR_PLOT_COST = 800; // PlotsLibrary.new_war.cost
 export const DEFAULT_PEACE_LAND_CESSION_CHANCE = 0.25; // GodBox 和谈割地默认 25%
+
+/**
+ * 原版 WorldBox WarTypeLibrary 5 种战争类型配置（WarTypeAsset）：
+ * - conquest (normal): 普通征服战；拉双方同盟参战；可密议息兵
+ * - spite: 神力宿怨总战（total_war = true, forced_war = true）；攻方先退盟、与天下所有其余国家为敌；不可密议息兵
+ * - inspire: 神力/政变起义战；不自动拉同盟；以守方（叛军）命名；可密议息兵
+ * - rebellion: 叛乱独立战；不自动拉全盟（仅与旧主交好的盟邦在 startRebellion 中加入攻方）；以守方命名；可密议息兵
+ * - whisper (whisper_of_war): 驱虎吞狼；拉双方同盟参战；不可密议息兵
+ */
+export const WAR_TYPES = {
+  conquest: {
+    id: 'conquest',
+    worldboxId: 'normal',
+    label: '征服战',
+    nameTemplate: 'conquest',
+    kingdomForNameAttacker: true,
+    allianceJoin: true,
+    forcedWar: false,
+    totalWar: false,
+    rebellion: false,
+    canEndWithPlot: true,
+  },
+  spite: {
+    id: 'spite',
+    worldboxId: 'spite',
+    label: '宿怨总战',
+    nameTemplate: 'spite',
+    kingdomForNameAttacker: true,
+    allianceJoin: false,
+    forcedWar: true,
+    totalWar: true,
+    rebellion: false,
+    canEndWithPlot: false,
+  },
+  inspire: {
+    id: 'inspire',
+    worldboxId: 'inspire',
+    label: '起义之战',
+    nameTemplate: 'inspire',
+    kingdomForNameAttacker: false,
+    allianceJoin: false,
+    forcedWar: false,
+    totalWar: false,
+    rebellion: true,
+    canEndWithPlot: true,
+  },
+  rebellion: {
+    id: 'rebellion',
+    worldboxId: 'rebellion',
+    label: '叛乱独立',
+    nameTemplate: 'rebellion',
+    kingdomForNameAttacker: false,
+    allianceJoin: false,
+    forcedWar: false,
+    totalWar: false,
+    rebellion: true,
+    canEndWithPlot: true,
+  },
+  whisper: {
+    id: 'whisper',
+    worldboxId: 'whisper_of_war',
+    label: '驱虎吞狼',
+    nameTemplate: 'whisper',
+    kingdomForNameAttacker: true,
+    allianceJoin: true,
+    forcedWar: false,
+    totalWar: false,
+    rebellion: false,
+    canEndWithPlot: false,
+  },
+};
+
+export function getWarTypeAsset(type) {
+  if (type === 'normal') return WAR_TYPES.conquest;
+  if (type === 'whisper_of_war') return WAR_TYPES.whisper;
+  return WAR_TYPES[type] || WAR_TYPES.conquest;
+}
+
+export function isTotalWar(war) {
+  if (!war) return false;
+  return !!(war.totalWar || getWarTypeAsset(war.type).totalWar);
+}
 
 export function hasTruce(world, a, b) {
   if (a === b) return false;
@@ -20,18 +107,111 @@ export function hasTruce(world, a, b) {
 }
 
 export function setTruce(world, a, b, years = WAR_TRUCE_YEARS) {
+  if (a === b) return;
   if (!world.truces) world.truces = {};
   world.truces[pairKey(a, b)] = world.dayIndex + 360 * years;
 }
 
-/** 原版 WarTypeLibrary.can_end_with_plot：驱虎吞狼（whisper）不可靠 AI 密议息兵结束 */
-export function warCanEndWithPlot(war) {
-  if (!war) return false;
-  return war.type !== 'whisper';
+/**
+ * 原版 DiplomacyRelation.data.timestamp_last_war_ended = curWorldTime：
+ * 记录两国上次战争结束的时刻（原版默认值为 0，故世界开初 5 年内 AI 不会选敌宣战）。
+ */
+export function noteWarEndedBetween(world, a, b) {
+  if (a === b || a == null || b == null) return;
+  if (!world.warEndDay) world.warEndDay = {};
+  world.warEndDay[pairKey(a, b)] = world.dayIndex;
+  setTruce(world, a, b, WAR_TRUCE_YEARS);
 }
 
-/** 原版 Kingdom.getArmy()：统计王国所有在世可战兵员（城防驻军 + 野战征军） */
+/** 原版 World.getYearsSince(relation.timestamp_last_war_ended)：默认时间戳 0 */
+export function yearsSinceWarEnded(world, a, b) {
+  if (a === b) return 9999;
+  const t = world.warEndDay?.[pairKey(a, b)] ?? 0;
+  return Math.floor(Math.max(0, world.dayIndex - t) / 360);
+}
+
+/** 原版 Kingdom.checkEndWar()：记录该国上次终战时刻，触发 5 年外交宣战冷却（diplomacy_years_war_timeout） */
+export function checkEndWarKingdom(world, kingdomOrId) {
+  const k = typeof kingdomOrId === 'object' ? kingdomOrId : world.getKingdom(kingdomOrId);
+  if (!k) return;
+  k.lastWarEndDay = world.dayIndex;
+}
+
+/** 原版 WarTypeLibrary.can_end_with_plot：驱虎吞狼（whisper）与宿怨总战（spite）不可靠 AI 密议息兵结束 */
+export function warCanEndWithPlot(war) {
+  if (!war) return false;
+  return !!getWarTypeAsset(war.type).canEndWithPlot;
+}
+
+/** 原版 CivSystemObject.getAge()：已过年数 + 1（用于战争与王国年龄的严格比较） */
+export function warGetAgeYears(world, war) {
+  return Math.floor(Math.max(0, (world.dayIndex ?? 0) - (war?.startDay ?? 0)) / 360) + 1;
+}
+
+/** 原版 War.getAttackers()：返回数据中的攻方王国 ID 列表（死亡成员在下一次 isActive 时剔除） */
+export function getWarAttackers(world, war) {
+  if (!war) return [];
+  return (war.attackers || []).slice();
+}
+
+/** 原版 War.getDefenders()：total_war 动态返回除主攻国外的全部存世文明国家，其余返回当前守方列表 */
+export function getWarDefenders(world, war) {
+  if (!war) return [];
+  if (isTotalWar(war)) {
+    const mainA = war.mainAttackerId ?? war.attackers?.[0];
+    return (world.kingdoms || []).filter((k) => k.alive && k.id !== mainA).map((k) => k.id);
+  }
+  return (war.defenders || []).slice();
+}
+
+/** 原版 War.isAttacker：只看 _hashset_attackers（即数据中的当前攻方名单） */
+export function isWarAttacker(war, kingdomId) {
+  if (!war) return false;
+  return (war.attackers || []).includes(kingdomId);
+}
+
+/** 原版 War.isDefender：只看 _hashset_defenders（total_war 的守方名单为空，不会动态把天下诸国都算作 defender） */
+export function isWarDefender(world, war, kingdomId) {
+  if (!war) return false;
+  return (war.defenders || []).includes(kingdomId);
+}
+
+/** 原版 War.hasKingdom(pKingdom)：total_war 对任何国家恒为 true */
+export function warHasKingdom(world, war, kingdomId) {
+  if (!war) return false;
+  if (isTotalWar(war)) return true;
+  return (war.attackers || []).includes(kingdomId) || (war.defenders || []).includes(kingdomId);
+}
+
+/** 原版 War.isInWarWith(pKingdom, pTarget) */
+export function warIsInWarWith(world, war, a, b) {
+  if (!war || !war.active) return false;
+  if (isTotalWar(war)) {
+    const mainA = war.mainAttackerId ?? war.attackers?.[0];
+    if (a === mainA) return true;
+    if (b === mainA) return true;
+  }
+  const att = war.attackers || [];
+  const def = war.defenders || [];
+  if (att.includes(a) && def.includes(b)) return true;
+  if (def.includes(a) && att.includes(b)) return true;
+  return false;
+}
+
+/** 原版 War.onTheSameSide(pKingdom1, pKingdom2)：基于攻/守名单集合判断 */
+export function warOnSameSide(world, war, a, b) {
+  if (!war || !war.active) return false;
+  const att = war.attackers || [];
+  if (att.includes(a) && att.includes(b)) return true;
+  const def = war.defenders || [];
+  if (def.includes(a) && def.includes(b)) return true;
+  return false;
+}
+
+/** 原版 Kingdom.getArmy()：统计王国所有在世可战兵员（城防驻军 + 野战征军）；已亡之国为 0 */
 export function kingdomWarriorsCount(world, kingdomId) {
+  const k = world.getKingdom(kingdomId);
+  if (k && k.alive === false) return 0;
   let n = 0;
   for (const a of world.armies || []) {
     if (!a.alive || a.kingdomId !== kingdomId) continue;
@@ -46,9 +226,8 @@ export function kingdomWarriorsCount(world, kingdomId) {
 /** 原版 War.countAttackersWarriors() */
 export function warAttackersWarriors(world, war) {
   let n = 0;
-  for (const id of war?.attackers || []) {
-    const k = world.getKingdom(id);
-    if (k && k.alive) n += kingdomWarriorsCount(world, id);
+  for (const id of getWarAttackers(world, war)) {
+    n += kingdomWarriorsCount(world, id);
   }
   return n;
 }
@@ -56,9 +235,8 @@ export function warAttackersWarriors(world, war) {
 /** 原版 War.countDefendersWarriors() */
 export function warDefendersWarriors(world, war) {
   let n = 0;
-  for (const id of war?.defenders || []) {
-    const k = world.getKingdom(id);
-    if (k && k.alive) n += kingdomWarriorsCount(world, id);
+  for (const id of getWarDefenders(world, war)) {
+    n += kingdomWarriorsCount(world, id);
   }
   return n;
 }
@@ -107,28 +285,87 @@ export function isThereFightBetween(world, kA, kB) {
   return false;
 }
 
-/** 原版 War.isActive()：仅检查参战方存续（无人工时间截断、无战分自动求和） */
-export function isWarNaturallyActive(world, war) {
-  if (!war || !war.active) return false;
-  const mainA = world.getKingdom(war.mainAttackerId ?? war.attackers?.[0]);
-  const mainD = world.getKingdom(war.mainDefenderId ?? war.defenders?.[0]);
-  if (!mainA || !mainA.alive || !mainD || !mainD.alive) return false;
-  const ageYears = Math.max(0, (world.dayIndex - (war.startDay || 0)) / 360);
-  if (ageYears > 10) {
-    if (citiesOfKingdom(world, mainA).length === 0) return false;
-    if (citiesOfKingdom(world, mainD).length === 0) return false;
-  }
-  const aliveA = (war.attackers || []).some((id) => world.getKingdom(id)?.alive);
-  const aliveD = (war.defenders || []).some((id) => world.getKingdom(id)?.alive);
-  return aliveA && aliveD;
+function ensureWarHistoryLists(war) {
+  if (!Array.isArray(war.allAttackers)) war.allAttackers = [...(war.attackers || [])];
+  if (!Array.isArray(war.allDefenders)) war.allDefenders = [...(war.defenders || [])];
+  if (!Array.isArray(war.withdrawn)) war.withdrawn = [];
 }
 
-export function getActiveWarBetween(world, a, b) {
+/**
+ * 原版 War.isActive() 逐行复刻：
+ * 1) 已标记 Ended -> false；
+ * 2) 主攻国覆灭 -> false；
+ * 3) total_war：存世文明国 <= 1 -> false；否则主守国存亡不参与判定；
+ * 4) 非 total_war：主守国覆灭 -> false；且当 getAge() > 10（已过年数 >= 10）时，主攻国或主守国城池数为 0 -> false；
+ * 5) 清退名单中已覆灭的国家（非 total_war 才清守方），并重建攻守集合；
+ * 6) total_war：攻方名单为空或天下仅余 1 国 -> false；非 total_war：任一方名单为空 -> false。
+ */
+export function isWarNaturallyActive(world, war) {
+  if (!war || !war.active || war.state === 'ended') return false;
+  const totalWar = isTotalWar(war);
+  const mainA = world.getKingdom(war.mainAttackerId);
+  if (!mainA || !mainA.alive) return false;
+
+  ensureWarHistoryLists(war);
+  const aliveCivCount = (world.kingdoms || []).filter((k) => k.alive).length;
+  if (totalWar) {
+    if (aliveCivCount <= 1) return false;
+  } else {
+    const mainD = world.getKingdom(war.mainDefenderId);
+    if (!mainD || !mainD.alive) return false;
+    if (warGetAgeYears(world, war) > 10) {
+      if (citiesOfKingdom(world, mainA).length === 0) return false;
+      if (citiesOfKingdom(world, mainD).length === 0) return false;
+    }
+  }
+
+  // 原版 War.cs：遍历当前攻/守名单，把已覆灭（不在王国管理器/已亡）的国家从数据名单移除（保留在 all* 供战史展示）
+  let pruned = false;
+  for (const id of war.attackers.slice()) {
+    if (!war.allAttackers.includes(id)) war.allAttackers.push(id);
+    if (!world.getKingdom(id)?.alive) {
+      war.attackers = war.attackers.filter((x) => x !== id);
+      pruned = true;
+    }
+  }
+  if (!totalWar) {
+    for (const id of war.defenders.slice()) {
+      if (!war.allDefenders.includes(id)) war.allDefenders.push(id);
+      if (!world.getKingdom(id)?.alive) {
+        war.defenders = war.defenders.filter((x) => x !== id);
+        pruned = true;
+      }
+    }
+  }
+
+  if (totalWar) {
+    if (war.attackers.length === 0 || aliveCivCount <= 1) return false;
+  } else if (war.attackers.length === 0 || war.defenders.length === 0) {
+    return false;
+  }
+  if (pruned) world.emit('warUpdate', war);
+  return true;
+}
+
+/** 原版 WarManager.getWar(pAttacker, pDefender, pOnlyMain = true)：只匹配主攻/主守对 */
+export function getMainWarBetween(world, a, b) {
   if (a === b) return null;
-  for (const w of world.wars) {
+  for (const w of world.wars || []) {
     if (!w.active) continue;
-    const opp = (w.attackers.includes(a) && w.defenders.includes(b)) || (w.defenders.includes(a) && w.attackers.includes(b));
-    if (opp) return w;
+    const mainA = w.mainAttackerId ?? null;
+    const mainD = w.mainDefenderId ?? null;
+    if ((mainA === a && mainD === b) || (mainA === b && mainD === a)) return w;
+  }
+  return null;
+}
+
+/** 原版 WarManager.getWar(pAttacker, pDefender, pOnlyMain)（默认传 false 时按 isInWarWith 找战事） */
+export function getActiveWarBetween(world, a, b, opts = {}) {
+  if (a === b) return null;
+  if (opts.onlyMain) return getMainWarBetween(world, a, b);
+  for (const w of world.wars || []) {
+    if (!w.active) continue;
+    if (warIsInWarWith(world, w, a, b)) return w;
   }
   return null;
 }
@@ -137,67 +374,122 @@ export function isAtWarPair(world, a, b) {
   return !!getActiveWarBetween(world, a, b);
 }
 
+/** 原版 WarManager.getWars(pKingdom)：原版管理器只持有活跃战事 */
 export function warsOf(world, kingdomId) {
-  return world.wars.filter((w) => w.active && (w.attackers.includes(kingdomId) || w.defenders.includes(kingdomId)));
+  return (world.wars || []).filter((w) => w.active && warHasKingdom(world, w, kingdomId));
 }
 
+/** 原版 WarManager.hasWars(pKingdom) */
 export function isAtWar(world, kingdomId) {
   return warsOf(world, kingdomId).length > 0;
 }
 
+/** 原版 WarManager.getRandomWarFor(pKingdom) */
+export function getRandomWarFor(world, kingdomId) {
+  const list = warsOf(world, kingdomId);
+  if (!list.length) return null;
+  return world.rng ? world.rng.pick(list) : list[0];
+}
+
+/** 原版 Kingdom.isEnemy / WarManager.getEnemiesOf(pKingdom)：遍历存世文明国家，isInWarWith 即敌对 */
 export function warEnemyKingdoms(world, kingdomId) {
   const set = new Set();
-  for (const w of world.wars) {
-    if (!w.active) continue;
-    if (w.attackers.includes(kingdomId)) for (const d of w.defenders) set.add(d);
-    else if (w.defenders.includes(kingdomId)) for (const d of w.attackers) set.add(d);
+  const self = world.getKingdom(kingdomId);
+  if (!self || !self.alive) return set;
+  for (const k of world.kingdoms || []) {
+    if (!k.alive || k.id === kingdomId) continue;
+    if (isAtWarPair(world, kingdomId, k.id)) set.add(k.id);
   }
-  set.delete(kingdomId);
   return set;
 }
 
-function gatherSide(world, rootId, excludeSet) {
-  const side = new Set([rootId]);
-  const add = (id) => {
-    if (!id || excludeSet.has(id) || side.has(id)) return;
-    const k = world.getKingdom(id);
-    if (k && k.alive) side.add(id);
-  };
-  // 同盟
-  const root = world.getKingdom(rootId);
-  for (const al of world.alliances) {
-    if (!al.active) continue;
-    if (al.members.includes(rootId)) {
-      for (const m of al.members) add(m);
-    }
+/** 原版 WarManager.haveCommonEnemy(pKingdom1, pKingdom2) */
+export function haveCommonEnemy(world, aId, bId) {
+  if (aId === bId) return false;
+  const eA = warEnemyKingdoms(world, aId);
+  if (!eA.size) return false;
+  const eB = warEnemyKingdoms(world, bId);
+  for (const id of eA) {
+    if (eB.has(id)) return true;
   }
-  // 宗藩：宗主与附庸同侧
-  for (const [vassalId, v] of Object.entries(world.vassals || {})) {
-    const vid = Number(vassalId);
-    if (vid === rootId || side.has(vid)) {
-      add(v.suzerainId);
-      add(vid);
-    }
-    if (v.suzerainId === rootId) add(vid);
+  return false;
+}
+
+/** 原版 Kingdom.isInWarTogether(pKingdom)：同一场战事中 onTheSameSide */
+export function isInWarTogether(world, aId, bId) {
+  if (aId === bId) return false;
+  for (const w of warsOf(world, aId)) {
+    if (warOnSameSide(world, w, aId, bId)) return true;
   }
-  // 附庸的附庸/同盟的附庸（一轮）
-  const snapshot = [...side];
-  for (const id of snapshot) {
-    for (const [vassalId, v] of Object.entries(world.vassals || {})) {
-      if (v.suzerainId === id) add(Number(vassalId));
-    }
+  return false;
+}
+
+/** 原版 WarManager.getNeutralKingdoms(pKingdom, pOnlyWithoutWars, pOnlyWithoutAlliances) */
+export function getNeutralKingdoms(world, kingdomId, opts = {}) {
+  const onlyWithoutWars = !!opts.onlyWithoutWars;
+  const onlyWithoutAlliances = !!opts.onlyWithoutAlliances;
+  const myAl = getAllianceOf(world, kingdomId);
+  const out = [];
+  for (const k of world.kingdoms || []) {
+    if (!k.alive || k.id === kingdomId) continue;
+    if (isAtWarPair(world, kingdomId, k.id)) continue;
+    if (onlyWithoutWars && isAtWar(world, k.id)) continue;
+    const otherAl = getAllianceOf(world, k.id);
+    if (onlyWithoutAlliances && otherAl) continue;
+    if (myAl && otherAl && myAl.id === otherAl.id) continue;
+    out.push(k);
   }
-  return side;
+  return out;
+}
+
+function registerWarParticipant(world, war, k) {
+  if (!k) return;
+  if (!k.history) k.history = {};
+  if (!k.history.wars) k.history.wars = [];
+  if (!k.history.wars.includes(war.id)) k.history.wars.push(war.id);
+  if (k.reign) k.reign.warCount = (k.reign.warCount || 0) + 1;
+  if (k.ai) k.ai.armyCooldown = 0;
 }
 
 /**
- * 宣战
- * type: 'conquest' | 'spite' | 'rebellion' | 'inspire' | 'whisper'
+ * 原版 War.joinAttackers(pKingdom)：只要不在攻方名单中就加入（不检查是否已在守方名单），
+ * 随后 prepare；原版不在此改写任何外交关系或士气数据。
  */
+export function joinWarAttackers(world, war, kingdomOrId, opts = {}) {
+  if (!war || !war.active) return false;
+  const k = typeof kingdomOrId === 'object' ? kingdomOrId : world.getKingdom(kingdomOrId);
+  if (!k) return false;
+  ensureWarHistoryLists(war);
+  if (war.attackers.includes(k.id)) return false;
+  war.attackers.push(k.id);
+  if (!war.allAttackers.includes(k.id)) war.allAttackers.push(k.id);
+  registerWarParticipant(world, war, k);
+  if (!opts.silent) world.emit('warJoin', { war, kingdomId: k.id, side: 'attackers' });
+  return true;
+}
+
+/** 原版 War.joinDefenders(pKingdom)：同上，加入守方名单（total_war 也照常写入数据名单） */
+export function joinWarDefenders(world, war, kingdomOrId, opts = {}) {
+  if (!war || !war.active) return false;
+  const k = typeof kingdomOrId === 'object' ? kingdomOrId : world.getKingdom(kingdomOrId);
+  if (!k) return false;
+  ensureWarHistoryLists(war);
+  if (war.defenders.includes(k.id)) return false;
+  war.defenders.push(k.id);
+  if (!war.allDefenders.includes(k.id)) war.allDefenders.push(k.id);
+  registerWarParticipant(world, war, k);
+  if (!opts.silent) world.emit('warJoin', { war, kingdomId: k.id, side: 'defenders' });
+  return true;
+}
+
 function snapshotWarSides(world, war) {
   const totals = { attackers: { pop: 0, cities: 0, troops: 0 }, defenders: { pop: 0, cities: 0, troops: 0 } };
+  const sideMap = {
+    attackers: getWarAttackers(world, war),
+    defenders: getWarDefenders(world, war),
+  };
   for (const side of ['attackers', 'defenders']) {
-    for (const id of war[side] || []) {
+    for (const id of sideMap[side]) {
       const k = world.getKingdom(id);
       if (!k || !k.alive) continue;
       for (const cid of k.cities || []) {
@@ -215,39 +507,34 @@ function snapshotWarSides(world, war) {
   return totals;
 }
 
-export function declareWar(world, attackerId, defenderId, type = 'conquest', opts = {}) {
-  if (attackerId === defenderId) return null;
-  const attacker = world.getKingdom(attackerId);
-  const defender = world.getKingdom(defenderId);
-  if (!attacker || !defender || !attacker.alive || !defender.alive) return null;
-  const existing = getActiveWarBetween(world, attackerId, defenderId);
-  if (existing) return existing;
-  if (!opts.ignoreTruce && hasTruce(world, attackerId, defenderId)) return null;
-
-  const defendersSet = gatherSide(world, defenderId, new Set());
-  const attackersSet = gatherSide(world, attackerId, defendersSet);
-  // 防止同一国两边参战：优先从防守方移除冲突国
-  for (const id of attackersSet) defendersSet.delete(id);
-  const attackers = [...attackersSet];
-  const defenders = [...defendersSet];
-
-  const nameKey = type === 'rebellion' ? 'rebellion' : type === 'inspire' ? 'inspire' : type === 'whisper' ? 'spite' : type === 'spite' ? 'spite' : 'conquest';
-  const nameKingdom = (type === 'rebellion' || type === 'inspire') ? defender : attacker;
-  const name = genWarName(world.rng, nameKey, nameKingdom.name);
+/**
+ * 原版 War.initWar：创建战事对象并把主攻/主守加入名单（原版 joinAttackers/joinDefenders + prepare）。
+ * 名称取自 pType.name_template；kingdom_for_name_attacker 为真用攻方国名，否则用守方国名。
+ */
+function createWarRecord(world, attacker, defender, asset, opts = {}) {
+  const nameKingdom = asset.kingdomForNameAttacker ? attacker : (defender || attacker);
   const war = {
     id: world.nextId('war'),
-    name,
-    type,
-    attackers,
-    defenders,
-    mainAttackerId: attackerId,
-    mainDefenderId: defenderId,
+    name: genWarName(world.rng, asset.nameTemplate, nameKingdom.name),
+    type: asset.id,
+    totalWar: !!asset.totalWar,
+    state: 'active',
+    active: true,
+    attackers: [],
+    defenders: [],
+    allAttackers: [],
+    allDefenders: [],
+    withdrawn: [],
+    mainAttackerId: attacker.id,
+    mainDefenderId: defender ? defender.id : null,
+    startedByKingName: attacker.rulerId ? (world.getPerson(attacker.rulerId)?.name || '-') : '-',
+    startedByKingdomName: attacker.name,
     startYear: world.year,
     startMonth: world.month,
     startDay: world.dayIndex,
     endYear: null,
     endMonth: null,
-    active: true,
+    endDay: null,
     score: 0,
     battles: [],
     casualties: {},
@@ -256,37 +543,204 @@ export function declareWar(world, attackerId, defenderId, type = 'conquest', opt
     endTotals: null,
     result: null,
   };
-  war.startTotals = snapshotWarSides(world, war);
   world.wars.push(war);
   world.warById.set(war.id, war);
+  joinWarAttackers(world, war, attacker.id, { silent: true });
+  if (defender) joinWarDefenders(world, war, defender.id, { silent: true });
+  return war;
+}
 
-  for (const a of attackers) {
-    for (const d of defenders) {
-      world.relations[pairKey(a, d)] = Math.min(world.relations[pairKey(a, d)] ?? 0, -65);
+/**
+ * 原版 DiplomacyManager.startTotalWar（宿怨总战 spite）：
+ * - World.world.kingdoms.Count == 1 或攻方已有一场进行中的 total_war -> 拒绝；
+ * - 攻方若在同盟中，先退出同盟（Alliance.leave）；
+ * - 主守方置空（null），天下所有其余存世国家通过 getDefenders() 动态成为守方。
+ */
+export function startTotalWar(world, attackerId, opts = {}) {
+  const attacker = world.getKingdom(attackerId);
+  if (!attacker) return null;
+  const aliveCivs = (world.kingdoms || []).filter((k) => k.alive);
+  if (aliveCivs.length <= 1) return null;
+  for (const w of warsOf(world, attackerId)) {
+    if (isTotalWar(w) && w.mainAttackerId === attackerId) return null;
+  }
+  if (getAllianceOf(world, attackerId)) {
+    leaveAlliance(world, attackerId);
+  }
+  const asset = getWarTypeAsset('spite');
+  const war = createWarRecord(world, attacker, null, asset, opts);
+  // UI/战史快照用：总战期间动态守方；war.defenders 保持为空（与原版 _hashset_defenders 一致）
+  war.allDefenders = aliveCivs.filter((k) => k.id !== attackerId).map((k) => k.id);
+  war.startTotals = snapshotWarSides(world, war);
+  if (!opts.silentLog) {
+    logEvent(world, {
+      type: 'war',
+      title: '举世皆敌',
+      text: `${attacker.name}与天下诸国反目成仇，独自向四海宣战，号「${war.name}」。`,
+      refs: { warId: war.id, kingdomId: attackerId },
+      importance: 3,
+    });
+  }
+  world.emit('warStart', war);
+  return war;
+}
+
+/**
+ * 原版 DiplomacyManager.startWar（逐行复刻）：
+ * type: 'conquest' ('normal') | 'spite' | 'rebellion' | 'inspire' | 'whisper' ('whisper_of_war')
+ * - asset.total_war -> startTotalWar；
+ * - attacker == defender -> null；
+ * - 仅当“主攻—主守”已存在战事（getWar 默认 pOnlyMain = true）-> 返回 null（不是返回既有战事）；
+ * - startWar 本身不检查停战期、关系、兵力或存亡（这些由 getWarTarget / 谋划 / 国王 AI 决定）；
+ * - 仅 asset.alliance_join 为 true 时，把攻守双方所在同盟的全部成员分别 joinAttackers / joinDefenders；
+ * - rebellion / inspire 不自动拉全盟（rebellion 仅在 startRebellion 中拉对旧主友好的盟邦入攻方）。
+ */
+export function declareWar(world, attackerId, defenderId, type = 'conquest', opts = {}) {
+  const asset = getWarTypeAsset(type);
+  if (asset.totalWar) {
+    return startTotalWar(world, attackerId, opts);
+  }
+  if (attackerId === defenderId || defenderId == null) return null;
+  const attacker = world.getKingdom(attackerId);
+  const defender = world.getKingdom(defenderId);
+  if (!attacker || !defender) return null;
+  // 原版 WarManager.getWar(pAttacker, pDefender) 默认只查主攻/主守对；已有则 startWar 返回 null
+  if (getMainWarBetween(world, attackerId, defenderId)) return null;
+
+  const war = createWarRecord(world, attacker, defender, asset, opts);
+  if (asset.allianceJoin) {
+    const alA = getAllianceOf(world, attackerId);
+    const alD = getAllianceOf(world, defenderId);
+    if (alA) {
+      for (const mId of alA.members || []) {
+        const mk = world.getKingdom(mId);
+        if (mk) joinWarAttackers(world, war, mk, { silent: true });
+      }
+    }
+    if (alD) {
+      for (const mId of alD.members || []) {
+        const mk = world.getKingdom(mId);
+        if (mk) joinWarDefenders(world, war, mk, { silent: true });
+      }
     }
   }
-  for (const k of [...attackers, ...defenders].map((id) => world.getKingdom(id)).filter(Boolean)) {
-    if (!k.history.wars) k.history.wars = [];
-    k.history.wars.push(war.id);
-    if (k.reign) k.reign.warCount = (k.reign.warCount || 0) + 1;
-    if (k.ai) k.ai.armyCooldown = 0;
-  }
+
+  war.startTotals = snapshotWarSides(world, war);
   if (!opts.silentLog) {
-    const rebelText = type === 'rebellion'
+    const rebelText = asset.id === 'rebellion'
       ? `${defender.name}举义旗以抗${attacker.name}，号「${war.name}」。`
-      : type === 'inspire'
-        ? `${attacker.name}向${defender.name}举兵起事，号「${war.name}」。`
+      : asset.id === 'inspire'
+        ? `${defender.name}揭竿起事以抗${attacker.name}，号「${war.name}」。`
         : `${attacker.name}向${defender.name}宣战，号「${war.name}」。`;
     logEvent(world, {
       type: 'war',
-      title: type === 'rebellion' ? '义旗既举' : type === 'inspire' ? '举兵起事' : '宣战',
-      text: `${rebelText}${attackers.length + defenders.length > 2 ? '盟邦亦被卷入。' : ''}`,
+      title: asset.id === 'rebellion' ? '义旗既举' : asset.id === 'inspire' ? '揭竿起事' : '宣战',
+      text: `${rebelText}${war.attackers.length + war.defenders.length > 2 ? '盟邦亦被卷入。' : ''}`,
       refs: { warId: war.id, kingdomId: attackerId },
       importance: 2,
     });
   }
   world.emit('warStart', war);
   return war;
+}
+
+/** 清理已不再处于交战状态的两国间的在途战役、城池占领进度与闲置征军 */
+function cleanupPostWarCombat(world, kingdomIds = null) {
+  for (const battle of (world.battles || []).slice()) {
+    if (!battle || !battle.active) continue;
+    const k0 = battle.sides?.[0]?.kingdomId;
+    const k1 = battle.sides?.[1]?.kingdomId;
+    if (k0 != null && k1 != null && k0 !== k1 && !isAtWarPair(world, k0, k1)) {
+      disengageBattle(world, battle);
+    }
+  }
+  for (const city of world.cities || []) {
+    if (!city.alive || city.beingCapturedBy == null) continue;
+    if (!isAtWarPair(world, city.beingCapturedBy, city.kingdomId)) {
+      city.captureTicks = 0;
+      city.beingCapturedBy = null;
+      city.captureInfo = null;
+    }
+  }
+  const checkIds = kingdomIds ? [...new Set(kingdomIds)] : (world.kingdoms || []).map((k) => k.id);
+  for (const kid of checkIds) {
+    if (!isAtWar(world, kid)) {
+      for (const a of (world.armies || []).slice()) {
+        if (a.alive && a.kind === 'field' && a.kingdomId === kid && !a.battleId) {
+          disbandArmy(world, a);
+        }
+      }
+    } else {
+      // 仍在其他战争中：仅重置指向已停战国城池的围城/行军目标
+      for (const a of world.armies || []) {
+        if (!a.alive || a.kind !== 'field' || a.kingdomId !== kid || a.battleId) continue;
+        if (a.targetCityId) {
+          const tc = world.getCity(a.targetCityId);
+          if (tc && tc.kingdomId !== kid && !isAtWarPair(world, kid, tc.kingdomId)) {
+            a.state = 'idle';
+            a.targetCityId = null;
+            a.path = [];
+            a.pathIdx = 0;
+            a.siegeProgress = 0;
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 原版 War.removeFromWar(pKingdom) 逐行复刻：
+ * 1) 若该国在攻方名单：给当前守方名单中的每个国家写 relation.timestamp_last_war_ended；
+ *    否则：给当前攻方名单中的每个国家写 timestamp_last_war_ended（total_war 中只含主攻国）；
+ * 2) 从攻/守两份数据名单中移除该国；
+ * 3) 若该国是 main_attacker 或 main_defender -> 战事置为 Ended（下一次 WarManager.update 走 endWar/endForSides）；
+ * 4) 无论是否主战国，都调用 pKingdom.checkEndWar() 记 lastWarEnd；
+ * 5) prepare 重建集合（原版每次 removeFromWar 都会触发）。
+ * 注意：total_war 的 isAttacker 只看名单（只有主攻国），非主攻国调用时不会退出总战，
+ *       因为 total_war 的 hasKingdom/isInWarWith 对天下诸国恒成立。
+ */
+export function removeKingdomFromWar(world, war, kingdomOrId, opts = {}) {
+  if (!war) return false;
+  const k = typeof kingdomOrId === 'object' ? kingdomOrId : world.getKingdom(kingdomOrId);
+  const kid = k?.id ?? (typeof kingdomOrId === 'number' ? kingdomOrId : null);
+  if (kid == null) return false;
+  ensureWarHistoryLists(war);
+
+  const wasAtt = (war.attackers || []).includes(kid);
+  if (wasAtt) {
+    for (const oppId of war.defenders || []) {
+      if (oppId !== kid) noteWarEndedBetween(world, kid, oppId);
+    }
+  } else {
+    for (const oppId of war.attackers || []) {
+      if (oppId !== kid) noteWarEndedBetween(world, kid, oppId);
+    }
+  }
+  const opponents = wasAtt ? [...(war.defenders || [])] : [...(war.attackers || [])];
+  war.attackers = (war.attackers || []).filter((id) => id !== kid);
+  war.defenders = (war.defenders || []).filter((id) => id !== kid);
+  if (!war.withdrawn.includes(kid)) war.withdrawn.push(kid);
+
+  const isMain = kid === war.mainAttackerId || (war.mainDefenderId != null && kid === war.mainDefenderId);
+  if (isMain) war.state = 'ended';
+  checkEndWarKingdom(world, kid);
+
+  // 原版由 WarManager.update 在下一帧把 Ended 战事 endWar；离散日推进中即时结算等价
+  if (isMain && war.active) {
+    endWar(world, war, {
+      silent: opts.silent,
+      endReason: opts.endReason || 'friendship',
+      allowLandCession: opts.allowLandCession ?? false,
+      keepOccupied: opts.keepOccupied ?? true,
+    });
+    return true;
+  }
+  if (war.active) {
+    cleanupPostWarCombat(world, [kid, ...opponents]);
+    if (!opts.silent) world.emit('warLeave', { war, kingdomId: kid });
+  }
+  return true;
 }
 
 /**
@@ -300,11 +754,9 @@ export function captureCity(world, army, city, opts = {}) {
   const oldK = world.getKingdom(city.kingdomId);
   if (!capturedBy || !capturedBy.alive || !oldK || oldK.id === capturedBy.id) return false;
   const wasCapital = oldK.capitalCityId === city.id;
-  // 取消未完工程（退回预留地块）
   if (city.buildProject) {
     cancelBuildProject(world, city);
   }
-  // 原版 removeSoldiers：城内守军解散、兵卒归农（随后随城改隶新国）
   for (const a of world.armies.slice()) {
     if (a.alive && a.kind === 'garrison' && a.homeCityId === city.id && !a.battleId) {
       disbandArmy(world, a);
@@ -321,7 +773,6 @@ export function captureCity(world, army, city, opts = {}) {
   city.captureTicks = 0;
   city.beingCapturedBy = null;
   city.captureInfo = null;
-  // 战争记录：分数以主攻方视角计，守方攻取则扣分
   const war = getActiveWarBetween(world, capturedBy.id, oldK.id);
   if (war) {
     war.occupied.push({
@@ -333,12 +784,11 @@ export function captureCity(world, army, city, opts = {}) {
       ceded: false,
       wasCapital,
     });
-    const defenderTook = war.defenders.includes(capturedBy.id) && war.attackers.includes(oldK.id);
+    const defenderTook = isWarDefender(world, war, capturedBy.id) && isWarAttacker(war, oldK.id);
     const delta = defenderTook ? -22 : 22;
     war.score = clamp((war.score || 0) + delta, -150, 150);
     if (delta > 0 && capturedBy.reign) capturedBy.reign.citiesGained = (capturedBy.reign.citiesGained || 0) + 1;
-    // 旧主（起义战事主攻方）收复失地，记为平叛
-    if (war.type === 'rebellion' && war.attackers.includes(capturedBy.id) && oldK.id === (war.mainDefenderId ?? war.defenders[0]) && capturedBy.reign) {
+    if (war.type === 'rebellion' && isWarAttacker(war, capturedBy.id) && oldK.id === (war.mainDefenderId ?? war.defenders[0]) && capturedBy.reign) {
       capturedBy.reign.suppressedRebellions = (capturedBy.reign.suppressedRebellions || 0) + 1;
     }
     if (oldK.reign) {
@@ -346,7 +796,6 @@ export function captureCity(world, army, city, opts = {}) {
       if (wasCapital) oldK.reign.capitalLost = true;
     }
   }
-  // 占领军驻留
   if (army && army.alive) {
     army.state = 'idle';
     army.objective = 'defend';
@@ -404,7 +853,7 @@ export function cedeCity(world, city, toKingdom, opts = {}) {
  * 4) 选败方距战胜国首都最近的非首都城池割让，原城主自动下野。
  */
 export function tryPeaceLandCession(world, war, opts = {}) {
-  if (!war) return null;
+  if (!war || isTotalWar(war)) return null;
   const kA = world.getKingdom(war.mainAttackerId ?? war.attackers?.[0]);
   const kB = world.getKingdom(war.mainDefenderId ?? war.defenders?.[0]);
   if (!kA || !kB || !kA.alive || !kB.alive || kA.id === kB.id) return null;
@@ -415,9 +864,9 @@ export function tryPeaceLandCession(world, war, opts = {}) {
   if (!(chance > 0)) return null;
 
   let deadAttackers = 0;
-  for (const id of war.attackers || []) deadAttackers += war.casualties?.[id] || 0;
+  for (const id of (war.allAttackers || war.attackers || [])) deadAttackers += war.casualties?.[id] || 0;
   let deadDefenders = 0;
-  for (const id of war.defenders || []) deadDefenders += war.casualties?.[id] || 0;
+  for (const id of (war.allDefenders || war.defenders || [])) deadDefenders += war.casualties?.[id] || 0;
 
   const citiesA = citiesOfKingdom(world, kA);
   const citiesB = citiesOfKingdom(world, kB);
@@ -429,7 +878,6 @@ export function tryPeaceLandCession(world, war, opts = {}) {
   const loserCities = winner === kA ? citiesB : citiesA;
   const winnerCities = winner === kA ? citiesA : citiesB;
 
-  // 严格保底原则：败方仅有 1 座城市时绝不割地
   if (loserCities.length <= 1) return null;
   if (!world.rng.chance(clamp(chance, 0, 1))) return null;
 
@@ -468,7 +916,6 @@ export function tryPeaceLandCession(world, war, opts = {}) {
   }
   const oldLord = bestCity.lordId ? world.getPerson(bestCity.lordId) : null;
   const deposedLordName = oldLord && oldLord.alive ? oldLord.name : null;
-  // 1. 原城主自动下野；2. 割让移交给战胜国
   transferCity(world, bestCity, winner, { cause: '和谈割地', replaceLord: true });
   bestCity.captureTicks = 0;
   bestCity.beingCapturedBy = null;
@@ -518,111 +965,107 @@ export function tryPeaceLandCession(world, war, opts = {}) {
   return rec;
 }
 
-/** 停战议和（一方已覆灭时转为灭国结算，不记议和；默认按原版保留所占城池，并触发 GodBox 和谈割地判定） */
-export function makePeace(world, war, opts = {}) {
-  if (!war || !war.active) return;
+/**
+ * 原版 WarManager.endWar（逐行复刻）+ War.endForSides：
+ * 1) 标记战事结束并移出管理器（civilbox 保留对象供战史/UI，active=false）；
+ * 2) 对“结束时仍在攻/守名单中的国家”逐个 checkEndWar（写 lastWarEnd）；
+ * 3) 对“结束时仍在攻方名单 × 守方名单”的每一对国家写 relation.timestamp_last_war_ended；
+ *    （total_war 的守方名单为空，因此不会给动态守方写停战时间戳——与原版一致）
+ * 4) 原版不归还已占城池、不自动改换领土归属；本函数只做运行时清理（脱离无战事的战役/围城/征军）。
+ * 5) 唯一附加钩子：GodBox 和平割地（mod 扩展），仅在非灭国、非总战、非 silent 时按世界法则概率触发，可关。
+ */
+export function endWar(world, war, opts = {}) {
+  if (!war || !war.active) return false;
+  ensureWarHistoryLists(war);
+  const totalWar = isTotalWar(war);
   const score = war.score || 0;
-  // 一方阵营或主战国已覆灭：此战随灭国而止，所占领土归胜者，不再书写「罢兵言和」
-  const aliveAttackers = war.attackers.filter((id) => world.getKingdom(id)?.alive);
-  const aliveDefenders = war.defenders.filter((id) => world.getKingdom(id)?.alive);
-  const mainAAlive = !!world.getKingdom(war.mainAttackerId ?? war.attackers?.[0])?.alive;
-  const mainDAlive = !!world.getKingdom(war.mainDefenderId ?? war.defenders?.[0])?.alive;
-  const annihilation = opts.annihilation ?? (aliveAttackers.length === 0 || aliveDefenders.length === 0 || !mainAAlive || !mainDAlive);
-  // 原版 WorldBox WarManager.endWar 停战不退还已攻占城池；仅显式传 keepOccupied: false 时按旧界归还
-  const keepOccupied = annihilation ? true : (opts.keepOccupied ?? true);
-  const attackerWon = annihilation
-    ? (mainAAlive && !mainDAlive) || (aliveAttackers.length > 0 && aliveDefenders.length === 0)
-    : (score > 0 || (keepOccupied && score >= 0));
-  const defenderWon = annihilation
-    ? (mainDAlive && !mainAAlive) || (aliveDefenders.length > 0 && aliveAttackers.length === 0)
-    : (score < 0);
-  let returned = 0;
-  // 同一城可能数度易手：战前归属取本战首次被占记录，当前归属取最后一次记录
-  const prewarOwner = new Map();
-  const latestRec = new Map();
-  for (const rec of war.occupied) {
-    if (!prewarOwner.has(rec.cityId)) prewarOwner.set(rec.cityId, rec.originalKingdomId);
-    latestRec.set(rec.cityId, rec);
+  const mainAId = war.mainAttackerId ?? null;
+  const mainDId = totalWar ? null : (war.mainDefenderId ?? null);
+  const mainA = mainAId != null ? world.getKingdom(mainAId) : null;
+  const mainD = mainDId != null ? world.getKingdom(mainDId) : null;
+  const mainAAlive = !!mainA?.alive;
+  const mainDAlive = !!mainD?.alive;
+
+  const endSideA = [...new Set(war.attackers || [])];
+  const endSideD = [...new Set(war.defenders || [])];
+  const aliveAttackers = endSideA.filter((id) => world.getKingdom(id)?.alive);
+  const aliveDefenders = totalWar
+    ? getWarDefenders(world, war).filter((id) => world.getKingdom(id)?.alive)
+    : endSideD.filter((id) => world.getKingdom(id)?.alive);
+  const annihilation = opts.annihilation ?? false;
+
+  // GodBox 扩展：和谈割地（非原版；可通过世界法则 peaceCession=0 或 allowLandCession:false 关闭）
+  let cededCity = null;
+  const cessionChance = opts.landCessionChance != null ? Number(opts.landCessionChance) : (world.raceLaws?.peaceCession ?? 0);
+  if (!annihilation && !totalWar && opts.allowLandCession !== false && !opts.silent && cessionChance > 0) {
+    cededCity = tryPeaceLandCession(world, war, opts);
   }
-  if (!keepOccupied) {
-    for (const [cityId, origId] of prewarOwner) {
-      const city = world.getCity(cityId);
-      const orig = world.getKingdom(origId);
-      if (city && city.alive && orig && orig.alive && city.kingdomId !== orig.id) {
-        transferCity(world, city, orig, { cause: '和谈归还' });
-        const rec = latestRec.get(cityId);
-        if (rec) { rec.ceded = false; rec.returned = true; }
-        returned++;
-      }
-    }
-  } else {
-    for (const [cityId, rec] of latestRec) {
-      if (rec.ceded) continue;
-      rec.ceded = true;
-      const city = world.getCity(cityId);
-      const preId = prewarOwner.get(cityId);
-      const orig = world.getKingdom(preId);
-      if (city && city.alive && orig && city.kingdomId !== orig.id && !opts.silent && !annihilation) {
-        logEvent(world, {
-          type: 'war',
-          title: '割地求和',
-          text: `${orig.name}将${city.name}割让予${city.kingdomId ? world.getKingdom(city.kingdomId)?.name : ''}。`,
-          refs: { cityId: city.id, warId: war.id },
-          importance: 2,
-        });
-      }
-    }
-  }
-  // GodBox 和谈割地：仅非灭国且非「罢兵还地」时按概率（默认 25%）令败方割让距胜方都城最近非都城池
-  const allowCession = !annihilation && opts.allowLandCession !== false && (opts.keepOccupied !== false || opts.landCessionChance != null);
-  const cededCity = allowCession ? tryPeaceLandCession(world, war, opts) : null;
 
   war.endTotals = snapshotWarSides(world, war);
   war.active = false;
+  war.state = 'ended';
+  war.alive = false;
   war.endYear = world.year;
   war.endMonth = world.month;
-  const annihilationSummary = !mainDAlive && mainAAlive
-    ? '守方覆灭，城归攻方'
-    : !mainAAlive && mainDAlive
-      ? '攻方覆灭，守方得存'
-      : '两败俱伤，战事遂止';
-  const basePeaceSummary = keepOccupied
-    ? (cededCity ? `各守其地，${world.getKingdom(cededCity.fromKingdomId)?.name || '败方'}割让${cededCity.cityName}` : '罢兵休战，各守既得城池')
-    : (defenderWon ? '守方转败为胜，失地尽复' : '双方各还所掠，恢复旧界');
+  war.endDay = world.dayIndex;
+
+  // ---- 原版 War.endForSides() ----
+  for (const id of endSideA) {
+    const k = world.getKingdom(id);
+    if (k) checkEndWarKingdom(world, k);
+  }
+  for (const id of endSideD) {
+    const k = world.getKingdom(id);
+    if (k) checkEndWarKingdom(world, k);
+  }
+  for (const a of endSideA) {
+    for (const d of endSideD) {
+      if (a !== d) noteWarEndedBetween(world, a, d);
+    }
+  }
+
+  // 运行时清理：无战事国家间的在途战役/围城/闲置征军
+  const allAffected = [...new Set([...(war.allAttackers || []), ...(war.allDefenders || []), ...endSideA, ...endSideD, ...(totalWar ? aliveDefenders : [])])];
+  cleanupPostWarCombat(world, allAffected);
+
+  const survivingDefAllies = !totalWar && !mainDAlive && aliveDefenders.some((id) => id !== mainDId);
+  const survivingAttAllies = !totalWar && !mainAAlive && aliveAttackers.some((id) => id !== mainAId);
+  const annihilationSummary = totalWar
+    ? (mainAAlive ? '独霸四海，余国尽亡' : '主战国覆灭，总战遂止')
+    : !mainDAlive && mainAAlive
+      ? (survivingDefAllies ? '主守国覆灭，诸盟邦随止' : '守方覆灭，城归攻方')
+      : !mainAAlive && mainDAlive
+        ? (survivingAttAllies ? '主攻国覆灭，诸盟邦随止' : '攻方覆灭，守方得存')
+        : '两败俱伤，战事遂止';
+  const basePeaceSummary = cededCity
+    ? `各守其地，${world.getKingdom(cededCity.fromKingdomId)?.name || '败方'}割让${cededCity.cityName}`
+    : '罢兵休战，各守既得城池';
+  const attackerWon = annihilation
+    ? (mainAAlive && !mainDAlive) || (aliveAttackers.length > 0 && aliveDefenders.length === 0)
+    : score >= 0;
+  const defenderWon = annihilation
+    ? (mainDAlive && !mainAAlive) || (aliveDefenders.length > 0 && aliveAttackers.length === 0)
+    : score < 0;
+  const endReason = opts.endReason || (annihilation ? classifyWarEndReason(world, war) : 'peace');
+
   war.result = {
-    keepOccupied,
+    keepOccupied: true,
     attackerWon,
     defenderWon,
-    returned,
+    returned: 0,
     score,
     annihilation,
+    endReason,
     cededCity,
     summary: annihilation ? annihilationSummary : basePeaceSummary,
   };
-  // 休战期（原版 SimGlobals.m.minimum_years_between_wars = 5 年）
-  if (!annihilation) {
-    for (const a of war.attackers) {
-      for (const d of war.defenders) {
-        setTruce(world, a, d, opts.truceYears ?? WAR_TRUCE_YEARS);
-        world.relations[pairKey(a, d)] = Math.min(world.relations[pairKey(a, d)] ?? 0, -22);
-      }
-    }
-  }
-  // 无其他战事的王国解散征军
-  const participants = [...new Set([...war.attackers, ...war.defenders])];
-  for (const kid of participants) {
-    const k = world.getKingdom(kid);
-    if (!k) continue;
-    if (!isAtWar(world, kid)) {
-      for (const a of world.armies.slice()) {
-        if (a.alive && a.kind === 'field' && a.kingdomId === kid && !a.battleId) disbandArmy(world, a);
-      }
-    }
-  }
-  // 灭国之战已在城破时记「国家灭亡」，不再追加停战议和
+
+  // 灭国之战不记「停战议和」（史册已由城破/国家灭亡事件记述）
   if (!annihilation && !opts.silent) {
-    const aNames = war.attackers.map((id) => world.getKingdom(id)?.name).filter(Boolean).join('、');
-    const dNames = war.defenders.map((id) => world.getKingdom(id)?.name).filter(Boolean).join('、');
+    const aNames = (endSideA.length ? endSideA : (war.allAttackers || [])).map((id) => world.getKingdom(id)?.name).filter(Boolean).join('、') || '攻方';
+    const dNames = totalWar
+      ? '天下诸国'
+      : ((endSideD.length ? endSideD : (war.allDefenders || [])).map((id) => world.getKingdom(id)?.name).filter(Boolean).join('、') || '守方');
     logEvent(world, {
       type: 'peace',
       title: '停战议和',
@@ -632,18 +1075,47 @@ export function makePeace(world, war, opts = {}) {
     });
   }
   world.emit('warEnd', war);
+  return true;
+}
+
+function classifyWarEndReason(world, war) {
+  const totalWar = isTotalWar(war);
+  const mainA = world.getKingdom(war.mainAttackerId);
+  const mainD = totalWar ? null : world.getKingdom(war.mainDefenderId);
+  const aliveCivCount = (world.kingdoms || []).filter((k) => k.alive).length;
+  if (totalWar) {
+    if (!mainA || !mainA.alive) return 'main_attacker_eliminated';
+    if (aliveCivCount <= 1) return 'total_war_victory';
+    if ((war.attackers || []).length === 0) return 'main_attacker_eliminated';
+    return 'total_war_victory';
+  }
+  if (!mainD || !mainD.alive) return 'main_defender_eliminated';
+  if (!mainA || !mainA.alive) return 'main_attacker_eliminated';
+  if (warGetAgeYears(world, war) > 10 && (citiesOfKingdom(world, mainA).length === 0 || citiesOfKingdom(world, mainD).length === 0)) {
+    return 'no_cities_timeout';
+  }
+  if ((war.attackers || []).length === 0) return 'main_attacker_eliminated';
+  if ((war.defenders || []).length === 0) return 'main_defender_eliminated';
+  return 'war_ended';
+}
+
+/** 兼容旧接口：以“非灭国”方式结束战事（原版 stop_war / 神力调停均走 endWar） */
+export function makePeace(world, war, opts = {}) {
+  return endWar(world, war, { ...opts, annihilation: opts.annihilation ?? false });
 }
 
 /**
- * 月度战争推进（完全复刻 WorldBox WarManager.update + War.isActive）：
- * 取消人为 42 月超时与早期随机停战，仅当一方覆灭/主战国无城可守时自然终战；
- * 双方尚存时的停战一律经由 plots.js 的原版 stop_war 谋划（战龄 > 10 年、无围城交战、2 倍兵力优势、24 月谋划期）达成。
+ * 原版 WarManager.update（逐行复刻）：遍历存活战事，isActive() 为 false 的立即 endWar。
+ * - 非 total_war：主攻/主守任一覆灭即终战（一对多中主守覆灭，其余盟邦全部随止）；
+ *   非主战盟邦覆灭仅剔除名单、战事继续；
+ * - total_war：单个守方覆灭不终战，仅主攻覆灭或天下仅余 ≤1 国时终战；
+ * - 战龄 getAge()>10（已过年数≥10）且主攻或主守无城时也终战。
  */
 export function updateWars(world) {
-  for (const war of world.wars) {
-    if (!war.active) continue;
+  for (const war of world.wars || []) {
+    if (!war || !war.active) continue;
     if (!isWarNaturallyActive(world, war)) {
-      makePeace(world, war, { keepOccupied: true, silent: true, annihilation: true });
+      endWar(world, war, { annihilation: true, endReason: classifyWarEndReason(world, war), silent: true });
     }
   }
 }

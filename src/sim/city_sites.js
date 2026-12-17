@@ -257,6 +257,15 @@ export function countColonySitesForCity(world, city, sites = null) {
   return n;
 }
 
+
+// ---------------- 原版 City.reachableFrom 的 civilbox 适配 ----------------
+// 同陆块必定可达；跨海不再使用原版海洋面积 2500 格阈值，改为要求发起国掌握造船术（sailing）。
+export function areReachableByCity(world, tileA, tileB, kingdom = null) {
+  if (tileA == null || tileB == null || tileA < 0 || tileB < 0) return false;
+  if (areOnSameLandmass(world, tileA, tileB)) return true;
+  return !!(kingdom && (kingdom.techs || []).includes('sailing'));
+}
+
 /** 已占用格与某格的距离（测试/调试用） */
 export function zoneManhattan(a, b, zw) {
   return Math.abs((a % zw) - (b % zw)) + Math.abs(Math.floor(a / zw) - Math.floor(b / zw));

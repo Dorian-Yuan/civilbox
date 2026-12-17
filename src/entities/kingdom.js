@@ -32,6 +32,7 @@ export function createKingdom(world, opts = {}) {
     stability: 60,
     alive: true,
     endedYear: null,
+    lastWarEndDay: -1,
     eraBase: null,
     eraYear: 1,
     hasFirstKingAscended: false,
@@ -214,6 +215,11 @@ export function isAtWar(world, a, b) {
   if (a === b) return false;
   for (const w of world.wars) {
     if (!w.active) continue;
+    if (w.totalWar || w.type === 'spite') {
+      const mainA = w.mainAttackerId ?? w.attackers?.[0];
+      if ((a === mainA && world.getKingdom(b)?.alive) || (b === mainA && world.getKingdom(a)?.alive)) return true;
+      continue;
+    }
     if (w.attackers.includes(a) && w.defenders.includes(b)) return true;
     if (w.attackers.includes(b) && w.defenders.includes(a)) return true;
   }
@@ -230,6 +236,22 @@ export function isAllied(world, a, b) {
 
 export function getAllianceOf(world, kingdomId) {
   return world.alliances.find((al) => al.active && al.members.includes(kingdomId)) || null;
+}
+
+/** 退出同盟（复刻原版 Alliance.leave：退盟后成员不足 2 国则同盟自动解散） */
+export function leaveAlliance(world, kingdomId) {
+  const kid = typeof kingdomId === 'object' ? kingdomId?.id : kingdomId;
+  if (kid == null) return null;
+  const al = getAllianceOf(world, kid);
+  if (!al) return null;
+  al.members = al.members.filter((id) => id !== kid);
+  const aliveCount = al.members.filter((id) => world.getKingdom(id)?.alive).length;
+  if (aliveCount < 2) {
+    al.active = false;
+    al.endedYear = world.year;
+  }
+  world.emit('alliance', al);
+  return al;
 }
 
 export function stageNameOf(k) {
