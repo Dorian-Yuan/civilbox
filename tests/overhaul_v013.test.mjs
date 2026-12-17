@@ -120,7 +120,8 @@ test('全部像素图标为严谨 16x16 点阵并支持多色 SVG 与关键地�
 
 test('开局页 1:1 保持 v0.11.0 结构，且全部 PWA 像素图标尺寸与矢量同源合法', () => {
   const html = renderStart({ creation: { templateId: 'continent', sizeId: 'standard', seed: '12345' } });
-  assert.ok(html.includes(`<span class="version-tag start-version">v${APP_VERSION}</span>`));
+  assert.ok(html.includes(`<button type="button" class="version-tag start-version" data-action="force-refresh"`));
+  assert.ok(html.includes(`v${APP_VERSION}</button>`));
   assert.ok(html.includes('data-action="start-generate"') && html.includes('生成世界'));
   assert.ok(html.includes('data-action="start-open-saves"') && html.includes('读取已有存档'));
   assert.ok(!html.includes('start-actions'));
