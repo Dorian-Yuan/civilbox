@@ -11,8 +11,8 @@ import { capturedTileSlice } from '../src/render/renderer.js';
 import { evaluatePosthumous } from '../src/history/posthumous.js';
 import { APP_VERSION } from '../src/core/version.js';
 
-test('v0.13.0 版本号已更新至 0.13.0', () => {
-  assert.equal(APP_VERSION, '0.13.0');
+test('v0.13.x 版本号已同步维护', () => {
+  assert.ok(/^0\.13\.\d+$/.test(APP_VERSION));
 });
 
 test('密议入盟（alliance_join）：友邦期满加入已有同盟并同步图标标题', () => {

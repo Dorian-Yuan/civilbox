@@ -28,7 +28,6 @@ import { formatPop } from '../core/util.js';
 import { worldOverview } from '../history/shiji.js';
 import { icon } from './icons.js';
 import { sfx } from '../audio/sfx.js';
-import { computeGoodCitySites } from '../sim/city_sites.js';
 import { plotTitle, plotProgress } from '../sim/plot_shared.js';
 import { kingdomPop } from '../entities/kingdom.js';
 
@@ -159,7 +158,7 @@ export class App {
     }
   }
 
-  startGenerate(quickEvolve = false) {
+  startGenerate() {
     const input = this.startEl.querySelector('#seed-input');
     const seed = (input?.value || this.creation.seed || '1').trim() || '1';
     this.creation.seed = seed;
@@ -172,54 +171,7 @@ export class App {
       seed,
       name: `${tpl?.name || '未知'}世界`,
     });
-    if (quickEvolve) {
-      this.enterGame(true);
-      this.autoSeedEvolution();
-    } else {
-      this.enterGame(true);
-    }
-  }
-
-  autoSeedEvolution() {
-    const w = this.world;
-    if (!w) return;
-    const sites = computeGoodCitySites(w);
-    const chosen = [];
-    const pool = sites.slice();
-    while (chosen.length < 4 && pool.length) {
-      if (!chosen.length) {
-        chosen.push(pool[0]);
-      } else {
-        let bestIdx = 0;
-        let bestMinD = -1;
-        for (let i = 0; i < pool.length; i++) {
-          const sx = pool[i].center % w.width;
-          const sy = Math.floor(pool[i].center / w.width);
-          let md = Infinity;
-          for (const ch of chosen) {
-            const d = Math.hypot(sx - (ch.center % w.width), sy - Math.floor(ch.center / w.width));
-            if (d < md) md = d;
-          }
-          if (md > bestMinD) { bestMinD = md; bestIdx = i; }
-        }
-        chosen.push(pool[bestIdx]);
-      }
-    }
-    let spawned = 0;
-    for (const spot of chosen) {
-      const band = G.godSpawnPeople(w, spot.center, 36);
-      if (band) {
-        spawned++;
-        this.renderer.triggerFx('spawn', (spot.center % w.width) + 0.5, Math.floor(spot.center / w.width) + 0.5, '#ffe08a');
-      }
-    }
-    if (spawned > 0) {
-      sfx.play('spawn');
-      this.startEvolution();
-      this.toast(`已在天下四方播下 ${spawned} 支先民，文明开始演化`);
-    } else {
-      this.toast('未找到足够平地，请手动点击陆地撒人');
-    }
+    this.enterGame(true);
   }
 
   // ============================================================
@@ -727,7 +679,7 @@ export class App {
       spawnPeople: T('撒下人类火种', 'seed', {
         tile: true, tapOnly: true, count: 36,
         hint: '轻点陆地，撒下一支人类迁徙队伍；拖拽可移动地图。人群将择地筑城，建立部落。',
-        creationHint: '轻点陆地，撒下人类的火种（可多次撒播）。或点击右方「一键四部演化」自动建立初始群雄。',
+        creationHint: '轻点陆地撒下人类火种（可多次撒播），完成后点「开始演化」。',
       }),
       blessHarvest: T('丰收祝福', 'wheat', { directMap: true, needs: ['city'], prompts: { city: '选择受祝福的城市' }, hint: '直接点击地图上的城市赐下丰收之祝；也可点击下方「选名单」。' }),
       blessPeace: T('安定民心', 'heart', { directMap: true, needs: ['city'], prompts: { city: '选择安抚民心的城市' }, hint: '直接点击地图上的城市抚慰民心；也可点击下方「选名单」。' }),
@@ -1497,14 +1449,7 @@ export class App {
         break;
       case 'start-generate':
         sfx.play('tap');
-        this.startGenerate(false);
-        break;
-      case 'start-quick-evolve':
-        sfx.play('tap');
-        this.startGenerate(true);
-        break;
-      case 'auto-seed-evolution':
-        this.autoSeedEvolution();
+        this.startGenerate();
         break;
       case 'start-open-saves':
         sfx.play('tap');
