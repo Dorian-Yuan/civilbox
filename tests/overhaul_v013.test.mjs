@@ -9,6 +9,7 @@ import { declareWar } from '../src/sim/war.js';
 import { stepPlotsDaily, plotIconName, plotTitle } from '../src/sim/plots.js';
 import { capturedTileSlice } from '../src/render/renderer.js';
 import { evaluatePosthumous } from '../src/history/posthumous.js';
+import { PIXEL_ICONS, icon } from '../src/ui/icons.js';
 import { APP_VERSION } from '../src/core/version.js';
 
 test('v0.13.x 版本号已同步维护', () => {
@@ -91,4 +92,19 @@ test('渐进占领瓦片切片按距城心由近及远返回对应比例地块',
   const half = capturedTileSlice(w, city, 0.5);
   assert.equal(half.length, Math.ceil(city.tiles.length * 0.5));
   assert.equal(half[0], city.center, '首块被占领地块应靠近城心');
+});
+
+test('全部像素图标为严谨 16x16 点阵并支持多色 SVG 与关键地图图标映射', () => {
+  for (const [k, rows] of Object.entries(PIXEL_ICONS)) {
+    assert.equal(rows.length, 16, `图标 ${k} 行数应为 16`);
+    for (let r = 0; r < rows.length; r++) {
+      assert.equal(rows[r].length, 16, `图标 ${k} 第 ${r} 行宽度应为 16`);
+    }
+  }
+  for (const req of ['gold', 'alliance', 'sword', 'crown', 'dove', 'handshake', 'godbox', 'army', 'wheat', 'seed']) {
+    assert.ok(PIXEL_ICONS[req], `缺少图标 ${req}`);
+    const svg = icon(req);
+    assert.ok(svg.includes('viewBox="0 0 16 16"'));
+    assert.ok(svg.includes('#e4b236') || svg.includes('#cf483b') || svg.includes('#4ca662'), `${req} 应包含多色像素层`);
+  }
 });
