@@ -179,7 +179,6 @@ function completeProject(world, city, p) {
       const b = cityAddBuilding(world, city, p.type, 1, tile);
       if (b) {
         b.builtYear = world.year;
-        generateRoadsFromTile(world, city, tile);
       }
     }
   } else if (p.action === 'upgrade') {

@@ -201,7 +201,10 @@ export function cityAddBuilding(world, city, type, level = 1, tile = null) {
   };
   map.building[tileIndex] = id;
   city.buildings.push(b);
-  if (city.buildings.length >= 2) generateRoadsFromTile(world, city, tileIndex);
+  if (city.buildings.length >= 2 && type !== 'watchtower' && type !== 'walls') {
+    const isOuter = type === 'farm' || type === 'lumber' || type === 'quarry' || type === 'mine';
+    generateRoadsFromTile(world, city, tileIndex, { maxWave: isOuter ? 8 : 12, maxTargets: 1 });
+  }
   if (type === 'house') {
     // 容纳人口上限直接由经济系统聚合
   }

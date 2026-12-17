@@ -379,30 +379,114 @@ export class Renderer {
       }
     }
 
-    // 城邦道路网（土路 1 / 石板路 2，仅扫描可见区域）
-    if (scale >= 2.0 && map.road) {
-      const edgePx = Math.max(1, Math.round(scale * 0.24));
-      for (let ty = vis.y0; ty <= vis.y1; ty++) {
-        for (let tx = vis.x0; tx <= vis.x1; tx++) {
+    // 城邦小径（土径 1 / 青石径 2）：轻盈柔边单道小径 + 微幅自然蜿蜒，不遮蔽绿意也不画生硬黑框
+    if (scale >= 2.5 && map.road) {
+      const mh = world.height;
+      const roadAnchor = (tx, ty) => {
+        const idx = ty * mw + tx;
+        if (map.building?.[idx] >= 0) {
+          return [sxOf(tx + 0.5), syOf(ty + 0.58)];
+        }
+        const h = (((tx * 73856093) ^ (ty * 19349663) ^ 0x5bd1e995) >>> 0);
+        const jx = (((h & 0xff) / 255) - 0.5) * 0.16;
+        const jy = ((((h >>> 8) & 0xff) / 255) - 0.5) * 0.16;
+        return [sxOf(tx + 0.5 + jx), syOf(ty + 0.5 + jy)];
+      };
+      const dirtSegs = [];
+      const stoneSegs = [];
+      const loneNodes = [];
+      const pebbles = [];
+      const x0 = Math.max(0, vis.x0 - 1);
+      const y0 = Math.max(0, vis.y0 - 1);
+      const x1 = Math.min(mw - 1, vis.x1 + 1);
+      const y1 = Math.min(mh - 1, vis.y1 + 1);
+
+      for (let ty = y0; ty <= y1; ty++) {
+        for (let tx = x0; tx <= x1; tx++) {
           const i = ty * mw + tx;
           const rv = map.road[i];
           if (!rv) continue;
-          const x = Math.round(sxOf(tx + 0.25));
-          const y = Math.round(syOf(ty + 0.25));
-          const rw = Math.max(2, Math.round(scale * 0.52));
-          const rh = rw;
-          ctx.fillStyle = rv >= 2 ? '#766f63' : '#7b5f3c';
-          ctx.fillRect(x - 1, y - 1, rw + 2, rh + 2);
-          ctx.fillStyle = rv >= 2 ? '#beb7a9' : '#be9d6b';
-          ctx.fillRect(x, y, rw, rh);
-          if (tx + 1 < mw && map.road[i + 1]) ctx.fillRect(x + rw, y, Math.max(1, Math.ceil(scale * 0.5)), rh);
-          if (ty + 1 < world.height && map.road[i + mw]) ctx.fillRect(x, y + rh, rw, Math.max(1, Math.ceil(scale * 0.5)));
-          if (rv >= 2 && scale >= 5.5) {
-            ctx.fillStyle = 'rgba(255,250,235,0.28)';
-            ctx.fillRect(x + 1, y + 1, edgePx, edgePx);
+          const [ax, ay] = roadAnchor(tx, ty);
+          const hasE = tx + 1 < mw && map.road[i + 1] > 0;
+          const hasS = ty + 1 < mh && map.road[i + mw] > 0;
+          const hasW = tx > 0 && map.road[i - 1] > 0;
+          const hasN = ty > 0 && map.road[i - mw] > 0;
+          let linked = hasE || hasS || hasW || hasN;
+
+          const pushSeg = (nx, ny, nrv) => {
+            const [bx, by] = roadAnchor(nx, ny);
+            const arr = (rv >= 2 && nrv >= 2) ? stoneSegs : dirtSegs;
+            arr.push(ax, ay, bx, by);
+          };
+          if (hasE) pushSeg(tx + 1, ty, map.road[i + 1]);
+          if (hasS) pushSeg(tx, ty + 1, map.road[i + mw]);
+          // 对角桥接：仅当未通过正交邻格连通时才斜向连起，顺滑过渡转角
+          if (!hasE && !hasS && tx + 1 < mw && ty + 1 < mh && map.road[i + mw + 1] > 0) {
+            pushSeg(tx + 1, ty + 1, map.road[i + mw + 1]);
+            linked = true;
+          }
+          if (!hasW && !hasS && tx > 0 && ty + 1 < mh && map.road[i + mw - 1] > 0) {
+            pushSeg(tx - 1, ty + 1, map.road[i + mw - 1]);
+            linked = true;
+          }
+          if (!linked && map.building?.[i] < 0) {
+            loneNodes.push(ax, ay, rv);
+          }
+          if (scale >= 6.0 && map.building?.[i] < 0) {
+            const h = (((tx * 19349663) ^ (ty * 83492791)) >>> 0);
+            if ((h % 3) === 0) {
+              pebbles.push(ax + (((h >>> 4) & 7) - 3.5) * scale * 0.02, ay + (((h >>> 8) & 7) - 3.5) * scale * 0.02, rv, (h >>> 12) & 1);
+            }
           }
         }
       }
+
+      const strokeSegs = (segs, width, color) => {
+        if (!segs.length) return;
+        ctx.beginPath();
+        for (let k = 0; k < segs.length; k += 4) {
+          ctx.moveTo(segs[k], segs[k + 1]);
+          ctx.lineTo(segs[k + 2], segs[k + 3]);
+        }
+        ctx.lineWidth = width;
+        ctx.strokeStyle = color;
+        ctx.stroke();
+      };
+
+      const wSoft = Math.max(2.2, scale * 0.31);
+      const wCore = Math.max(1.2, scale * 0.19);
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      // 第一层：柔和踏草羽化边（与草地自然融色）
+      strokeSegs(dirtSegs, wSoft, 'rgba(164, 146, 96, 0.28)');
+      strokeSegs(stoneSegs, wSoft, 'rgba(138, 136, 122, 0.28)');
+      // 第二层：纤细暖调小径主体
+      strokeSegs(dirtSegs, wCore, 'rgba(218, 196, 148, 0.74)');
+      strokeSegs(stoneSegs, wCore, 'rgba(208, 204, 192, 0.80)');
+      // 孤立短石阶点
+      if (loneNodes.length) {
+        const r = Math.max(1, wCore * 0.52);
+        for (let k = 0; k < loneNodes.length; k += 3) {
+          ctx.fillStyle = loneNodes[k + 2] >= 2 ? 'rgba(208, 204, 192, 0.72)' : 'rgba(218, 196, 148, 0.68)';
+          ctx.beginPath();
+          ctx.arc(loneNodes[k], loneNodes[k + 1], r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      // 近景微粒碎石/浅纹点缀
+      if (pebbles.length) {
+        const ps = Math.max(1, Math.round(scale * 0.065));
+        for (let k = 0; k < pebbles.length; k += 4) {
+          const isStone = pebbles[k + 2] >= 2;
+          const light = pebbles[k + 3] === 0;
+          ctx.fillStyle = isStone
+            ? (light ? 'rgba(248, 245, 236, 0.42)' : 'rgba(126, 122, 112, 0.26)')
+            : (light ? 'rgba(246, 232, 196, 0.38)' : 'rgba(148, 124, 82, 0.24)');
+          ctx.fillRect(Math.round(pebbles[k]), Math.round(pebbles[k + 1]), ps, ps);
+        }
+      }
+      ctx.restore();
     }
 
     let overlay = null;
@@ -618,40 +702,6 @@ export class Renderer {
         } else {
           const sp = getBuildingSprite(d.type, d.level, d.color);
           ctx.drawImage(sp, d.x - d.size / 2, d.y - d.size * 0.68, d.size, d.size);
-        }
-      }
-
-      // 纯视觉像素城民生态（沿城邦建筑间往来运粮挑木，零状态修改，近景可见）
-      if (scale >= 4.8 && mode !== 'terrain') {
-        const upx = clamp(Math.floor(scale / 4.8), 1, 3);
-        let drawn = 0;
-        for (const city of world.cities) {
-          if (!city.alive || (city.buildings?.length || 0) < 2) continue;
-          const scx = sxOf((city.center % mw) + 0.5);
-          const scy = syOf(Math.floor(city.center / mw) + 0.5);
-          if (scx < -60 || scy < -60 || scx > vw + 60 || scy > vh + 60) continue;
-          const k = world.getKingdom(city.kingdomId);
-          const kCol = k?.color || '#c9a36b';
-          const workers = clamp(Math.floor((city.pop || 12) / 22) + 1, 2, 6);
-          const blds = city.buildings;
-          for (let wi = 0; wi < workers && drawn < 48; wi++) {
-            const ba = blds[(wi * 3) % blds.length];
-            const bb = blds[(wi * 5 + 1) % blds.length];
-            if (!ba || !bb) continue;
-            const cyc = ((timeMs / (2800 + (wi % 3) * 700)) + (city.id * 0.37 + wi * 0.61)) % 2;
-            const forward = cyc <= 1;
-            const t = forward ? cyc : 2 - cyc;
-            const wx = ba.x + 0.5 + (bb.x - ba.x) * t;
-            const wy = ba.y + 0.5 + (bb.y - ba.y) * t + Math.sin(t * Math.PI) * 0.25;
-            const sx = sxOf(wx);
-            const sy = syOf(wy);
-            if (sx < -16 || sy < -16 || sx > vw + 16 || sy > vh + 16) continue;
-            const facing = (forward ? (bb.x - ba.x) : (ba.x - bb.x)) < 0 ? -1 : 1;
-            const step = Math.floor(timeMs / 210 + wi) % 2;
-            const carry = wi % 3 === 0 ? '#e8c456' : wi % 3 === 1 ? '#8c5a32' : null;
-            drawPixelUnit(ctx, sx, sy, upx, 'citizen', kCol, { facing, step, carry });
-            drawn++;
-          }
         }
       }
     }
