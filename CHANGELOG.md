@@ -2,6 +2,15 @@
 
 本项目遵循 `A.B.C` 版本：C 修复/优化/微调 +1，B 较大功能或 UI 升级 +1，A 重大重构 +1。
 
+## v0.13.4（2026-12-17）修复移动端/iOS PWA 底部不透明遮挡块与无法全屏问题
+
+- **回退 `index.html` 状态栏元标签至 v0.11.0（`default`）并统一主题色**：将 `apple-mobile-web-app-status-bar-style` 从 `black-translucent` 恢复为 `default`，`theme-color` 与 `manifest.webmanifest` 统一为与起始页背景一致的 `#1c322c`，彻底消除 iOS 独立 PWA 模式下因 `black-translucent` + `height: 100%` 触发的底部约 54–59px 不透明遮挡条；
+- **加固全端视口与独立 PWA 兜底（`styles/base.css` / `styles/pixel.css` / `src/ui/app.js`）**：
+  - 解除 `body { position: fixed; inset: 0; }` 与 `height: 100%` 的过约束冲突，使 `#app` 在常规浏览器中随 `inset: 0` / `100dvh` 贴合真实视口；
+  - 针对 `@media (display-mode: standalone), (display-mode: fullscreen)` 与 `html.is-standalone` 强制 `height: 100vh`，确保已添加到主屏幕的旧 PWA 快捷方式无需重装也可立即铺满全屏；
+  - 新增 `visualViewport.resize`、`orientationchange` 与 `pageshow` 视口同步，确保冷启动与旋转后地图画布和底栏精确贴底；
+  - 修复 `sw.js` 对导航请求（`/` 及 `/civilbox/`）未走网络优先导致的旧版 `index.html` 缓存滞留问题。
+
 ## v0.13.3（2026-12-17）1:1 精确还原 v0.11.0 开局页与全新像素风 PWA 图标套件
 
 - **1:1 精确还原 v0.11.0 开局页（`src/ui/views.js` / `styles/pixel.css`）**：

@@ -137,4 +137,12 @@ test('开局页 1:1 保持 v0.11.0 结构，且全部 PWA 像素图标尺寸与�
   }
   const svg = fs.readFileSync(path.join(ROOT_DIR, 'assets/icon.svg'), 'utf8');
   assert.ok(svg.includes('viewBox="0 0 64 64"') && svg.includes('shape-rendering="crispEdges"'));
+
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'index.html'), 'utf8');
+  assert.ok(indexHtml.includes('name="apple-mobile-web-app-status-bar-style" content="default"'));
+  assert.ok(!indexHtml.includes('black-translucent'), '不应启用易触发 iOS PWA 底部遮挡块的 black-translucent');
+  const baseCss = fs.readFileSync(path.join(ROOT_DIR, 'styles/base.css'), 'utf8');
+  assert.ok(baseCss.includes('(display-mode: standalone)') && baseCss.includes('height: 100vh'));
+  const swJs = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');
+  assert.ok(swJs.includes("req.mode === 'navigate'"), 'Service Worker 导航请求必须走网络优先以避免旧 HTML 滞留');
 });
