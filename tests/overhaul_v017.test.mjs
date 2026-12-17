@@ -26,8 +26,9 @@ import { renderSheet } from '../src/ui/views.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('v0.17.x 版本号与 package.json / sw.js 同步维护', () => {
-  assert.ok(/^0\.17\.\d+$/.test(APP_VERSION), `预期 0.17.x，实际 ${APP_VERSION}`);
+test('v0.17+ 版本号与 package.json / sw.js 同步维护', () => {
+  const [maj, min] = APP_VERSION.split('.').map(Number);
+  assert.ok(maj > 0 || min >= 17, `预期 >= 0.17，实际 ${APP_VERSION}`);
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(pkg.version, APP_VERSION);
   const sw = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');

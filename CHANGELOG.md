@@ -2,6 +2,18 @@
 
 本项目遵循 `A.B.C` 版本：C 修复/优化/微调 +1，B 较大功能或 UI 升级 +1，A 重大重构 +1。
 
+## v0.18.0（2026-12-17）原版职官选任、谋反显赫立王、飞地丢弃与建筑脱籍、3 倍科技速率
+
+- **城主与将军选任完全复刻 WorldBox `CityBehCheckLeader`（`src/sim/succession.js`）**：
+  - 统一 `pickLeaderWorldBox` 供 `chooseLord` 与 `chooseGeneralForCity` 共用：先选全境皇族（含非战时守军中的皇族，按年齿由长到幼排序），次选全境其余显赫家族（同样按年齿排序），仅当全境无任何可用家族成员时才从本城平民按 `attributeDice` 择贤开族；城池正被攻占期间暂不补任新城主。
+- **谋反独立优先推举谋反范围内的已有显赫人物（`src/sim/plots.js` / `src/controls/godbox.js`）**：
+  - 新增 `pickRebelRulerFromScope`：先汇集谋反涉及的全部城池（起事主城 + 支持者城 + 响应邻城），再在谋反范围内按「密谋首领 → 当地现有城主 → 当地现有将军 → 当地家族成员/显赫人物 → 兜底平民」顺位立王，不再跨去旧都拉人或忽略当地显赫人物从零提拔路人；神盒「挑唆叛乱」同步接入。
+- **领土脱离建筑自动脱籍与原版 `CityZoneAbandon` 不连续领土丢弃（`src/entities/city.js` / `src/sim/economy.js` / `src/sim/border_war.js` / `src/sim/city_ai.js`）**：
+  - 新增 `detachBuildingAtTile` 与 `reconcileCityBuildings`：凡被倾轧、退地或丢弃而不再属于本城领土的地块，其上建筑立即从本城脱籍，不再计入住房人口上限（`cityHousingTotal`）及任何城邦属性加成；
+  - 复刻 WorldBox `CityZoneAbandon` 新增 `abandonDisconnectedCityTiles`：战时倾轧、大军踏境、同国借地及月度疆域结算时自动划分四邻域连通片区，只保留含城心主片区，其余孤立飞地与无建筑残留块自动丢弃为无主地并同步撤销其上建筑归属。
+- **科技进步速度提升为原来的 3 倍（`src/sim/research.js`）**：
+  - 新增 `RESEARCH_SPEED_MULTIPLIER = 3`，各国月度研究点整体提速 3 倍，全科技树理论最快由约 2000 年缩短至约 660 年。
+
 ## v0.17.2（2026-12-17）城邦柔边细径重绘与移除城内装饰小人
 
 - **城邦道路轻量化与柔化重绘（`src/sim/road.js` / `src/entities/city.js` / `src/sim/building_ai.js` / `src/render/renderer.js`）**：

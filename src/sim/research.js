@@ -8,6 +8,8 @@ import { clamp } from '../core/util.js';
 
 /** 独立/分裂时新国家保留旧国科技的比例（约七成，最先进的三成回退需重研） */
 export const SPLIT_TECH_KEEP = 0.7;
+/** 全局科技研究速率倍率（v0.18.0 调整为原基线的 3 倍，最快约 650~700 年研完） */
+export const RESEARCH_SPEED_MULTIPLIER = 3;
 
 export function techPointsForKingdom(world, k) {
   const eff = techsUnlockedEffects(k.techs || []);
@@ -40,7 +42,7 @@ export function techPointsForKingdom(world, k) {
   let mul = 1 + (eff.researchMul || 0);
   mul *= 0.9 + (ruler ? ruler.attr.zhi / 260 : 0.12);
   mul *= world.raceLaws?.research ?? 1;
-  return base * mul;
+  return base * mul * RESEARCH_SPEED_MULTIPLIER;
 }
 
 export function pickNextTech(world, k) {
@@ -68,7 +70,7 @@ export function pickNextTech(world, k) {
   for (const cid of k.cities || []) {
     const c = world.getCity(cid);
     if (!c || !c.alive) continue;
-    if ((c.pop || 0) >= cityHousingTotal(c, k) - 4) { crowded = true; break; }
+    if ((c.pop || 0) >= cityHousingTotal(c, k, world) - 4) { crowded = true; break; }
   }
   const housingPriority = (t) => {
     const isHousingTech = !!(t.effects?.houseTier || t.effects?.housingPerHouse || t.effects?.zoneRangeAdd);

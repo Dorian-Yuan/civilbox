@@ -65,7 +65,7 @@ export function autoTargetCount(world, city, kingdom, type) {
       // 原版 CityBehBuild + BuildOrderLibrary：民居受 housesMax 硬上限约束，仅在住房紧张时增建新屋
       const maxH = cityMaxHouses(city);
       const curH = city.buildings.filter((b) => b.type === 'house').length;
-      const housingNow = cityHousingTotal(city, kingdom);
+      const housingNow = cityHousingTotal(city, kingdom, world);
       if (curH === 0) return Math.min(maxH, 1);
       if (housingNow <= pop + 2) return Math.min(maxH, curH + 1);
       return Math.min(maxH, curH);

@@ -56,6 +56,51 @@ export function createCityObject(world, opts) {
   return city;
 }
 
+/** 领土脱离某城时，自动解除该格上的非府邸建筑归属并清理在建工程（取消其住房人口与各项加成） */
+export function detachBuildingAtTile(world, city, tileIdx) {
+  if (!world?.map || !city || tileIdx == null || tileIdx < 0) return 0;
+  const map = world.map;
+  let removed = 0;
+  if (city.buildProject && city.buildProject.tile === tileIdx) {
+    if (map.building[tileIdx] === -2) map.building[tileIdx] = -1;
+    city.buildProject = null;
+  }
+  if (Array.isArray(city.buildings) && city.buildings.length) {
+    for (let idx = city.buildings.length - 1; idx >= 0; idx--) {
+      const b = city.buildings[idx];
+      if (!b || b.tile !== tileIdx) continue;
+      if (b.type === 'palace' && tileIdx === city.center) continue;
+      city.buildings.splice(idx, 1);
+      if (map.building[tileIdx] === b.id) map.building[tileIdx] = -1;
+      removed++;
+    }
+  }
+  return removed;
+}
+
+/** 校正城市建筑归属：任何不在本城当前领土（map.owner[tile] !== city.id）的建筑自动脱籍 */
+export function reconcileCityBuildings(world, city) {
+  if (!world?.map || !city || !city.alive) return 0;
+  const map = world.map;
+  let removed = 0;
+  if (city.buildProject && city.buildProject.tile != null && map.owner[city.buildProject.tile] !== city.id) {
+    if (map.building[city.buildProject.tile] === -2) map.building[city.buildProject.tile] = -1;
+    city.buildProject = null;
+  }
+  if (Array.isArray(city.buildings) && city.buildings.length) {
+    for (let idx = city.buildings.length - 1; idx >= 0; idx--) {
+      const b = city.buildings[idx];
+      if (!b || b.tile == null || b.tile < 0) continue;
+      if (map.owner[b.tile] === city.id) continue;
+      if (b.type === 'palace' && b.tile === city.center) continue;
+      city.buildings.splice(idx, 1);
+      if (map.building[b.tile] === b.id) map.building[b.tile] = -1;
+      removed++;
+    }
+  }
+  return removed;
+}
+
 export function claimTile(world, city, i, opts = {}) {
   if (!city || !city.alive) return false;
   const map = world.map;
@@ -70,9 +115,7 @@ export function claimTile(world, city, i, opts = {}) {
         prev.tiles.pop();
         prev.territoryCount = prev.tiles.length;
       }
-      if (prev.buildProject && prev.buildProject.tile === i) {
-        prev.buildProject = null;
-      }
+      detachBuildingAtTile(world, prev, i);
     }
   }
   map.owner[i] = city.id;
@@ -93,6 +136,7 @@ export function releaseTile(world, city, i, opts = {}) {
     city.tiles.pop();
     city.territoryCount = city.tiles.length;
   }
+  detachBuildingAtTile(world, city, i);
   return true;
 }
 

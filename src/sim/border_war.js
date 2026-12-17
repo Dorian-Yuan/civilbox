@@ -3,7 +3,7 @@
 // 始终保护敌城以城心为圆心的核心区域（CITY_CORE_RADIUS = 4.5 格半径）、现存建筑及核心领土，绝不绕过围城直接蚕食城郭核心。
 import { clamp } from '../core/util.js';
 import { forNeighbors4, forNeighbors8 } from '../world/map_ops.js';
-import { claimTile } from '../entities/city.js';
+import { claimTile, releaseTile, reconcileCityBuildings } from '../entities/city.js';
 import { isAtWarPair } from './war.js';
 import { cityZoneRange } from './economy.js';
 import { cityLevyCount, cityTowerPoints, armyEffectiveUnits } from './capture.js';
@@ -31,6 +31,101 @@ export function isTileStealable(world, tileIdx, enemyCity) {
   if (map.building[tileIdx] !== -1) return false;
   if (enemyCity.tiles.length <= MIN_ENEMY_CORE_TILES) return false;
   return true;
+}
+
+/**
+ * 复刻 WorldBox CityZoneAbandon：自动检测并丢弃城市中不连续的孤立领土片区与无建筑残留块。
+ * 1) 先清理已不在本城领土内的游离建筑，并按四邻域 BFS 划分本城全部连通片区；
+ * 2) 若出现 2 个及以上不连续片区：保留包含城心的主片区（若城心已失则按原版 _split_areas.Sort 保留面积最大的含建筑片区并迁移城心）；
+ * 3) 其余所有不连续小片区与无建筑孤立格一律自动丢弃（releaseTile），片区上的建筑同步脱籍、其住房人口与各项加成即刻取消。
+ */
+export function abandonDisconnectedCityTiles(world, city) {
+  if (!world?.map || !city || !city.alive) return { droppedTiles: 0, droppedBuildings: 0 };
+  const map = world.map;
+  let droppedBuildings = reconcileCityBuildings(world, city);
+
+  // 同步清理 city.tiles 中已不归属本城的脏索引
+  const validTiles = [];
+  const tileSet = new Set();
+  for (let idx = 0; idx < (city.tiles?.length || 0); idx++) {
+    const t = city.tiles[idx];
+    if (map.owner[t] === city.id && !tileSet.has(t)) {
+      tileSet.add(t);
+      validTiles.push(t);
+    }
+  }
+  city.tiles = validTiles;
+  city.territoryCount = validTiles.length;
+  if (validTiles.length <= 1) return { droppedTiles: 0, droppedBuildings };
+
+  // 划分四邻域连通片区（对应 CityZoneAbandon.startCheckingFromBuildings + abandonLeftoverZones）
+  const visited = new Set();
+  const components = [];
+  const bldTiles = new Set();
+  for (const b of city.buildings || []) {
+    if (b && b.tile != null && b.type !== 'dock') bldTiles.add(b.tile);
+  }
+
+  for (let i = 0; i < validTiles.length; i++) {
+    const start = validTiles[i];
+    if (visited.has(start)) continue;
+    const comp = [];
+    let hasBuilding = false;
+    let hasCenter = false;
+    const queue = [start];
+    visited.add(start);
+    for (let qi = 0; qi < queue.length; qi++) {
+      const cur = queue[qi];
+      comp.push(cur);
+      if (cur === city.center) hasCenter = true;
+      if (bldTiles.has(cur)) hasBuilding = true;
+      forNeighbors4(map, cur, (nj) => {
+        if (visited.has(nj) || map.owner[nj] !== city.id) return;
+        visited.add(nj);
+        queue.push(nj);
+      });
+    }
+    components.push({ tiles: comp, hasBuilding, hasCenter });
+  }
+
+  if (components.length <= 1) return { droppedTiles: 0, droppedBuildings };
+
+  // 选定唯一保留的主片区：优先保留含城心的主片区；否则按原版 CityZoneAbandon 保留面积最大的含建筑片区
+  let keepIdx = components.findIndex((c) => c.hasCenter);
+  if (keepIdx < 0) {
+    const withBld = components
+      .map((c, idx) => ({ c, idx }))
+      .filter((x) => x.c.hasBuilding)
+      .sort((a, b) => b.c.tiles.length - a.c.tiles.length);
+    if (withBld.length) keepIdx = withBld[0].idx;
+    else {
+      keepIdx = 0;
+      for (let idx = 1; idx < components.length; idx++) {
+        if (components[idx].tiles.length > components[keepIdx].tiles.length) keepIdx = idx;
+      }
+    }
+    // 城心若原已脱离，迁至主片区的建筑或中心格
+    const kept = components[keepIdx];
+    const bTile = kept.tiles.find((t) => bldTiles.has(t));
+    city.center = bTile != null ? bTile : kept.tiles[0];
+  }
+
+  // 丢弃所有其他不连续片区（含无建筑残留块与被切断的小片区），并令其上建筑脱籍
+  let droppedTiles = 0;
+  for (let idx = 0; idx < components.length; idx++) {
+    if (idx === keepIdx) continue;
+    const tiles = components[idx].tiles;
+    for (let k = 0; k < tiles.length; k++) {
+      const t = tiles[k];
+      const beforeB = city.buildings?.length || 0;
+      if (releaseTile(world, city, t)) {
+        droppedTiles++;
+        const afterB = city.buildings?.length || 0;
+        if (afterB < beforeB) droppedBuildings += (beforeB - afterB);
+      }
+    }
+  }
+  return { droppedTiles, droppedBuildings };
 }
 
 function nearbyFieldStrength(world, kingdomId, fx, fy, radius = 14) {
@@ -96,6 +191,7 @@ export function updateWartimeBorderPush(world) {
   // 对每条活跃战线按双方压力比进行双向倾轧（强者大幅推进，弱者局部也有反推拉锯可能）
   const entries = [...fronts.values()];
   world.rng.shuffle(entries);
+  const affectedEnemies = new Set();
   for (const entry of entries) {
     const { city, enemy, tiles } = entry;
     if (!city.alive || !enemy.alive || tiles.size === 0) continue;
@@ -139,6 +235,7 @@ export function updateWartimeBorderPush(world) {
       if (claimTile(world, city, best, { steal: true })) {
         tiles.delete(best);
         totalStolen++;
+        affectedEnemies.add(enemy);
         // 把刚夺下地块邻接的新敌方边境格也纳入本轮候选，使阵线连片推进
         forNeighbors4(map, best, (nj) => {
           if (isTileStealable(world, nj, enemy)) tiles.add(nj);
@@ -146,6 +243,10 @@ export function updateWartimeBorderPush(world) {
       }
     }
     city.history.tilePeak = Math.max(city.history.tilePeak || 0, city.tiles.length);
+  }
+  // 原版 CityZoneAbandon：对受倾轧敌城即时清理被切断的不连续孤立领土及其中建筑
+  for (const enemy of affectedEnemies) {
+    abandonDisconnectedCityTiles(world, enemy);
   }
   return totalStolen;
 }
@@ -160,6 +261,7 @@ export function stepArmyBorderPush(world) {
   const W = map.width;
   const H = map.height;
   let stolen = 0;
+  const affectedEnemies = new Set();
   for (const army of world.armies || []) {
     if (!army.alive || army.kind !== 'field') continue;
     if (army.state === 'routing' || army.objective === 'return') continue;
@@ -189,11 +291,15 @@ export function stepArmyBorderPush(world) {
         if (!friendlyCity) continue;
         if (claimTile(world, friendlyCity, ti, { steal: true })) {
           friendlyCity.history.tilePeak = Math.max(friendlyCity.history.tilePeak || 0, friendlyCity.tiles.length);
+          affectedEnemies.add(enemy);
           pushed++;
           stolen++;
         }
       }
     }
+  }
+  for (const enemy of affectedEnemies) {
+    abandonDisconnectedCityTiles(world, enemy);
   }
   return stolen;
 }

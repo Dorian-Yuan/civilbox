@@ -15,11 +15,11 @@ import { TILE } from '../src/core/constants.js';
 import { modeColorOfCity, cityDistinctColor } from '../src/render/renderer.js';
 import { getBuildingSprite, getConstructionSprite } from '../src/render/sprites.js';
 
-test('神庙研究加成修复且理论最快科技仍保持约两千年节奏', () => {
+test('神庙研究加成修复且理论最快科技按 3 倍增速约 660 年节奏', () => {
   const temple = BUILDING_BY_ID.temple;
   assert.ok(temple.effects[0].research >= 2 && temple.effects[1].research >= 4);
   const fastestYears = totalTechCost() / theoreticalMaxMonthlyResearch() / 12;
-  assert.ok(fastestYears >= 1900 && fastestYears <= 2150, `预期 1900-2150 年，实际 ${fastestYears.toFixed(0)} 年`);
+  assert.ok(fastestYears >= 620 && fastestYears <= 730, `预期 620-730 年（3 倍增速），实际 ${fastestYears.toFixed(0)} 年`);
 });
 
 test('城邦道路生成：确定性铺设于可走平地，绝不铺到水域或山脉', () => {

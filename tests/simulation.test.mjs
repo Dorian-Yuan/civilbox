@@ -44,13 +44,13 @@ test('创世撒人 → 部落诞生 → 文明演进', () => {
   }
 });
 
-test('科技节奏：理论最快约 2000 年研完全部科技，分裂国家回退三成并独立攀升', () => {
-  // 节奏：全部科技总点数 / 理论最快月研究点 ≈ 2000 年
+test('科技节奏：3 倍增速下理论最快约 660 年研完全部科技，分裂国家回退三成并独立攀升', () => {
+  // 节奏：全部科技总点数 / 理论最快月研究点 ≈ 660 年（原 2000 年基线的 3 倍速）
   const total = totalTechCost();
   const maxMonthly = theoreticalMaxMonthlyResearch();
   const fastestYears = total / maxMonthly / 12;
   assert.ok(TECHS.length >= 36, '应扩充足够的科技内容');
-  assert.ok(fastestYears >= 1900 && fastestYears <= 2150, `理论最快研完时间应约 2000 年，实际 ${fastestYears.toFixed(0)} 年`);
+  assert.ok(fastestYears >= 620 && fastestYears <= 730, `理论最快研完时间应约 660 年，实际 ${fastestYears.toFixed(0)} 年`);
   // 研究速度随人口/繁荣/经济变化
   const world = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 5, years: 30 });
   const k = world.kingdoms.find((x) => x.alive && x.cities.length > 1);

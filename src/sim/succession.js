@@ -344,15 +344,7 @@ export function isKingPerson(world, person) {
   return world.kingdoms.some((k) => k.alive && k.rulerId === person.id);
 }
 
-function eligibleOfficeCandidate(p, minAge, maxAge) {
-  if (!p || !p.alive) return false;
-  if (p.age < minAge || p.age > maxAge) return false;
-  if (p.armyId) return false;
-  if (p.role !== 'citizen') return false; // 君主、城主、将军、王储、士兵均不参与任命
-  return true;
-}
-
-function shiftPersonToCity(world, person, city) {
+export function shiftPersonToCity(world, person, city) {
   if (person.cityId === city.id) {
     person.kingdomId = city.kingdomId;
     return;
@@ -393,67 +385,101 @@ export function vacateGeneralOffice(world, city, opts = {}) {
   if (p && p.alive && p.role === 'general' && opts.demote !== false) p.role = 'citizen';
 }
 
-/**
- * 原版 CityBehCheckLeader.tryGetClanLeader：
- * 先在全境皇族中选任（按年齿排序），无可用皇族时才从本城平民中择贤开族。
- */
-export function chooseLord(world, city, dead = null) {
-  if (!city || !city.alive) return null;
-  const k = world.getKingdom(city.kingdomId);
-  if (!k || !k.alive) return null;
-  const royalClan = k.royalClanId ? world.getClan(k.royalClanId) : null;
-  if (royalClan && royalClan.alive) {
-    const royal = clanAliveMembers(world, royalClan).filter((p) => p.id !== dead?.id && p.kingdomId === k.id && eligibleOfficeCandidate(p, 16, 80));
-    if (royal.length) {
-      royal.sort((a, b) => (a.age !== b.age ? b.age - a.age : a.id - b.id));
-      return royal[0];
-    }
-  }
-  // 无皇族可用：从本城未入族平民中择贤（实在无未入族者才从非皇族族人中选）
-  const pool = [];
-  for (const p of world.people) {
-    if (!p.alive || p.id === dead?.id) continue;
-    if (p.cityId !== city.id || p.kingdomId !== k.id) continue;
-    if (!eligibleOfficeCandidate(p, 16, 80)) continue;
-    if (p.clanId === k.royalClanId) continue;
-    const score = p.attr.zheng * 0.35 + p.attr.mei * 0.25 + p.attr.wu * 0.15 + p.attr.zhi * 0.1 + p.age * 0.05 + (p.clanId ? 0 : 6);
-    pool.push({ p, score });
-  }
-  if (!pool.length) return null;
-  const clanless = pool.filter((x) => !x.p.clanId);
-  const list = clanless.length ? clanless : pool;
-  list.sort((a, b) => (b.score - a.score) || (a.p.id - b.p.id));
-  return list[0].p;
+function isInFieldOrBattle(world, p) {
+  if (!p?.armyId) return false;
+  const army = world.getArmy ? world.getArmy(p.armyId) : (world.armies || []).find((a) => a.id === p.armyId);
+  if (!army || !army.alive) return false;
+  return army.kind === 'field' || !!army.battleId;
 }
 
-export function chooseGeneralForCity(world, city, dead = null) {
+/**
+ * 原版 WorldBox CityBehCheckLeader.tryGetClanLeader + checkFindLeader（统一用于城主与将军任命）：
+ * 1) 优先全境皇族成员（不排除非战时守军中的皇族，按年齿由长到幼排序，对应 ListSorters.sortUnitByAge）；
+ * 2) 次选全境其余显赫家族成员（同样按年齿由长到幼排序）；
+ * 3) 仅当全境无任何可用家族成员时，才从本城普通平民中按综合属性（对应 ActorTool.attributeDice）择贤提拔，上任后开宗立族。
+ */
+function eligibleClanOfficeCandidate(world, p, kingdomId, dead, minAge) {
+  if (!p || !p.alive || p.id === dead?.id) return false;
+  if (p.kingdomId !== kingdomId) return false;
+  if ((p.age ?? 0) < minAge) return false;
+  if (p.role === 'king' || p.role === 'lord' || p.role === 'general' || p.role === 'heir') return false;
+  if (isKingPerson(world, p)) return false;
+  if (isInFieldOrBattle(world, p)) return false;
+  return true;
+}
+
+function eligibleCommonerCandidate(p, cityId, kingdomId, dead, minAge) {
+  if (!p || !p.alive || p.id === dead?.id) return false;
+  if (p.cityId !== cityId || p.kingdomId !== kingdomId) return false;
+  if ((p.age ?? 0) < minAge) return false;
+  if (p.armyId) return false;
+  if (p.role !== 'citizen') return false;
+  return true;
+}
+
+function worldBoxAttributeDice(world, city, p) {
+  const base = (p.attr?.zheng ?? 40) + (p.attr?.mei ?? 40) + (p.attr?.wu ?? 40) + (p.attr?.zhi ?? 40);
+  const rolls = p.notable ? 3 : 1;
+  let best = 0;
+  for (let i = 0; i < rolls; i++) {
+    let h = (((world.seed || 1) ^ Math.imul((city.id + 1) | 0, 0x9e3779b1) ^ Math.imul((p.id + 1) | 0, 0x85ebca6b) ^ (i * 0xc2b2ae35)) >>> 0);
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x7feb352d) >>> 0;
+    h ^= h >>> 15;
+    const r = ((h >>> 0) / 4294967296) * 40;
+    if (base + r > best) best = base + r;
+  }
+  return best;
+}
+
+export function pickLeaderWorldBox(world, city, opts = {}) {
   if (!city || !city.alive) return null;
   const k = world.getKingdom(city.kingdomId);
   if (!k || !k.alive) return null;
-  const martial = (p) => p.attr.wu * 0.55 + p.attr.jian * 0.18 + p.attr.zhi * 0.15 + p.attr.ye * 0.08 + p.age * 0.04;
-  // 先皇族
-  const royalClan = k.royalClanId ? world.getClan(k.royalClanId) : null;
-  if (royalClan && royalClan.alive) {
-    const royal = clanAliveMembers(world, royalClan).filter((p) => p.id !== dead?.id && p.kingdomId === k.id && eligibleOfficeCandidate(p, 18, 58));
-    if (royal.length) {
-      royal.sort((a, b) => (martial(b) - martial(a)) || (a.id - b.id));
-      return royal[0];
+  const dead = opts.dead || null;
+  const minAge = opts.minAge ?? 16;
+
+  // 1) 优先全境皇族；2) 次选全境其他家族（完全复刻 CityBehCheckLeader.tryGetClanLeader）
+  const royalClanId = k.royalClanId || null;
+  const royalList = [];
+  const otherClanList = [];
+  for (const p of world.people) {
+    if (!p.clanId) continue;
+    if (!eligibleClanOfficeCandidate(world, p, k.id, dead, minAge)) continue;
+    if (royalClanId && p.clanId === royalClanId) royalList.push(p);
+    else otherClanList.push(p);
+  }
+  if (royalList.length) {
+    royalList.sort((a, b) => (b.age - a.age) || (a.id - b.id));
+    return royalList[0];
+  }
+  if (otherClanList.length) {
+    otherClanList.sort((a, b) => (b.age - a.age) || (a.id - b.id));
+    return otherClanList[0];
+  }
+
+  // 3) 全境无可用家族成员：从本城平民中按 attributeDice 择贤（上任后自动开宗立族）
+  let best = null;
+  let bestScore = -Infinity;
+  for (const p of world.people) {
+    if (!eligibleCommonerCandidate(p, city.id, k.id, dead, minAge)) continue;
+    const sc = worldBoxAttributeDice(world, city, p);
+    if (sc > bestScore || (sc === bestScore && best && p.id < best.id)) {
+      bestScore = sc;
+      best = p;
     }
   }
-  // 无皇族可用：本城平民择勇武
-  const pool = [];
-  for (const p of world.people) {
-    if (!p.alive || p.id === dead?.id) continue;
-    if (p.cityId !== city.id || p.kingdomId !== k.id) continue;
-    if (!eligibleOfficeCandidate(p, 18, 58)) continue;
-    if (p.clanId === k.royalClanId) continue;
-    pool.push({ p, score: martial(p) + (p.clanId ? 0 : 6) });
-  }
-  if (!pool.length) return null;
-  const clanless = pool.filter((x) => !x.p.clanId);
-  const list = clanless.length ? clanless : pool;
-  list.sort((a, b) => (b.score - a.score) || (a.p.id - b.p.id));
-  return list[0].p;
+  return best;
+}
+
+/** 选任城主：完全复刻 WorldBox CityBehCheckLeader（全境皇族按年长优先 → 其余家族 → 本城平民） */
+export function chooseLord(world, city, dead = null) {
+  return pickLeaderWorldBox(world, city, { dead, minAge: 16 });
+}
+
+/** 选任将军：与城主保持完全一致的 WorldBox 选任逻辑（全境皇族优先 → 其余家族 → 本城平民） */
+export function chooseGeneralForCity(world, city, dead = null) {
+  return pickLeaderWorldBox(world, city, { dead, minAge: 18 });
 }
 
 export function assignLord(world, city, person, opts = {}) {
@@ -560,6 +586,7 @@ export function ensureCityLord(world, city) {
   }
   city.lordId = null;
   if ((city.pop || 0) < 3) return false;
+  if ((city.captureTicks || 0) > 0 && city.beingCapturedBy) return false; // 原版 isGettingCaptured() 不补任城主
   const cand = chooseLord(world, city);
   if (!cand) return false;
   return assignLord(world, city, cand, { silent: true });

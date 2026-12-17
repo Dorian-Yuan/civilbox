@@ -111,7 +111,7 @@ export function updateDemography(world) {
     // —— 出生（完全复刻原版 CityBehProduceUnit + ActorBase.calculateFertility + CityJobLibrary 节拍）——
     // 条件：无饥荒、有库存粮食、至少有一座建成民居且尚有空余住房（含科技每屋加成）、距上轮生育已满 3 个月、父母成年且未在 8 个月冷却期内
     const hasBuiltHouse = city.buildings.some((b) => b.type === 'house');
-    const housingTotal = cityHousingTotal(city, k);
+    const housingTotal = cityHousingTotal(city, k, world);
     const housingFree = Math.max(0, housingTotal - city.pop);
     const cycleReady = city._lastBirthMonth == null || monthIndex - city._lastBirthMonth >= BIRTH_CYCLE_MONTHS;
     if (cycleReady && hasBuiltHouse && city.foodShortage <= 0 && housingFree > 0 && city.pop > 0) {

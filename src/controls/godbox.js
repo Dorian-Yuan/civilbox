@@ -15,7 +15,7 @@ import {
 } from '../sim/succession.js';
 import { cedeCity, makePeace, setTruce, captureCity, declareWar, isAtWar } from '../sim/war.js';
 import { formAlliance, joinAlliance, dissolveAlliance, setVassal, releaseVassal } from '../sim/diplomacy.js';
-import { stageCoup, personalUnion, createRebellionPlot, sameRoyalClan } from '../sim/plots.js';
+import { stageCoup, personalUnion, createRebellionPlot, sameRoyalClan, pickRebelRulerFromScope } from '../sim/plots.js';
 import { spawnBand, nearestWalkableTile } from './creation.js';
 import { assignArmyTarget, ensureGarrison } from '../sim/armies.js';
 import { FORMATION_IDS, FORMATIONS } from '../sim/formation.js';
@@ -315,8 +315,8 @@ export function godInstigateRebellion(world, city) {
   if (existing) return null;
   let lord = city.lordId ? world.getPerson(city.lordId) : null;
   if (!lord || !lord.alive) {
-    lord = chooseLord(world, city);
-    if (lord) assignLord(world, city, lord, { silent: true });
+    lord = pickRebelRulerFromScope(world, [city], k, { initCityId: city.id });
+    if (lord && lord.role !== 'lord') assignLord(world, city, lord, { silent: true });
   }
   if (!lord || !lord.alive || lord.role === 'king') return null;
   return createRebellionPlot(world, city, lord, { byGod: true });

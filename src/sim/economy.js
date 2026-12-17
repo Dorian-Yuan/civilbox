@@ -12,12 +12,15 @@ const NUM_EFFECT_KEYS = [
   'tradeRoutes', 'prosperity', 'foodStorage', 'winterLoss', 'tradeRange', 'talentRate',
 ];
 
-export function cityBuildingEffects(city) {
+export function cityBuildingEffects(city, world = null) {
   const fx = {};
   for (const k of NUM_EFFECT_KEYS) fx[k] = 0;
   fx.seaTrade = false;
   fx.palaceLevel = 1;
+  const owner = world?.map?.owner || null;
   for (const b of city.buildings) {
+    // 非当前领土范围内的建筑不提供任何属性加成
+    if (owner && b.tile != null && b.tile >= 0 && owner[b.tile] !== city.id) continue;
     const def = BUILDING_BY_ID[b.type];
     if (!def) continue;
     const arr = def.effects;
@@ -41,11 +44,14 @@ export function kingdomTechEffects(kingdom) {
  * 原版 City.updateStatus 住房总容量：
  * 累加所有已建成且 housing > 0 的建筑基础住房，且每座建筑额外叠加文化住房科技加成（housing_1/2/3：+1/+2/+3）。
  */
-export function cityHousingTotal(city, kingdom = null) {
+export function cityHousingTotal(city, kingdom = null, world = null) {
   if (!city || !city.buildings) return 0;
   const bonusPerBuilding = kingdom ? (kingdomTechEffects(kingdom).housingPerHouse || 0) : 0;
+  const owner = world?.map?.owner || null;
   let total = 0;
   for (const b of city.buildings) {
+    // 非本城当前领土范围内的建筑不提供居住人口上限
+    if (owner && b.tile != null && b.tile >= 0 && owner[b.tile] !== city.id) continue;
     const def = BUILDING_BY_ID[b.type];
     if (!def) continue;
     const eff = def.effects[Math.min(Math.max(1, b.level), def.effects.length) - 1];
@@ -118,7 +124,7 @@ export function maxCitiesFor(kingdom, world = null) {
 export function calcCityMonthly(world, city) {
   const kingdom = world.getKingdom(city.kingdomId);
   const eff = kingdomTechEffects(kingdom);
-  const fx = cityBuildingEffects(city);
+  const fx = cityBuildingEffects(city, world);
   const season = seasonOfMonth(world.month);
   const lord = city.lordId ? world.getPerson(city.lordId) : null;
   const ruler = kingdom?.rulerId ? world.getPerson(kingdom.rulerId) : null;
