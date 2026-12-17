@@ -67,16 +67,16 @@ export function spawnBand(world, tileIndex, count = 36, opts = {}) {
       father.children = father.children || [];
       mother.children = mother.children || [];
       const maxChildAge = Math.max(18, Math.min(24, fatherAge - 20, motherAge - 20));
-      const c1 = addMember(createPerson(world, { city: null, ageYears: world.rng.int(18, maxChildAge), father, mother }));
+      const c1 = addMember(createPerson(world, { city: null, ageYears: world.rng.int(18, maxChildAge), father, mother, surname: father.surname }));
       father.children.push(c1.id);
       mother.children.push(c1.id);
       if (band.personIds.length < count && world.rng.chance(0.75)) {
-        const c2 = addMember(createPerson(world, { city: null, ageYears: world.rng.int(16, maxChildAge), father, mother }));
+        const c2 = addMember(createPerson(world, { city: null, ageYears: world.rng.int(16, maxChildAge), father, mother, surname: father.surname }));
         father.children.push(c2.id);
         mother.children.push(c2.id);
       }
       if (band.personIds.length < count && world.rng.chance(0.55)) {
-        const c3 = addMember(createPerson(world, { city: null, ageYears: world.rng.int(2, 12), father, mother }));
+        const c3 = addMember(createPerson(world, { city: null, ageYears: world.rng.int(2, 12), father, mother, surname: father.surname }));
         father.children.push(c3.id);
         mother.children.push(c3.id);
       }

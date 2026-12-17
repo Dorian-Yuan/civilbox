@@ -558,14 +558,14 @@ function renderShijiTab(app) {
       </div>`;
   } else if (tab === 'titles') {
     const groups = posthumousGuide();
-    const ancestors = `<details class="accordion"><summary>开国祖号</summary><div class="acc-body">
+    const ancestors = `<details class="accordion" data-acc="titles-ancestors"><summary>开国祖号</summary><div class="acc-body">
       ${Object.entries(ANCESTOR_TITLES).map(([name, desc]) => `<div class="kv" style="align-items:flex-start"><span class="king-title" style="min-width:52px">${name}</span><span class="talent-desc">${esc(desc)}</span></div>`).join('')}
     </div></details>`;
     body = `
       <div class="hint-line" style="margin-bottom:10px">${icon('scroll')}君主崩逝后，史官据其治世功过盖棺定论，择一谥号以彰善恶。</div>
       ${ancestors}
       ${Object.entries(groups).map(([group, list]) => `
-        <details class="accordion"><summary>${esc(group)}</summary><div class="acc-body">
+        <details class="accordion" data-acc="titles-group-${esc(group)}"><summary>${esc(group)}</summary><div class="acc-body">
           ${list.map((t) => `<div class="kv" style="align-items:flex-start;padding:5px 0"><span class="king-title" style="min-width:44px">${esc(t.name)}</span><span class="talent-desc">${esc(t.desc)}</span></div>`).join('')}
         </div></details>`).join('')}`;
   }
@@ -1083,7 +1083,7 @@ function kingCardHtml(rec, k) {
   const dc = (rec.citiesEnd ?? rec.citiesStart) - rec.citiesStart;
   const dp = (rec.popEnd ?? rec.popStart) - rec.popStart;
   const age = rec.ageAtDeath;
-  return `<details class="accordion">
+  return `<details class="accordion" data-acc="king-${rec.personId ?? 'u'}-${rec.startYear}-${rec.endYear ?? ''}">
     <summary>
       <span>${esc(rec.name)} <span class="king-title">${rec.title ? `【${esc(rec.title)}】` : ''}</span> <span class="badge">${esc(rec.eraBase || '')}</span></span>
       <span class="king-reign">${rec.startYear}—${rec.endYear} · ${Math.max(0, rec.endYear - rec.startYear)}年</span>
@@ -1469,7 +1469,7 @@ function renderClanSheet(app, sheet) {
         ${aliveList.length ? aliveList.map(memberRow).join('') : `<div class="empty">已无在世成员</div>`}
       </div>
     </div>
-    ${deadList.length ? `<div class="section"><details class="accordion"><summary>历代故人 · ${deadList.length} 位</summary><div class="acc-body" style="padding:0">${deadList.slice(0, 60).map(memberRow).join('')}</div></details></div>` : ''}
+    ${deadList.length ? `<div class="section"><details class="accordion" data-acc="clan-dead-${clan.id}"><summary>历代故人 · ${deadList.length} 位</summary><div class="acc-body" style="padding:0">${deadList.slice(0, 60).map(memberRow).join('')}</div></details></div>` : ''}
     <div class="section">
       <div class="section-title">族长世系</div>
       <div class="card card-soft" style="padding:4px 14px"><div class="row-list">
