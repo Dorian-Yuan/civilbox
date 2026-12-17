@@ -4,7 +4,10 @@
 import { createKingdom, STAGE_FLOW, getAllianceOf, getRelation } from '../entities/kingdom.js';
 import { transferCity, citiesOfKingdom } from '../entities/city.js';
 import { foundClan, makeRoyalClan } from '../entities/clan.js';
-import { installRuler, chooseLord, assignLord, markKingdomEnded } from './succession.js';
+import {
+  installRuler, chooseLord, assignLord, markKingdomEnded,
+  vacateLordOffice, vacateGeneralOffice, shiftPersonToCity, isKingPerson,
+} from './succession.js';
 import {
   declareWar, makePeace, warsOf, hasTruce, isAtWarPair,
   WAR_STOP_MIN_AGE_YEARS, warCanEndWithPlot, warAttackersWarriors, warDefendersWarriors,
@@ -545,6 +548,104 @@ export function checkMoreAlignedCities(world, newK, oldK) {
   return true;
 }
 
+/**
+ * 从谋反范围（所有参与起事与响应的城池）内推举已有显赫人物作为新王，避免无视当地名望之士从零提拔路人：
+ * 优先级：
+ * 1) 显式密谋首领（opts.actorId，若健在、非旧王且属谋反范围或本即密谋发起者且为显赫/族人/职官）；
+ * 2) 谋反范围内各城现有城主（起事主城城主优先，其次按声望+属性+年齿）；
+ * 3) 谋反范围内各城现有将军（按声望+武政魅+年齿）；
+ * 4) 谋反范围内已有显赫人物与家族成员（notable / clanId，族长与高声望优先）；
+ * 5) 兜底：若整个谋反范围内无任何显赫者/族人，才从谋反范围内成年平民中择贤。
+ */
+export function pickRebelRulerFromScope(world, rebelCities, oldK = null, opts = {}) {
+  const cities = (rebelCities || []).filter((c) => c && c.alive);
+  if (!cities.length) return null;
+  const cityIdSet = new Set(cities.map((c) => c.id));
+  const initCityId = opts.initCityId ?? cities[0].id;
+  const isEligible = (p) => {
+    if (!p || !p.alive) return false;
+    if (oldK && p.id === oldK.rulerId) return false;
+    if (isKingPerson(world, p)) return false;
+    if ((p.age ?? 0) < 16) return false;
+    return true;
+  };
+  const notableScore = (p, roleBonus = 0) => {
+    const clan = p.clanId ? world.getClan(p.clanId) : null;
+    const chiefBonus = clan && clan.chiefId === p.id ? 25 : 0;
+    const clanBonus = p.clanId ? 20 : 0;
+    const notBonus = p.notable ? 15 : 0;
+    const homeBonus = p.cityId === initCityId ? 12 : 0;
+    const attrSum = (p.attr?.zheng ?? 40) * 0.4 + (p.attr?.mei ?? 40) * 0.3 + (p.attr?.wu ?? 40) * 0.2 + (p.attr?.zhi ?? 40) * 0.1;
+    return roleBonus + chiefBonus + clanBonus + notBonus + homeBonus + (p.prestige || 0) * 2 + attrSum + (p.age ?? 20) * 0.3;
+  };
+
+  // 1) 若明确指定了谋划首领且其本身为健在显赫/职官/族人，尊重密谋首领
+  if (opts.actorId != null) {
+    const actor = world.getPerson(opts.actorId);
+    if (isEligible(actor) && (actor.role === 'lord' || actor.role === 'general' || actor.notable || actor.clanId || cityIdSet.has(actor.cityId))) {
+      return actor;
+    }
+  }
+
+  // 2) 谋反范围内现有城主
+  const lords = [];
+  const seen = new Set();
+  for (const c of cities) {
+    const l = c.lordId ? world.getPerson(c.lordId) : null;
+    if (isEligible(l) && !seen.has(l.id)) {
+      seen.add(l.id);
+      lords.push(l);
+    }
+  }
+  if (lords.length) {
+    lords.sort((a, b) => {
+      const aInit = a.cityId === initCityId ? 1 : 0;
+      const bInit = b.cityId === initCityId ? 1 : 0;
+      if (bInit !== aInit) return bInit - aInit;
+      return (notableScore(b, 80) - notableScore(a, 80)) || (a.id - b.id);
+    });
+    return lords[0];
+  }
+
+  // 3) 谋反范围内现有将军
+  const generals = [];
+  for (const c of cities) {
+    const g = c.generalId ? world.getPerson(c.generalId) : null;
+    if (isEligible(g) && !seen.has(g.id)) {
+      seen.add(g.id);
+      generals.push(g);
+    }
+  }
+  if (generals.length) {
+    generals.sort((a, b) => (notableScore(b, 60) - notableScore(a, 60)) || (a.id - b.id));
+    return generals[0];
+  }
+
+  // 4) 谋反范围内所有已有显赫人物或家族成员
+  const elites = [];
+  for (const p of world.people) {
+    if (!cityIdSet.has(p.cityId) || !isEligible(p) || seen.has(p.id)) continue;
+    if (p.notable || p.clanId) {
+      seen.add(p.id);
+      elites.push(p);
+    }
+  }
+  if (elites.length) {
+    elites.sort((a, b) => (notableScore(b, 30) - notableScore(a, 30)) || (a.id - b.id));
+    return elites[0];
+  }
+
+  // 5) 兜底：仅当谋反范围内全无显赫人物与族人时，才从谋反城池成年平民中择贤
+  const locals = [];
+  for (const p of world.people) {
+    if (!cityIdSet.has(p.cityId) || !isEligible(p)) continue;
+    locals.push(p);
+  }
+  if (!locals.length) return null;
+  locals.sort((a, b) => (notableScore(b, 0) - notableScore(a, 0)) || (a.id - b.id));
+  return locals[0];
+}
+
 /** 一城举旗自立（密谋期满 / 神盒挑唆） */
 export function startRebellion(world, city, opts = {}) {
   if (!city || !city.alive) return null;
@@ -552,21 +653,72 @@ export function startRebellion(world, city, opts = {}) {
   if (!oldK || !oldK.alive) return null;
   const oldCities = citiesOfKingdom(world, oldK);
   if (oldCities.length <= 1) return null;
-  let lord = opts.actorId != null ? world.getPerson(opts.actorId) : null;
-  if (!lord || !lord.alive) lord = city.lordId ? world.getPerson(city.lordId) : null;
-  if (!lord || !lord.alive) {
-    lord = chooseLord(world, city);
-    if (lord) assignLord(world, city, lord, { silent: true });
+
+  // 先汇总谋反范围（起事主城 + 密谋支持者所在城），以便主城城主空缺时优先从整个谋反范围的已有显赫人物中推举新王
+  const rebelCities = [city];
+  const rebelCityIds = new Set([city.id]);
+  const supporters = Array.isArray(opts.plot?.supporters) ? opts.plot.supporters : [];
+  for (const pid of supporters) {
+    const supporter = world.getPerson(pid);
+    const sc = supporter?.cityId ? world.getCity(supporter.cityId) : null;
+    if (!sc || !sc.alive || rebelCityIds.has(sc.id) || sc.kingdomId !== oldK.id || sc.id === oldK.capitalCityId) continue;
+    rebelCityIds.add(sc.id);
+    rebelCities.push(sc);
   }
-  if (!lord || !lord.alive || lord.role === 'king') return null;
-  // 原版 City.makeLeader：谋划首领接掌此城
-  if (city.lordId !== lord.id) assignLord(world, city, lord, { silent: true });
+
   const wasCapital = oldK.capitalCityId === city.id;
   const newStage = oldK.stage === 'empire' ? 'kingdom' : oldK.stage;
+
+  // 预先按原版规则收集响应起义的邻接旧城，纳入谋反范围后再选定新王
+  const tempLimitK = { stage: newStage, techs: oldK.techs || [], rulerId: null };
+  const remainAfterCore = Math.max(0, oldCities.length - rebelCities.length);
+  const estMaxJoin = Math.min(Math.floor(remainAfterCore / 3), Math.max(0, maxCitiesFor(tempLimitK) - rebelCities.length));
+  const alignedExtra = [];
+  for (let i = 0; i < estMaxJoin; i++) {
+    const seenN = new Set();
+    const cands = [];
+    for (const rc of rebelCities) {
+      for (const nid of cityNeighbourIds(world, rc)) {
+        if (seenN.has(nid) || rebelCityIds.has(nid)) continue;
+        seenN.add(nid);
+        const nc = world.getCity(nid);
+        if (!nc || !nc.alive || nc.kingdomId !== oldK.id || nc.id === oldK.capitalCityId) continue;
+        cands.push(nc);
+      }
+    }
+    if (!cands.length) break;
+    const willing = cands.filter(() => world.rng.chance(0.5));
+    const pick = world.rng.pick(willing.length ? willing : cands);
+    if (!pick) break;
+    rebelCityIds.add(pick.id);
+    rebelCities.push(pick);
+    alignedExtra.push(pick);
+  }
+
+  const lord = pickRebelRulerFromScope(world, rebelCities, oldK, {
+    actorId: opts.actorId,
+    initCityId: city.id,
+  });
+  if (!lord || !lord.alive || isKingPerson(world, lord)) return null;
+
+  // 若被推举者原任谋反城池中的城主或将军，先卸原职（建国后由 ensureKingdomLeadership 按皇族优先补任）
+  for (const rc of rebelCities) {
+    if (rc.lordId === lord.id) vacateLordOffice(world, rc, { demote: false });
+    if (rc.generalId === lord.id) vacateGeneralOffice(world, rc, { demote: false });
+  }
+  shiftPersonToCity(world, lord, city);
+
   const newK = createKingdom(world, { stage: newStage, founderName: lord.name });
   splitInheritTechs(world, newK, oldK);
   newK.capitalCityId = city.id;
-  transferCity(world, city, newK, { cause: '起义独立' });
+  for (const rc of rebelCities) {
+    const rcWasCap = oldK.capitalCityId === rc.id;
+    transferCity(world, rc, newK, { cause: rc.id === city.id ? '起义独立' : '响应起义' });
+    if (oldK.reign) {
+      oldK.reign.citiesLost = (oldK.reign.citiesLost || 0) + 1;
+      if (rcWasCap) oldK.reign.capitalLost = true;
+    }
+  }
   if (!lord.clanId) foundClan(world, lord, city, { silent: true });
   installRuler(world, newK, lord, { forceRoyal: true, newEra: true });
   if (newStage === 'tribe' || newStage === 'city') lord.role = 'king';
@@ -587,34 +739,9 @@ export function startRebellion(world, city, opts = {}) {
   }
   if (oldK.reign) {
     oldK.reign.rebellions = (oldK.reign.rebellions || 0) + 1;
-    oldK.reign.citiesLost = (oldK.reign.citiesLost || 0) + 1;
     if (wasCapital) oldK.reign.capitalLost = true;
   }
-  // 原版：密谋支持者所在城市随首领归附新国
-  let joined = 1;
-  const supporters = Array.isArray(opts.plot?.supporters) ? opts.plot.supporters : [];
-  for (const pid of supporters) {
-    const supporter = world.getPerson(pid);
-    const sc = supporter?.cityId ? world.getCity(supporter.cityId) : null;
-    if (!sc || !sc.alive || sc.id === city.id || sc.kingdomId !== oldK.id) continue;
-    const scWasCap = oldK.capitalCityId === sc.id;
-    transferCity(world, sc, newK, { cause: '响应起义' });
-    if (oldK.reign) {
-      oldK.reign.citiesLost = (oldK.reign.citiesLost || 0) + 1;
-      if (scWasCap) oldK.reign.capitalLost = true;
-    }
-    joined++;
-  }
-  // 原版：邻接旧城响应——至多旧国余下城数 1/3 或新国余量，逐座拉拢（不含旧国都城）
-  let maxJoin = maxCitiesFor(newK, world) - newK.cities.length;
-  if (maxJoin < 0) maxJoin = 0;
-  const remainOld = citiesOfKingdom(world, oldK).length;
-  const capThird = Math.floor(remainOld / 3);
-  if (maxJoin > capThird) maxJoin = capThird;
-  for (let i = 0; i < maxJoin; i++) {
-    if (!checkMoreAlignedCities(world, newK, oldK)) break;
-    joined++;
-  }
+  const joined = rebelCities.length;
   logEvent(world, {
     type: 'rebellion',
     title: opts.coup ? '宫廷政变' : '举旗独立',

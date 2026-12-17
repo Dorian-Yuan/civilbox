@@ -1179,7 +1179,7 @@ function renderCitySheet(app, sheet) {
       }
       return '';
     }).join('');
-    const housingCap = cityHousingTotal(city, k);
+    const housingCap = cityHousingTotal(city, k, w);
     const houseCount = city.buildings.filter((b) => b.type === 'house').length;
     const houseMax = cityMaxHouses(city);
     const zoneRadius = clamp(Math.round(cityZoneRange(w, city, k) * 1.15), 8, 22);
@@ -1244,7 +1244,7 @@ function renderCitySheet(app, sheet) {
     const palaceTechBonus = kingdomTechEffects(k).housingPerHouse || 0;
     const houseMax = cityMaxHouses(city);
     const houseCount = city.buildings.filter((b) => b.type === 'house').length;
-    const housingCap = cityHousingTotal(city, k);
+    const housingCap = cityHousingTotal(city, k, w);
     let palaceSub = `最高殿阶 · 住房 +${(palaceDef.effects[2]?.housing || 12) + palaceTechBonus} · 民居上限 +${palaceDef.effects[2]?.maxHouses || 5}`;
     if (palaceLv === 1) {
       const reqs = [];

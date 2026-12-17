@@ -10,9 +10,9 @@ import { clamp } from '../core/util.js';
 import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal, cityMaxHouses, cityZoneRange, maxCitiesFor, kingCityLimitBonus } from './economy.js';
 import { computeGoodCitySites, findColonySiteForCity, areOnSameLandmass } from './city_sites.js';
 import { updateCityLoyalty, calculateCityLoyalty } from './loyalty.js';
-import { isInCityCore } from './border_war.js';
+import { isInCityCore, abandonDisconnectedCityTiles } from './border_war.js';
 
-export { cityHousingTotal, cityMaxHouses, cityZoneRange, maxCitiesFor, kingCityLimitBonus, updateCityLoyalty, calculateCityLoyalty };
+export { cityHousingTotal, cityMaxHouses, cityZoneRange, maxCitiesFor, kingCityLimitBonus, updateCityLoyalty, calculateCityLoyalty, abandonDisconnectedCityTiles };
 
 /**
  * 月度边界扩张（完全复刻 WorldBox CityBehBorderGrowth + CityZoneGrowth）：
@@ -24,6 +24,8 @@ export function updateCityTerritory(world) {
   const expansionLaw = world.raceLaws?.expansion ?? 1;
   for (const city of world.cities) {
     if (!city.alive) continue;
+    // 月度按原版 CityZoneAbandon 自动清理不连续领土与游离建筑
+    abandonDisconnectedCityTiles(world, city);
     const pop = city.pop || 0;
     if (pop < 6) continue;
     const k = world.getKingdom(city.kingdomId);
@@ -76,7 +78,9 @@ export function updateCityTerritory(world) {
           });
         }
         if (!donorPick) break;
+        const donorCity = world.getCity(map.owner[donorPick.tile]);
         claimTile(world, city, donorPick.tile, { steal: true });
+        if (donorCity && donorCity.alive) abandonDisconnectedCityTiles(world, donorCity);
         continue;
       }
       let best = -1;
@@ -106,7 +110,7 @@ export function cityNeedsSettlers(world, city) {
   const pop = city.pop || 0;
   if (pop >= 22) return false;
   const k = world.getKingdom(city.kingdomId);
-  const housing = cityHousingTotal(city, k);
+  const housing = cityHousingTotal(city, k, world);
   const houses = city.buildings.filter((b) => b.type === 'house').length;
   const houseLimit = cityMaxHouses(city);
   if (pop < 22 && housing <= pop && age > 10 && houses >= houseLimit && houses > 2) return false;
