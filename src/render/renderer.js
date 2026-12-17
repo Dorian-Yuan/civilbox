@@ -563,7 +563,12 @@ export class Renderer {
         for (const b of city.buildings) {
           if (b.x > vis.x1 + 2 || b.x < vis.x0 - 2 || b.y > vis.y1 + 2 || b.y < vis.y0 - 2) continue;
           const isPalace = b.type === 'palace';
-          const size = scale * (isPalace ? 2.35 + 0.35 * b.level : 1.75 + 0.12 * b.level);
+          const isHouse = b.type === 'house';
+          const size = scale * (
+            isPalace ? 2.35 + 0.35 * b.level
+            : isHouse ? 1.62 + 0.09 * Math.min(6, b.level)
+            : 1.75 + 0.12 * b.level
+          );
           draws.push({ x: sxOf(b.x + 0.5), y: syOf(b.y + 0.58), size, type: b.type, level: b.level, color: k.color, yKey: b.y, construct: false });
         }
         const bp = city.buildProject;

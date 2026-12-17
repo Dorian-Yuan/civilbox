@@ -5,12 +5,24 @@
 import { createPerson, baseLifespan } from '../entities/person.js';
 import { killPerson } from './lifecycle.js';
 import { addToClan, getClanMaxMembers } from '../entities/clan.js';
-import { cityBuildingEffects, kingdomTechEffects } from './economy.js';
+import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal } from './economy.js';
 import { clamp } from '../core/util.js';
 
 export const BIRTH_FOOD_COST = 1; // 原版每次生育消耗一份城市食物
 export const BIRTH_COOLDOWN_MONTHS = 8; // 原版 had_child_timeout：父母生育后 8 个月内不再生育
+export const BIRTH_CYCLE_MONTHS = 3; // 原版 CityJobLibrary 循环周期：约每 3 个月触发一次 CityBehProduceUnit
 export const BASE_MAX_CHILDREN = 4; // 原版人类 max_children = 4（君主 +2）
+export const ADULT_AGE = 18; // 原版人类成年年龄（baby < 18 不可生育）
+
+/** 原版 ActorBase.calculateFertility 年龄生育衰减曲线 */
+export function ageFertilityFactor(age, lifespan) {
+  const ratio = age / Math.max(20, lifespan || 70);
+  if (ratio > 0.9) return 0.1;
+  if (ratio > 0.7) return 0.2;
+  if (ratio > 0.5) return 0.5;
+  if (ratio > 0.3) return 0.8;
+  return 1.0;
+}
 
 function hazardYear(age, lifespan) {
   if (age <= 0) return 0.022;
@@ -95,23 +107,29 @@ export function updateDemography(world) {
     const lifespanBonus = (eff.lifespanAdd || 0) + fx.lifespan;
     const deathMul = clamp(1 + (eff.deathRateMul || 0) + fx.deathRate, 0.35, 1.5);
 
-    // —— 出生（参考原版 CityBehProduceUnit）——
-    // 条件：无饥荒、有库存粮食、有建成民居且尚有空余住房、父母未在 8 个月冷却期内
-    const housingTotal = Math.max(0, Math.floor(fx.housing || 0));
+    // —— 出生（完全复刻原版 CityBehProduceUnit + ActorBase.calculateFertility + CityJobLibrary 节拍）——
+    // 条件：无饥荒、有库存粮食、至少有一座建成民居且尚有空余住房（含科技每屋加成）、距上轮生育已满 3 个月、父母成年且未在 8 个月冷却期内
+    const hasBuiltHouse = city.buildings.some((b) => b.type === 'house');
+    const housingTotal = cityHousingTotal(city, k);
     const housingFree = Math.max(0, housingTotal - city.pop);
-    if (city.foodShortage <= 0 && housingFree > 0 && city.pop > 0) {
+    const cycleReady = city._lastBirthMonth == null || monthIndex - city._lastBirthMonth >= BIRTH_CYCLE_MONTHS;
+    if (cycleReady && hasBuiltHouse && city.foodShortage <= 0 && housingFree > 0 && city.pop > 0) {
       const foodStore = city.resources?.food || 0;
       const maxByFood = Math.floor(foodStore / BIRTH_FOOD_COST);
-      // 原版每轮随机 1..floor(population/7)+1 次尝试；按月折算并以住房/食物封顶
-      const attemptCap = Math.min(housingFree, maxByFood, Math.max(1, Math.floor(city.pop / 7) + 1));
-      if (attemptCap > 0) {
+      if (maxByFood > 0) {
+        city._lastBirthMonth = monthIndex;
+        // 原版：int pMaxExclusive = population / 7 + 1; int num = Toolbox.randomInt(1, pMaxExclusive);
+        const maxExcl = Math.max(2, Math.floor(city.pop / 7) + 1);
+        const rawAttempts = world.rng.int(1, maxExcl - 1);
+        const attemptCap = Math.min(housingFree, maxByFood, rawAttempts);
         const males = [];
         const females = [];
         for (const p of group) {
           if (!p.alive) continue;
+          if (p.age < ADULT_AGE) continue;
           if (p.lastChildMonth != null && monthIndex - p.lastChildMonth < BIRTH_COOLDOWN_MONTHS) continue;
-          if (p.gender === 'm' && p.age >= 16 && p.age <= 60) males.push(p);
-          else if (p.gender === 'f' && p.age >= 16 && p.age <= 50) females.push(p);
+          if (p.gender === 'm' && p.age <= 65) males.push(p);
+          else if (p.gender === 'f' && p.age <= 52) females.push(p);
         }
         world.rng.shuffle(males);
         world.rng.shuffle(females);
@@ -124,9 +142,14 @@ export function updateDemography(world) {
           fi++;
           const fatherCap = BASE_MAX_CHILDREN + (k.rulerId === father.id ? 2 : 0);
           const motherCap = BASE_MAX_CHILDREN + (k.rulerId === mother.id ? 2 : 0);
-          const over = (father.children?.length || 0) >= fatherCap || (mother.children?.length || 0) >= motherCap;
-          // 原版 fertility 随年龄/子嗣过多衰减；本作按月以概率折算
-          const chance = clamp(0.55 * fertility * growth * (over ? 0.5 : 1), 0, 0.95);
+          const fatherOver = (father.children?.length || 0) > fatherCap;
+          const motherOver = (mother.children?.length || 0) > motherCap;
+          const fLs = (baseLifespan(father) + lifespanBonus) * lifespanMul;
+          const mLs = (baseLifespan(mother) + lifespanBonus) * lifespanMul;
+          // 原版 fertility 随年龄分段衰减（1.0/0.8/0.5/0.2/0.1），子嗣超限概率减半
+          const ageMul = (ageFertilityFactor(father.age, fLs) + ageFertilityFactor(mother.age, mLs)) * 0.5;
+          const overMul = (fatherOver ? 0.5 : 1) * (motherOver ? 0.5 : 1);
+          const chance = clamp(0.62 * ageMul * overMul * fertility * growth, 0.02, 0.95);
           if (!world.rng.chance(chance)) continue;
           if ((city.resources?.food || 0) < BIRTH_FOOD_COST) break;
           if ((city.pop || 0) >= housingTotal) break;

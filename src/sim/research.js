@@ -1,7 +1,7 @@
 // 科技研究：研究速度取决于国家整体人口、经济（国库/商路）、城市繁荣与学堂，自动选择下一项科技
 // 分裂/独立时，新国家会回退一部分最先进科技并独立攀升，旧国科技不变但会因人口/经济流失而变慢
 import { TECHS, TECH_BY_ID, isTechAvailable, techsUnlockedEffects } from '../data/techs.js';
-import { cityBuildingEffects } from './economy.js';
+import { cityBuildingEffects, cityHousingTotal } from './economy.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
 
@@ -62,7 +62,20 @@ export function pickNextTech(world, k) {
     learning: 1.0 + (traits.has('genius') || traits.has('scholar') ? 0.45 : 0),
   };
   const tierWeight = { 1: 5, 2: 3.4, 3: 2.2, 4: 1.4 };
-  return world.rng.weighted(avail, (t) => (tierWeight[t.tier] || 1) * (branchWeight[t.branch] || 1));
+  // 原版 CultureTechLibrary priority=true：前期民居阶梯科技天然高优；当城邑住房/民居座数吃紧时大幅提权
+  let crowded = false;
+  for (const cid of k.cities || []) {
+    const c = world.getCity(cid);
+    if (!c || !c.alive) continue;
+    if ((c.pop || 0) >= cityHousingTotal(c, k) - 4) { crowded = true; break; }
+  }
+  const housingPriority = (t) => {
+    const isHousingTech = !!(t.effects?.houseTier || t.effects?.housingPerHouse || t.effects?.zoneRangeAdd);
+    if (crowded && isHousingTech) return 6.0;
+    if (t.effects?.houseTier && t.effects.houseTier <= 4) return 2.2;
+    return 1;
+  };
+  return world.rng.weighted(avail, (t) => (tierWeight[t.tier] || 1) * (branchWeight[t.branch] || 1) * housingPriority(t));
 }
 
 export function updateResearch(world) {

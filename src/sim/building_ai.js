@@ -2,7 +2,7 @@
 import { BUILDING_BY_ID, POLICY_BUILDINGS } from '../data/buildings.js';
 import { STAGE_DEFS } from '../data/stages.js';
 import { clamp } from '../core/util.js';
-import { cityBuildingEffects, kingdomTechEffects } from './economy.js';
+import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal, cityMaxHouses } from './economy.js';
 import { findBuildingTile, cityAddBuilding, cityRemoveBuilding } from '../entities/city.js';
 import { generateCityRoads, generateRoadsFromTile } from './road.js';
 import { talentEffect } from '../entities/person.js';
@@ -14,7 +14,11 @@ const BUILD_ORDER = [
 ];
 
 export function buildingUpgradeCost(def, targetLevel) {
-  const g = Math.pow(def.costGrow || 1.5, Math.max(0, targetLevel - 1));
+  const lv = Math.max(1, targetLevel || 1);
+  if (def.levelCosts && def.levelCosts[lv - 1]) {
+    return { ...def.levelCosts[lv - 1] };
+  }
+  const g = Math.pow(def.costGrow || 1.5, Math.max(0, lv - 1));
   return {
     wood: Math.round(def.cost.wood * g),
     stone: Math.round(def.cost.stone * g),
@@ -57,19 +61,27 @@ export function autoTargetCount(world, city, kingdom, type) {
   const stageOrder = ['tribe', 'city', 'kingdom', 'empire'].indexOf(kingdom.stage);
   const atWar = world.wars.some((w) => w.active && (w.attackers.includes(kingdom.id) || w.defenders.includes(kingdom.id)));
   switch (type) {
-    case 'house': return Math.min(14, Math.ceil(pop / 6) + 1);
-    case 'farm': return Math.min(14, Math.ceil(pop / 45) + 1);
-    case 'lumber': return pop >= 25 ? Math.min(4, 1 + Math.floor(pop / 100)) : 0;
-    case 'quarry': return pop >= 35 ? Math.min(3, 1 + Math.floor(pop / 110)) : 0;
-    case 'mine': return techs.includes('metallurgy') && pop >= 50 ? Math.min(3, 1 + Math.floor(pop / 120)) : 0;
-    case 'granary': return stageOrder >= 1 && pop >= 35 ? (pop >= 110 ? 2 : 1) : 0;
-    case 'market': return stageOrder >= 1 && techs.includes('trade') && pop >= 50 ? (pop >= 120 ? 2 : 1) : 0;
-    case 'barracks': return stageOrder >= 1 && (atWar || pop >= 80) ? (pop >= 140 ? 2 : 1) : 0;
+    case 'house': {
+      // 原版 CityBehBuild + BuildOrderLibrary：民居受 housesMax 硬上限约束，仅在住房紧张时增建新屋
+      const maxH = cityMaxHouses(city);
+      const curH = city.buildings.filter((b) => b.type === 'house').length;
+      const housingNow = cityHousingTotal(city, kingdom);
+      if (curH === 0) return Math.min(maxH, 1);
+      if (housingNow <= pop + 2) return Math.min(maxH, curH + 1);
+      return Math.min(maxH, curH);
+    }
+    case 'farm': return Math.min(12, Math.max(1, Math.ceil(pop / 28)));
+    case 'lumber': return pop >= 16 ? Math.min(4, 1 + Math.floor(pop / 85)) : 0;
+    case 'quarry': return pop >= 20 ? Math.min(3, 1 + Math.floor(pop / 85)) : 0;
+    case 'mine': return techs.includes('metallurgy') && pop >= 35 ? Math.min(3, 1 + Math.floor(pop / 100)) : 0;
+    case 'granary': return stageOrder >= 1 && pop >= 24 ? (pop >= 90 ? 2 : 1) : 0;
+    case 'market': return stageOrder >= 1 && techs.includes('trade') && pop >= 36 ? (pop >= 100 ? 2 : 1) : 0;
+    case 'barracks': return stageOrder >= 1 && (atWar || pop >= 55) ? (pop >= 120 ? 2 : 1) : 0;
     case 'smithy': return techs.includes('bronze') && stageOrder >= 1 ? 1 : 0;
-    case 'watchtower': return stageOrder >= 1 && pop >= 70 ? (pop >= 130 ? 2 : 1) : 0;
+    case 'watchtower': return stageOrder >= 1 && pop >= 42 ? (pop >= 110 ? 2 : 1) : 0;
     case 'walls': return techs.includes('engineering') && stageOrder >= 2 ? 1 : 0;
-    case 'school': return techs.includes('writing') && stageOrder >= 1 ? (pop >= 100 ? 2 : 1) : 0;
-    case 'healer': return techs.includes('medicine') && stageOrder >= 1 && pop >= 60 ? 1 : 0;
+    case 'school': return techs.includes('writing') && stageOrder >= 1 ? (pop >= 80 ? 2 : 1) : 0;
+    case 'healer': return techs.includes('medicine') && stageOrder >= 1 && pop >= 45 ? 1 : 0;
     case 'temple': return techs.includes('philosophy') && stageOrder >= 2 ? 1 : 0;
     case 'dock': return techs.includes('sailing') && stageOrder >= 1 && cityIsCoastal(world, city) ? 1 : 0;
     default: return 0;
@@ -78,7 +90,10 @@ export function autoTargetCount(world, city, kingdom, type) {
 
 export function desiredBuildingCount(world, city, kingdom, type) {
   const pol = city.policy?.[type];
-  if (pol && pol.target != null) return clamp(pol.target, 0, 60);
+  if (pol && pol.target != null) {
+    const cap = type === 'house' ? cityMaxHouses(city) : 60;
+    return clamp(pol.target, 0, cap);
+  }
   return autoTargetCount(world, city, kingdom, type);
 }
 
@@ -86,8 +101,57 @@ export function upgradeMode(city, type) {
   return city.policy?.[type]?.upgrade || 'auto';
 }
 
-export function maxAllowedLevel(kingdom, def) {
+/**
+ * 原版科技 + 府邸阶梯上限：
+ * - 民居（house）：严格受科技 houseTier（1~6 档）与本城府邸等级（Lv1→1~2, Lv2→3~4, Lv3→5~6）共同约束；
+ * - 府邸（palace）：Lv2 需石工（masonry），Lv3 需建筑学（architecture）；
+ * - 其他建筑：受文明阶段最大建筑等级约束。
+ */
+export function maxAllowedLevel(kingdom, def, city = null) {
+  if (!kingdom || !def) return 1;
+  const techs = kingdom.techs || [];
+  if (def.id === 'house') {
+    let cap = 1;
+    const palaceLv = city ? (city.buildings.find((b) => b.type === 'palace')?.level || 1) : 3;
+    for (let lv = 2; lv <= def.maxLevel; lv++) {
+      const reqTech = def.levelReqTech?.[lv - 1];
+      const reqPalace = def.levelReqPalace?.[lv - 1] || 1;
+      if (reqTech && !techs.includes(reqTech)) break;
+      if (city && palaceLv < reqPalace) break;
+      cap = lv;
+    }
+    return cap;
+  }
+  if (def.id === 'palace') {
+    let cap = 1;
+    for (let lv = 2; lv <= def.maxLevel; lv++) {
+      const reqTech = def.levelReqTech?.[lv - 1];
+      if (reqTech && !techs.includes(reqTech)) break;
+      cap = lv;
+    }
+    return cap;
+  }
   return Math.min(def.maxLevel, STAGE_DEFS[kingdom.stage]?.maxBuildingLevel || 1);
+}
+
+/** 返回民居/府邸下一级受阻原因（供营建面板清晰展示科技与建筑约束） */
+export function nextLevelRequirementText(kingdom, def, city = null, techById = null) {
+  if (!kingdom || !def) return '';
+  const curCap = maxAllowedLevel(kingdom, def, city);
+  if (curCap >= def.maxLevel) return '';
+  const nextLv = curCap + 1;
+  const reqTech = def.levelReqTech?.[nextLv - 1];
+  const reqPalace = def.levelReqPalace?.[nextLv - 1] || 1;
+  const techs = kingdom.techs || [];
+  const parts = [];
+  if (reqTech && !techs.includes(reqTech)) {
+    parts.push(`需科技「${techById?.[reqTech]?.name || reqTech}」`);
+  }
+  const palaceLv = city ? (city.buildings.find((b) => b.type === 'palace')?.level || 1) : 3;
+  if (city && palaceLv < reqPalace) {
+    parts.push(`需府邸 Lv.${reqPalace}`);
+  }
+  return parts.length ? `Lv.${nextLv} ${parts.join('、')}` : '';
 }
 
 export function setBuildingPolicy(world, city, type, patch) {
@@ -157,14 +221,17 @@ export function updateCityConstruction(world, city) {
   }
 
   if (!city.buildings.length) return;
+  // 原版 CityBehBuild：被围攻/占领中不新开工程
+  if (city.captureTicks > 0 || city.beingCapturedBy) return;
   const map = world.map;
   // 当前数量
   const counts = {};
   for (const b of city.buildings) counts[b.type] = (counts[b.type] || 0) + 1;
 
-  // 1) 超额拆除（按政策或自动目标）
+  // 1) 超额拆除（仅按玩家手动定额拆除，避免因人口波动误拆已有民居）
   for (const type of ['house', 'farm', 'lumber', 'quarry', 'mine', 'granary', 'market', 'barracks', 'school', 'healer', 'smithy', 'watchtower', 'dock', 'temple', 'walls']) {
-    const def = BUILDING_BY_ID[type];
+    const pol = city.policy?.[type];
+    if (!pol || pol.target == null) continue;
     const desired = desiredBuildingCount(world, city, kingdom, type);
     if ((counts[type] || 0) > desired) {
       const list = city.buildings.filter((b) => b.type === type).sort((a, b) => a.level - b.level);
@@ -176,20 +243,55 @@ export function updateCityConstruction(world, city) {
     }
   }
 
-  // 2) 升级
+  // 2) 府邸升级（严格对应原版 BuildOrderLibrary hall_0 → hall_1 → hall_2 门槛）
+  const palace = city.buildings.find((b) => b.type === 'palace');
+  if (palace) {
+    const pDef = BUILDING_BY_ID.palace;
+    const pCap = maxAllowedLevel(kingdom, pDef, city);
+    const pop = city.pop || 0;
+    const bCount = city.buildings.length;
+    const hasAdvanced = city.buildings.some((b) => ['barracks', 'mine', 'temple', 'market'].includes(b.type));
+    const palaceReady =
+      (palace.level === 1 && pCap >= 2 && pop >= 24 && bCount >= 6) ||
+      (palace.level === 2 && pCap >= 3 && pop >= 65 && bCount >= 12 && hasAdvanced);
+    if (palaceReady) {
+      const cost = buildingUpgradeCost(pDef, palace.level + 1);
+      if (canAffordBuild(world, city, cost)) {
+        payBuild(world, city, cost);
+        city.buildProject = {
+          action: 'upgrade', type: 'palace', buildingId: palace.id, level: palace.level, targetLevel: palace.level + 1,
+          progress: 0, total: pDef.months[Math.min(palace.level, pDef.months.length - 1)] || 4, tile: null,
+        };
+        return;
+      }
+    }
+  }
+
+  // 3) 其他建筑升级（民居优先补足住房，严格遵循科技与府邸阶梯）
   const upgradeCandidates = city.buildings.filter((b) => b.type !== 'palace');
-  upgradeCandidates.sort((a, b) => a.level - b.level);
+  upgradeCandidates.sort((a, b) => {
+    if (a.type === 'house' && b.type !== 'house') return -1;
+    if (b.type === 'house' && a.type !== 'house') return 1;
+    return a.level - b.level;
+  });
   for (const b of upgradeCandidates) {
     const def = BUILDING_BY_ID[b.type];
     if (!def) continue;
     const mode = upgradeMode(city, b.type);
     if (mode === 'off') continue;
-    const cap = maxAllowedLevel(kingdom, def);
+    const cap = maxAllowedLevel(kingdom, def, city);
     if (b.level >= cap) continue;
     const pop = city.pop || 0;
-    const autoOk =
-      (b.level === 1 && pop >= 40 && kingdom.stage !== 'tribe') ||
-      (b.level === 2 && pop >= 90 && (kingdom.stage === 'kingdom' || kingdom.stage === 'empire'));
+    const bCount = city.buildings.length;
+    let autoOk = false;
+    if (b.type === 'house') {
+      // 原版 BuildOrderLibrary：民居满足科技与府邸等级即可逐座升级（Lv1→2 需人口≥10、建筑≥5）
+      autoOk = b.level === 1 ? (pop >= 10 && bCount >= 5) : true;
+    } else {
+      autoOk =
+        (b.level === 1 && pop >= 30 && kingdom.stage !== 'tribe') ||
+        (b.level === 2 && pop >= 75 && (kingdom.stage === 'kingdom' || kingdom.stage === 'empire'));
+    }
     if (mode === 'auto' && !autoOk) continue;
     const cost = buildingUpgradeCost(def, b.level + 1);
     if (!canAffordBuild(world, city, cost)) continue;
@@ -201,8 +303,8 @@ export function updateCityConstruction(world, city) {
     return;
   }
 
-  // 3) 新建（余粮不足或近饥荒时优先田亩与粮仓，余粮充裕时民居优先）
-  const foodCons = city.production?.food?.cons || Math.max(1, (city.pop || 0) * 0.3);
+  // 4) 新建（余粮不足或近饥荒时优先田亩与粮仓，余粮充裕时民居优先；民居严格受 housesMax 封顶）
+  const foodCons = city.production?.food?.cons || Math.max(1, (city.pop || 0) * 0.34);
   const foodStore = city.resources?.food || 0;
   const foodSafe = foodStore >= foodCons * 3.5 && (city.foodShortage || 0) <= 0;
   const baseOrder = foodSafe
@@ -214,7 +316,8 @@ export function updateCityConstruction(world, city) {
     if (!def) continue;
     const desired = desiredBuildingCount(world, city, kingdom, type);
     if ((counts[type] || 0) >= desired) continue;
-    const maxLv = maxAllowedLevel(kingdom, def);
+    if (type === 'house' && (counts.house || 0) >= cityMaxHouses(city)) continue;
+    const maxLv = maxAllowedLevel(kingdom, def, city);
     if (maxLv < 1) continue;
     if (def.reqTech && !(kingdom.techs || []).includes(def.reqTech)) continue;
     if (def.reqStage && ['tribe', 'city', 'kingdom', 'empire'].indexOf(kingdom.stage) < ['tribe', 'city', 'kingdom', 'empire'].indexOf(def.reqStage)) continue;
@@ -236,7 +339,7 @@ export function buildingPolicySummary(world, city, type) {
   const k = world.getKingdom(city.kingdomId);
   const list = city.buildings.filter((b) => b.type === type);
   const count = list.length;
-  const maxLv = k ? maxAllowedLevel(k, def) : def.maxLevel;
+  const maxLv = k ? maxAllowedLevel(k, def, city) : def.maxLevel;
   const auto = k ? autoTargetCount(world, city, k, type) : 0;
   const desired = k ? desiredBuildingCount(world, city, k, type) : 0;
   const upgrade = upgradeMode(city, type);

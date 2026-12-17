@@ -5,17 +5,17 @@ export const STAGE_DEFS = {
   tribe: {
     id: 'tribe', order: 0, name: '部落', rulerTitle: '首领',
     maxBuildingLevel: 1, evolveTo: 'city',
-    requirements: { pop: 70, cities: 1, techs: 0, ageYears: 4, prestige: 0, buildings: 6 },
+    requirements: { pop: 42, cities: 1, techs: 1, ageYears: 5, prestige: 0, buildings: 6 },
   },
   city: {
     id: 'city', order: 1, name: '城邦', rulerTitle: '城主',
     maxBuildingLevel: 2, evolveTo: 'kingdom',
-    requirements: { pop: 200, cities: 2, techs: 3, ageYears: 8, prestige: 0, buildings: 0 },
+    requirements: { pop: 120, cities: 2, techs: 4, ageYears: 12, prestige: 0, buildings: 0 },
   },
   kingdom: {
     id: 'kingdom', order: 2, name: '王国', rulerTitle: '国王',
     maxBuildingLevel: 3, evolveTo: 'empire',
-    requirements: { pop: 560, cities: 4, techs: 10, ageYears: 25, prestige: 60, buildings: 0 },
+    requirements: { pop: 360, cities: 4, techs: 10, ageYears: 28, prestige: 55, buildings: 0 },
   },
   empire: {
     id: 'empire', order: 3, name: '帝国', rulerTitle: '皇帝',

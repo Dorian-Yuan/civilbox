@@ -7,7 +7,8 @@ const SIZE = GRID * PIX; // 40x40 crisp integer pixels
 const cache = new Map();
 
 export function getBuildingSprite(type, level = 1, colorHex = '#3F9B6B') {
-  const lv = Math.max(1, Math.min(3, level || 1));
+  const maxLv = type === 'house' ? 6 : 3;
+  const lv = Math.max(1, Math.min(maxLv, level || 1));
   const key = `${type}|${lv}|${colorHex || '#3F9B6B'}`;
   if (cache.has(key)) return cache.get(key);
   const canvas = document.createElement('canvas');
@@ -124,18 +125,72 @@ function drawBuildingPixels(g, type, lv, kColor) {
     }
 
     case 'house': {
-      g.shadow(4, 16, 12);
-      const hY = lv >= 3 ? 9 : 11;
-      const hH = lv >= 3 ? 6 : 5;
-      g.outlineBox(5, hY, 10, hH, lv >= 3 ? '#ead9b8' : '#efe3c6');
-      g.r(6, hY + 2, 2, 2, winWarm);
-      g.r(11, hY + hH - 3, 2, 3, '#6c4324');
-      if (lv >= 2) g.r(5, hY + 2, 10, 1, timber);
-      const roofC = lv === 1 ? '#b89456' : lv === 2 ? '#a95a3d' : roofDark;
-      g.pitchedRoof(10, hY - 4, 6, 4, roofC);
-      if (lv >= 2) {
-        g.r(13, hY - 5, 2, 3, '#7b6c5e');
-        g.p(13, hY - 6, '#e7ece8');
+      // 6 阶民居像素演进：1 茅庐 → 2 木屋 → 3 砖石屋 → 4 大石屋 → 5 宅邸 → 6 华厦
+      if (lv === 1) {
+        g.shadow(5, 16, 10);
+        g.outlineBox(6, 12, 8, 4, '#e6d6b4');
+        g.r(7, 13, 2, 2, winWarm);
+        g.r(11, 13, 2, 3, '#6b4425');
+        g.pitchedRoof(10, 9, 5, 3, '#c4a058');
+        g.r(7, 10, 6, 1, '#d8b770');
+      } else if (lv === 2) {
+        g.shadow(4, 16, 12);
+        g.outlineBox(5, 11, 10, 5, '#efe2c4');
+        g.r(5, 13, 10, 1, timber);
+        g.r(6, 12, 2, 2, winWarm);
+        g.r(11, 13, 2, 3, '#6c4324');
+        g.pitchedRoof(10, 7, 6, 4, '#a95a3d');
+        g.r(13, 6, 2, 3, '#7b6c5e');
+        g.p(13, 5, '#e7ece8');
+      } else if (lv === 3) {
+        g.shadow(4, 16, 12);
+        g.outlineBox(5, 10, 10, 6, '#e8d7b6');
+        g.r(5, 14, 10, 2, stone);
+        g.r(5, 15, 10, 1, stoneDark);
+        g.r(6, 11, 2, 2, winWarm);
+        g.r(11, 13, 2, 3, '#5d381d');
+        g.pitchedRoof(10, 6, 6, 4, roofDark);
+        g.r(13, 5, 2, 3, '#6d655b');
+        g.p(13, 4, '#e7ece8');
+      } else if (lv === 4) {
+        g.shadow(3, 16, 14);
+        g.outlineBox(4, 9, 12, 7, '#dfd1b3');
+        g.r(4, 13, 12, 3, stone);
+        g.r(4, 12, 12, 1, stoneDark);
+        g.r(6, 10, 2, 2, winWarm);
+        g.r(12, 10, 2, 2, winWarm);
+        g.r(9, 13, 2, 3, '#58331a');
+        g.pitchedRoof(10, 5, 7, 4, kColor);
+        g.r(14, 4, 2, 3, '#6d655b');
+        g.p(14, 3, '#e7ece8');
+      } else if (lv === 5) {
+        g.shadow(3, 16, 14);
+        g.outlineBox(4, 9, 12, 7, cream);
+        g.r(4, 14, 12, 2, stone);
+        g.r(5, 10, 1, 6, timber);
+        g.r(14, 10, 1, 6, timber);
+        g.r(6, 10, 2, 2, winWarm);
+        g.r(12, 10, 2, 2, winWarm);
+        g.r(9, 13, 2, 3, '#7e2e24');
+        g.pitchedRoof(10, 5, 7, 4, kColor);
+        g.r(3, 8, 14, 1, gold);
+        g.r(14, 4, 2, 3, '#6d655b');
+        g.p(14, 3, '#f3f6f2');
+      } else {
+        // Lv.6 华厦：双檐石台大宅，鎏金脊饰
+        g.shadow(2, 17, 16);
+        g.outlineBox(3, 15, 14, 2, stone);
+        g.r(4, 16, 12, 1, stoneDark);
+        g.outlineBox(4, 9, 12, 6, cream);
+        g.r(5, 10, 1, 5, '#863026');
+        g.r(14, 10, 1, 5, '#863026');
+        g.r(6, 10, 2, 2, winWarm);
+        g.r(12, 10, 2, 2, winWarm);
+        g.r(9, 12, 2, 3, '#582e18');
+        g.pitchedRoof(10, 5, 8, 4, kColor);
+        g.r(2, 8, 16, 1, gold);
+        g.outlineBox(7, 5, 6, 2, '#efe0be');
+        g.pitchedRoof(10, 2, 4, 3, gold);
       }
       break;
     }

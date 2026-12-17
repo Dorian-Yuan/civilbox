@@ -459,8 +459,12 @@ export function updateDiplomacy(world) {
     const ruler = k.rulerId ? world.getPerson(k.rulerId) : null;
     const ambition = ruler ? ruler.attr.ye / 100 : 0.4;
 
-    // 1) 宣战谋划：国王先整军备战（24 个月），期满才宣战
-    if (ruler && ruler.alive && !personHasActivePlot(world, ruler.id) && myWars.length < maxWars(k)) {
+    // 1) 宣战谋划：国王先整军备战（24 个月），期满才宣战；须本国已有可统兵出征的将军，避免空城虚战
+    const hasGeneral = k.cities.some((cid) => {
+      const c = world.getCity(cid);
+      return c && c.alive && c.generalId;
+    });
+    if (ruler && ruler.alive && hasGeneral && !personHasActivePlot(world, ruler.id) && myWars.length < maxWars(k)) {
       let bestTarget = null;
       let bestScore = -Infinity;
       for (const other of kingdoms) {

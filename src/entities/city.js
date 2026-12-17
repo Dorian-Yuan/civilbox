@@ -349,8 +349,8 @@ export function foundCity(world, opts) {
   // 清理预留标记并确保中心格可建
   const map = world.map;
   if (map.building[city.center] === -2) map.building[city.center] = -1;
-  const palaceLevel = kingdom.stage === 'empire' ? 3 : kingdom.stage === 'kingdom' ? 2 : 1;
-  cityAddBuilding(world, city, 'palace', palaceLevel, city.center);
+  // 复刻原版：新建立城邑从 1 级府邸（营寨）起步，待人口/建筑/科技满足后由营建 AI 逐级升格
+  cityAddBuilding(world, city, 'palace', 1, city.center);
   if (opts.isColony) {
     const farmTile = findBuildingTile(world, city, 'farm');
     if (farmTile >= 0) cityAddBuilding(world, city, 'farm', 1, farmTile);
