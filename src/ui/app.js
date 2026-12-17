@@ -24,6 +24,9 @@ import {
 import {
   renderStart, paintTemplatePreview, renderTopbar, renderDock, renderToolBar, renderSheet, esc,
 } from './views.js';
+import {
+  accordionKey, captureOpenAccordions, applyOpenAccordions, shouldDeferSheetRefresh, patchSheetElement,
+} from './sheet_sync.js';
 import { formatPop } from '../core/util.js';
 import { worldOverview } from '../history/shiji.js';
 import { icon } from './icons.js';
@@ -63,6 +66,9 @@ export class App {
     this.sheetDirty = false;
     this.sheetScroll = {};
     this.sheetKey = null;
+    this.openAccordions = new Map();
+    this._sheetPointerDown = false;
+    this._lastSheetInteract = 0;
     this._lastTap = { time: 0, x: 0, y: 0 };
     this._toastTimer = null;
     this._bannerQueue = [];
@@ -113,6 +119,50 @@ export class App {
     document.addEventListener('click', (e) => this._onClick(e));
     document.addEventListener('input', (e) => this._onInput(e));
     document.addEventListener('change', (e) => this._onChange(e));
+    const inSheet = (t) => !!(t instanceof Element && t.closest('#sheet-root'));
+    document.addEventListener('pointerdown', (e) => {
+      if (inSheet(e.target)) {
+        this._sheetPointerDown = true;
+        this._lastSheetInteract = performance.now();
+      }
+    }, { passive: true, capture: true });
+    const endSheetPointer = () => {
+      if (this._sheetPointerDown) {
+        this._sheetPointerDown = false;
+        this._lastSheetInteract = performance.now();
+      }
+    };
+    window.addEventListener('pointerup', endSheetPointer, { passive: true, capture: true });
+    window.addEventListener('pointercancel', endSheetPointer, { passive: true, capture: true });
+    document.addEventListener('touchstart', (e) => {
+      if (inSheet(e.target)) {
+        this._sheetPointerDown = true;
+        this._lastSheetInteract = performance.now();
+      }
+    }, { passive: true, capture: true });
+    window.addEventListener('touchend', endSheetPointer, { passive: true, capture: true });
+    window.addEventListener('touchcancel', endSheetPointer, { passive: true, capture: true });
+    document.addEventListener('wheel', (e) => {
+      if (inSheet(e.target)) this._lastSheetInteract = performance.now();
+    }, { passive: true, capture: true });
+    document.addEventListener('scroll', (e) => {
+      if (inSheet(e.target)) this._lastSheetInteract = performance.now();
+    }, { passive: true, capture: true });
+    // <details> 的 toggle 事件不冒泡，必须在捕获阶段监听以持久化每张折叠卡的展开状态
+    document.addEventListener('toggle', (e) => {
+      const el = e.target;
+      if (!(el instanceof Element) || !el.matches('details.accordion') || !inSheet(el)) return;
+      this._lastSheetInteract = performance.now();
+      if (!this.sheetKey) return;
+      let set = this.openAccordions.get(this.sheetKey);
+      if (!set) {
+        set = new Set();
+        this.openAccordions.set(this.sheetKey, set);
+      }
+      const accId = accordionKey(el, 0);
+      if (el.open) set.add(accId);
+      else set.delete(accId);
+    }, true);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && this.wakeRequested && this.screen === 'game' && !this.wakeLock) {
         this.acquireWakeLock();
@@ -211,6 +261,9 @@ export class App {
     this.pointers.clear();
     this.sheetScroll = {};
     this.sheetKey = null;
+    this.openAccordions = new Map();
+    this._sheetPointerDown = false;
+    this._lastSheetInteract = 0;
     this.lastAutoSaveDay = this.world.dayIndex;
     this.world.on((type, payload) => {
       if (['month', 'event', 'battleEnd', 'warEnd', 'warStart', 'stage', 'recolor', 'policy', 'tech', 'plotEnded'].includes(type)) this.sheetDirty = true;
@@ -442,24 +495,22 @@ export class App {
     const kindKey = `${sheet.kind}|${sheet.id || ''}`;
     const existing = this.sheetRoot.querySelector('.sheet');
     const prevBody = existing?.querySelector('.sheet-body');
-    if (prevBody && this.sheetKey) this.sheetScroll[this.sheetKey] = prevBody.scrollTop;
+    if (prevBody && this.sheetKey) {
+      this.sheetScroll[this.sheetKey] = prevBody.scrollTop;
+      this.openAccordions.set(this.sheetKey, captureOpenAccordions(prevBody));
+    }
     const saved = prevBody && this.sheetKindKey === kindKey ? prevBody.scrollTop : (this.sheetScroll[key] || 0);
+    const openSet = this.openAccordions.get(key) || null;
     const html = renderSheet(this);
-    // 同一种抽屉（同一实体/页签）只更新头部与内容，不重建 .sheet 容器，避免刷新时反复播放动画造成闪烁
+    // 同一种抽屉（同一实体/页签）只做原地增量同步：保持折叠卡展开状态，且内容未变时不销毁 DOM，避免吞掉点击
     if (existing && this.sheetKindKey === kindKey) {
       const tmp = document.createElement('div');
       tmp.innerHTML = html;
       const next = tmp.firstElementChild;
       if (next && next.classList.contains('sheet')) {
-        if (existing.dataset.size !== next.dataset.size) existing.dataset.size = next.dataset.size || 'normal';
-        const oldHead = existing.querySelector('.sheet-head');
-        const newHead = next.querySelector('.sheet-head');
-        if (oldHead && newHead) oldHead.innerHTML = newHead.innerHTML;
-        const oldBody = existing.querySelector('.sheet-body');
-        const newBody = next.querySelector('.sheet-body');
-        if (oldBody && newBody) {
-          oldBody.innerHTML = newBody.innerHTML;
-          oldBody.scrollTop = saved;
+        const { bodyChanged } = patchSheetElement(existing, next, { openSet, savedScroll: saved });
+        if (bodyChanged && sheet.kind === 'shiji' && this.ui.shijiTab === 'people' && this.ui.peopleQuery) {
+          this._filterRows(this.sheetRoot, this.ui.peopleQuery, '.row-list .row');
         }
         this.sheetKey = key;
         this.sheetScroll[key] = saved;
@@ -471,7 +522,13 @@ export class App {
     this.sheetKey = key;
     this.sheetKindKey = kindKey;
     const body = this.sheetRoot.querySelector('.sheet-body');
-    if (body) body.scrollTop = saved;
+    if (body) {
+      if (openSet && openSet.size > 0) applyOpenAccordions(body, openSet);
+      body.scrollTop = saved;
+      if (sheet.kind === 'shiji' && this.ui.shijiTab === 'people' && this.ui.peopleQuery) {
+        this._filterRows(this.sheetRoot, this.ui.peopleQuery, '.row-list .row');
+      }
+    }
     this._syncHudVars();
   }
 
@@ -2364,14 +2421,19 @@ export class App {
   }
 
   _maybeRefreshSheet(now) {
-    if (!this.ui.sheet || this.ui.sheet.kind === 'picker') return;
-    if (this.modal) return;
-    const active = document.activeElement;
-    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
-    if (this.ui.sheet?.kind === 'godbox') return;
-    if (this.ui.tool) return;
-    if (!this.sheetDirty) return;
-    if (now - this.lastSheetRefresh < 600) return;
+    if (shouldDeferSheetRefresh({
+      sheet: this.ui.sheet,
+      ui: this.ui,
+      modal: this.modal,
+      activeTag: document.activeElement?.tagName || '',
+      tool: this.ui.tool,
+      sheetDirty: this.sheetDirty,
+      pointerDown: this._sheetPointerDown,
+      lastInteract: this._lastSheetInteract,
+      lastRefresh: this.lastSheetRefresh,
+      now,
+      hasActiveBattle: (this.world?.battles?.length || 0) > 0,
+    })) return;
     this.lastSheetRefresh = now;
     this.sheetDirty = false;
     this.renderSheetRoot();

@@ -2,6 +2,16 @@
 
 本项目遵循 `A.B.C` 版本：C 修复/优化/微调 +1，B 较大功能或 UI 升级 +1，A 重大重构 +1。
 
+## v0.14.1（2026-12-17）非家族新生儿随机取姓与运行中抽屉防吞点击/防自动折叠修复
+
+- **无家族新生儿随机取姓（`src/sim/demography.js` / `src/entities/person.js` / `src/controls/creation.js`）**：
+  - 出生时仅当新生儿实际加入父/母家族（`birthClan` 存活且未满员）才随族姓；不属于任何家族的新生儿（包括父母均无族或家族已满员导致未能入族者）均从姓氏池随机取姓，不再默认传承父母姓氏；
+  - 开局迁徙队内的原生宗亲显式保留随父姓，确保开国皇族结构不受影响。
+- **修复游戏运行中无法点击部分卡片与折叠卡自动折起（`src/ui/sheet_sync.js` / `src/ui/app.js` / `src/ui/views.js`）**：
+  - 为全站 `<details class="accordion">`（谥号指南、国家世系君主卡、家族历代故人等）添加稳定 `data-acc` 键，并在捕获阶段持久化展开状态，刷新抽屉时自动保留已展开卡片；
+  - 新增 `patchSheetElement` 原地比对更新：头部或正文 HTML 未变化时零 DOM 重写；
+  - 在 `_maybeRefreshSheet` 中加入按压/触控/滚动/展开交互保护期（指针按下期间与交互后 `550ms` 内延后后台刷新），并对静态页签（谥号指南、已结束战报、存档）跳过周期重建，彻底杜绝运行中点击卡片被吞或展开卡瞬间折回。
+
 ## v0.14.0（2026-12-17）完整复刻 WorldBox 原版人口、住房、科技与建筑约束体系
 
 - **住房与 6 阶民居体系完整复刻原版（`src/data/buildings.js` / `src/data/techs.js` / `src/sim/economy.js` / `src/sim/building_ai.js`）**：

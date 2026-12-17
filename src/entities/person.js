@@ -86,7 +86,8 @@ export function createPerson(world, opts = {}) {
   const city = opts.city || null;
   const father = opts.father || null;
   const mother = opts.mother || null;
-  const surname = opts.surname || (father?.surname ?? mother?.surname ?? null);
+  // 非家族新生儿默认随机取姓，仅当显式指定 surname（如入族随族姓或初始迁徙宗亲）时才沿用指定姓氏
+  const surname = opts.surname || null;
   const nm = genPersonName(rng, surname);
   const gender = opts.gender || (rng.chance(0.5) ? 'm' : 'f');
   const ageYears = opts.ageYears ?? 0;

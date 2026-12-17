@@ -11,6 +11,11 @@ import { cityHousingTotal, cityMaxHouses, cityZoneRange } from '../src/sim/econo
 import { maxAllowedLevel, nextLevelRequirementText, desiredBuildingCount, updateCityConstruction } from '../src/sim/building_ai.js';
 import { maxCitiesFor } from '../src/sim/city_ai.js';
 import { updateDemography, ageFertilityFactor, BIRTH_CYCLE_MONTHS, ADULT_AGE } from '../src/sim/demography.js';
+import { createPerson } from '../src/entities/person.js';
+import { foundClan, addToClan, getClanMaxMembers } from '../src/entities/clan.js';
+import {
+  accordionKey, captureOpenAccordions, applyOpenAccordions, shouldDeferSheetRefresh, patchSheetElement,
+} from '../src/ui/sheet_sync.js';
 import { getBuildingSprite } from '../src/render/sprites.js';
 import { APP_VERSION } from '../src/core/version.js';
 
@@ -257,4 +262,160 @@ test('宏观耦合：0 科技城市受民居座数与茅庐容量封顶，显著
   assert.ok(maxHHigh >= 3, `高科技国民居应升级至高阶（当前最高 Lv.${maxHHigh}）`);
   assert.ok(capHigh > capLow * 1.8, `高科技国总住房容量（${capHigh}）应远高于0科技国（${capLow}）`);
   assert.ok(popHigh > popLow * 1.5, `高科技国总人口（${popHigh}）应显著高于0科技国（${popLow}）`);
+});
+
+test('无家族新生儿随机取姓（不传承父母姓氏），入族之子仍随族姓', () => {
+  const w = makeTestWorld({ seed: 101, width: 96, height: 144, bands: 1, years: 0 });
+  advanceDays(w, 30);
+  const k = w.kingdoms.find((x) => x.alive);
+  const city = w.getCity(k.capitalCityId);
+  city.buildings = city.buildings.filter((b) => b.type !== 'house');
+  for (let i = 0; i < 12; i++) {
+    city.buildings.push({ id: w.nextId('building'), type: 'house', level: 2, tile: city.center, x: i, y: 0 });
+  }
+  // 清空原有居民，放一对无家族同姓父母（均姓「赵」），连续生育多名子嗣
+  for (const p of w.people) if (p.cityId === city.id) p.alive = false;
+  const father = createPerson(w, { city, gender: 'm', ageYears: 22, surname: '赵' });
+  const mother = createPerson(w, { city, gender: 'f', ageYears: 22, surname: '赵' });
+  father.clanId = null;
+  mother.clanId = null;
+  city.resources.food = 900;
+  city.foodShortage = 0;
+
+  const nonClanChildren = [];
+  for (let round = 0; round < 35 && nonClanChildren.length < 18; round++) {
+    father.lastChildMonth = null;
+    mother.lastChildMonth = null;
+    father.children = [];
+    mother.children = [];
+    city._lastBirthMonth = -999;
+    const beforeIds = new Set(w.people.map((p) => p.id));
+    updateDemography(w);
+    for (const p of w.people) {
+      if (!beforeIds.has(p.id) && p.alive) nonClanChildren.push(p);
+    }
+    worldAdvanceMonths(w, 3);
+  }
+  assert.ok(nonClanChildren.length >= 10, `应生育足够无族样本（当前 ${nonClanChildren.length}）`);
+  const diffFromParent = nonClanChildren.filter((c) => !c.clanId && c.surname !== '赵');
+  const uniqueSurnames = new Set(nonClanChildren.map((c) => c.surname));
+  assert.ok(diffFromParent.length >= Math.floor(nonClanChildren.length * 0.7), '无家族新生儿应随机取姓，而非传承父母姓氏');
+  assert.ok(uniqueSurnames.size >= 5, `无家族新生儿姓氏应具随机多样性（当前仅 ${uniqueSurnames.size} 姓）`);
+
+  // 场景 2：父有家族且未满员 → 子嗣入族并随族姓「轩辕」
+  const clan = foundClan(w, father, city, { silent: true });
+  clan.surname = '轩辕';
+  father.surname = '轩辕';
+  const beforeClanBirth = new Set(w.people.map((p) => p.id));
+  let clanChild = null;
+  for (let round = 0; round < 20 && !clanChild; round++) {
+    father.lastChildMonth = null;
+    mother.lastChildMonth = null;
+    father.children = [];
+    mother.children = [];
+    city._lastBirthMonth = -999;
+    updateDemography(w);
+    clanChild = w.people.find((p) => !beforeClanBirth.has(p.id) && p.alive);
+    worldAdvanceMonths(w, 3);
+  }
+  assert.ok(clanChild, '有族父母应能生育子嗣');
+  assert.equal(clanChild.clanId, clan.id, '未满员家族之子应入族');
+  assert.equal(clanChild.surname, '轩辕', '入族之子应随族姓');
+
+  // 场景 3：家族已满员 → 新生儿无法入族（clanId=null），也必须随机取姓而不继承满员族姓
+  while (clan.members.length < getClanMaxMembers(clan)) {
+    const filler = createPerson(w, { city, ageYears: 25 });
+    addToClan(w, clan, filler, { silent: true });
+  }
+  const overflowChildren = [];
+  for (let round = 0; round < 30 && overflowChildren.length < 10; round++) {
+    father.lastChildMonth = null;
+    mother.lastChildMonth = null;
+    father.children = [];
+    mother.children = [];
+    city._lastBirthMonth = -999;
+    const beforeIds = new Set(w.people.map((p) => p.id));
+    updateDemography(w);
+    for (const p of w.people) {
+      if (!beforeIds.has(p.id) && p.alive) overflowChildren.push(p);
+    }
+    worldAdvanceMonths(w, 3);
+  }
+  assert.ok(overflowChildren.length >= 6);
+  for (const c of overflowChildren) assert.equal(c.clanId, null);
+  assert.ok(overflowChildren.some((c) => c.surname !== '轩辕'), '满员家族之外的新生儿应随机取姓');
+});
+
+test('游戏运行中抽屉刷新不吞点击且保持折叠卡片展开状态', () => {
+  // 1) views.js 中所有 <details class="accordion"> 均应带稳定 data-acc 键
+  const viewsSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/ui/views.js'), 'utf8');
+  const detailsTags = viewsSrc.match(/<details\b[^>]*>/g) || [];
+  assert.ok(detailsTags.length >= 4, '应包含全部折叠卡定义');
+  for (const tag of detailsTags) {
+    assert.ok(tag.includes('data-acc='), `折叠卡缺少稳定 data-acc 标识: ${tag}`);
+  }
+
+  // 2) 指针按下、刚交互（<550ms）、静态页（谥号指南/存档/战报）均应延后后台刷新
+  const base = {
+    sheet: { kind: 'kingdom', id: 1, tab: 'kings' },
+    ui: { shijiTab: 'chronicle' },
+    sheetDirty: true,
+    pointerDown: false,
+    lastInteract: 0,
+    lastRefresh: 0,
+    now: 2000,
+    hasActiveBattle: false,
+  };
+  assert.equal(shouldDeferSheetRefresh(base), false, '空闲且超节流周期应允许刷新');
+  assert.equal(shouldDeferSheetRefresh({ ...base, pointerDown: true }), true, '按住卡片时不得刷新 DOM 吞点击');
+  assert.equal(shouldDeferSheetRefresh({ ...base, lastInteract: 1700 }), true, '交互冷却期内不得打断连续点击/滚动');
+  assert.equal(shouldDeferSheetRefresh({ ...base, sheet: { kind: 'shiji' }, ui: { shijiTab: 'titles' } }), true, '静态谥号指南页不应触发后台重建');
+  assert.equal(shouldDeferSheetRefresh({ ...base, sheet: { kind: 'battle', id: 1 } }), true, '已定格战报不应反复重建');
+
+  // 3) patchSheetElement 保持已展开 <details> 且内容未变时不改动 DOM
+  const makeDetails = (acc, isOpen) => {
+    const d = {
+      dataset: { acc },
+      open: isOpen,
+      _attrOpen: isOpen,
+      getAttribute(k) { return k === 'data-acc' ? acc : null; },
+      hasAttribute(k) { return k === 'open' && this._attrOpen; },
+      setAttribute(k) { if (k === 'open') { this._attrOpen = true; this.open = true; } },
+    };
+    return d;
+  };
+  const makePart = (html, detailsList = []) => ({
+    _html: html,
+    scrollTop: 0,
+    get innerHTML() {
+      return `${this._html}|${detailsList.map((d) => `${d.dataset.acc}:${d.open ? 1 : 0}`).join(',')}`;
+    },
+    set innerHTML(v) { this._html = v; },
+    querySelectorAll(sel) { return sel === 'details.accordion' ? detailsList : []; },
+  });
+  const oldAcc = [makeDetails('king-1', true), makeDetails('king-2', false)];
+  const newAccSame = [makeDetails('king-1', false), makeDetails('king-2', false)];
+  const oldBody = makePart('same-content', oldAcc);
+  const oldHead = makePart('head-v1');
+  const existing = { dataset: { size: 'normal' }, querySelector: (s) => (s === '.sheet-head' ? oldHead : oldBody) };
+  const openSet = captureOpenAccordions(oldBody);
+  assert.equal(openSet.has('king-1'), true);
+  assert.equal(openSet.has('king-2'), false);
+  assert.equal(accordionKey(oldAcc[0], 0), 'king-1');
+
+  const nextSame = { dataset: { size: 'normal' }, querySelector: (s) => (s === '.sheet-head' ? makePart('head-v1') : makePart('same-content', newAccSame)) };
+  const r1 = patchSheetElement(existing, nextSame, { openSet, savedScroll: 120 });
+  assert.equal(r1.headChanged, false, '头部未变时不重写 head DOM');
+  assert.equal(r1.bodyChanged, false, '正文未变时不重写 body DOM（零吞点击）');
+  assert.equal(newAccSame[0].open, true, '同步后的新 DOM 应保留展开态');
+
+  const newAccChanged = [makeDetails('king-1', false), makeDetails('king-2', false)];
+  const nextDiff = { dataset: { size: 'normal' }, querySelector: (s) => (s === '.sheet-head' ? makePart('head-v2') : makePart('updated-content', newAccChanged)) };
+  const r2 = patchSheetElement(existing, nextDiff, { openSet, savedScroll: 168 });
+  assert.equal(r2.headChanged, true);
+  assert.equal(r2.bodyChanged, true);
+  assert.equal(oldBody.scrollTop, 168, '刷新后应恢复滚动位置');
+  assert.equal(newAccChanged[0].open, true, '内容变化刷新后已展开的折叠卡仍保持展开');
+  applyOpenAccordions(oldBody, openSet);
+  assert.equal(oldAcc[0].open, true);
 });

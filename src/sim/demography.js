@@ -3,6 +3,7 @@
 // 父母每次生育后进入 8 个月冷却（had_child_timeout），子嗣过多后生育概率减半（max_children）；
 // 城市人口始终等于该城在世人物数，出生/死亡/迁徙/战争同步结算。
 import { createPerson, baseLifespan } from '../entities/person.js';
+import { genPersonName } from '../data/naming.js';
 import { killPerson } from './lifecycle.js';
 import { addToClan, getClanMaxMembers } from '../entities/clan.js';
 import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal } from './economy.js';
@@ -157,7 +158,8 @@ export function updateDemography(world) {
           father.lastChildMonth = monthIndex;
           mother.lastChildMonth = monthIndex;
           const birthClan = pickBirthClan(world, k, father, mother);
-          const birthSurname = birthClan ? birthClan.surname : (father.surname || mother.surname || null);
+          // 仅入家族之子随族姓；不属于家族的新生儿随机取姓，不传承父母姓氏
+          const birthSurname = birthClan ? birthClan.surname : null;
           const child = createPerson(world, {
             city,
             father,
@@ -179,6 +181,12 @@ export function updateDemography(world) {
               const pool = [...new Set([...(father.talents || []), ...(mother.talents || [])])].filter((t) => !child.talents.includes(t));
               if (pool.length) child.talents.push(world.rng.pick(pool));
             }
+          } else if (birthClan && !child.clanId) {
+            // 若未能入族（例如刚好满员），同样恢复为随机姓氏，避免无族之人沿用族姓
+            const rnd = genPersonName(world.rng, null);
+            child.surname = rnd.surname;
+            child.given = rnd.given;
+            child.name = rnd.name;
           }
         }
       }
