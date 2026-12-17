@@ -4,11 +4,12 @@ import { STAGE_DEFS } from '../data/stages.js';
 import { clamp } from '../core/util.js';
 import { cityBuildingEffects, kingdomTechEffects } from './economy.js';
 import { findBuildingTile, cityAddBuilding, cityRemoveBuilding } from '../entities/city.js';
+import { generateCityRoads, generateRoadsFromTile } from './road.js';
 import { talentEffect } from '../entities/person.js';
 import { forNeighbors4 } from '../world/map_ops.js';
 
 const BUILD_ORDER = [
-  'house', 'farm', 'lumber', 'quarry', 'granary', 'market', 'mine', 'barracks',
+  'farm', 'house', 'granary', 'lumber', 'quarry', 'market', 'mine', 'barracks',
   'school', 'healer', 'smithy', 'watchtower', 'dock', 'temple', 'walls',
 ];
 
@@ -57,11 +58,11 @@ export function autoTargetCount(world, city, kingdom, type) {
   const atWar = world.wars.some((w) => w.active && (w.attackers.includes(kingdom.id) || w.defenders.includes(kingdom.id)));
   switch (type) {
     case 'house': return Math.min(14, Math.ceil(pop / 6) + 1);
-    case 'farm': return Math.min(14, Math.ceil(pop / 70) + 1);
+    case 'farm': return Math.min(14, Math.ceil(pop / 45) + 1);
     case 'lumber': return pop >= 25 ? Math.min(4, 1 + Math.floor(pop / 100)) : 0;
     case 'quarry': return pop >= 35 ? Math.min(3, 1 + Math.floor(pop / 110)) : 0;
     case 'mine': return techs.includes('metallurgy') && pop >= 50 ? Math.min(3, 1 + Math.floor(pop / 120)) : 0;
-    case 'granary': return stageOrder >= 1 && pop >= 60 ? (pop >= 130 ? 2 : 1) : 0;
+    case 'granary': return stageOrder >= 1 && pop >= 35 ? (pop >= 110 ? 2 : 1) : 0;
     case 'market': return stageOrder >= 1 && techs.includes('trade') && pop >= 50 ? (pop >= 120 ? 2 : 1) : 0;
     case 'barracks': return stageOrder >= 1 && (atWar || pop >= 80) ? (pop >= 140 ? 2 : 1) : 0;
     case 'smithy': return techs.includes('bronze') && stageOrder >= 1 ? 1 : 0;
@@ -114,11 +115,15 @@ function completeProject(world, city, p) {
       const b = cityAddBuilding(world, city, p.type, 1, tile);
       if (b) {
         b.builtYear = world.year;
+        generateRoadsFromTile(world, city, tile);
       }
     }
   } else if (p.action === 'upgrade') {
     const b = city.buildings.find((x) => x.id === p.buildingId);
-    if (b) b.level = Math.max(b.level, p.targetLevel);
+    if (b) {
+      b.level = Math.max(b.level, p.targetLevel);
+      generateCityRoads(world, city);
+    }
   } else if (p.action === 'remove') {
     const b = city.buildings.find((x) => x.id === p.buildingId);
     if (b) cityRemoveBuilding(world, city, b);
@@ -196,12 +201,14 @@ export function updateCityConstruction(world, city) {
     return;
   }
 
-  // 3) 新建
-  const order = BUILD_ORDER.slice().sort((a, b) => {
-    const ia = BUILD_ORDER.indexOf(a);
-    const ib = BUILD_ORDER.indexOf(b);
-    return ia - ib;
-  });
+  // 3) 新建（余粮不足或近饥荒时优先田亩与粮仓，余粮充裕时民居优先）
+  const foodCons = city.production?.food?.cons || Math.max(1, (city.pop || 0) * 0.3);
+  const foodStore = city.resources?.food || 0;
+  const foodSafe = foodStore >= foodCons * 3.5 && (city.foodShortage || 0) <= 0;
+  const baseOrder = foodSafe
+    ? ['house', 'farm', 'lumber', 'quarry', 'granary', 'market', 'mine', 'barracks', 'school', 'healer', 'smithy', 'watchtower', 'dock', 'temple', 'walls']
+    : BUILD_ORDER;
+  const order = baseOrder.slice();
   for (const type of order) {
     const def = BUILDING_BY_ID[type];
     if (!def) continue;

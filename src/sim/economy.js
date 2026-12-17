@@ -64,7 +64,7 @@ export function calcCityMonthly(world, city) {
     treeSum += map.trees[i] || 0;
   }
   const pop = city.pop || 0;
-  const naturalFood = Math.min(16, farmTiles * 0.07);
+  const naturalFood = Math.min(20, farmTiles * 0.08 + Math.min(8, treeSum * 0.02));
   const foodProd = (fx.food + naturalFood) * season.foodMul * (1 + eff.foodMul + lordFood + rulerTalent * 0.3);
   const woodProd = (fx.wood + treeSum * 0.1) * (1 + eff.woodMul + lordProd + rulerTalent * 0.5);
   const stoneProd = fx.stone * (1 + eff.stoneMul + lordProd + rulerTalent * 0.5) + hillTiles * 0.03 + farmTiles * 0.08;
@@ -115,7 +115,7 @@ export function updateEconomy(world) {
     }
     // 冬季储粮损耗（粮仓减免）
     if (season.id === 'winter' && food > 0) {
-      const lossRate = 0.055 * (1 - clamp(fx.winterLoss, 0, 0.8));
+      const lossRate = 0.036 * (1 - clamp(fx.winterLoss, 0, 0.8));
       food *= 1 - lossRate;
     }
     food = clamp(food, 0, foodCap);

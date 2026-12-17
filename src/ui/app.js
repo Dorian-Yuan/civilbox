@@ -22,9 +22,15 @@ import {
   listSaves, saveGame, loadGame, deleteSave, saveAutosave, exportWorld, importWorld,
 } from '../save/persistence.js';
 import {
-  renderStart, paintTemplatePreview, renderTopbar, renderNav, renderToolBar, renderSheet, esc,
+  renderStart, paintTemplatePreview, renderTopbar, renderDock, renderToolBar, renderSheet, esc,
 } from './views.js';
+import { formatPop } from '../core/util.js';
+import { worldOverview } from '../history/shiji.js';
 import { icon } from './icons.js';
+import { sfx } from '../audio/sfx.js';
+import { computeGoodCitySites } from '../sim/city_sites.js';
+import { plotTitle, plotProgress } from '../sim/plot_shared.js';
+import { kingdomPop } from '../entities/kingdom.js';
 
 const DAYS_PER_SEC_BASE = 20;
 const SPEEDS = [1, 2, 4, 8];
@@ -60,6 +66,10 @@ export class App {
     this.sheetKey = null;
     this._lastTap = { time: 0, x: 0, y: 0 };
     this._toastTimer = null;
+    this._bannerQueue = [];
+    this._bannerActive = false;
+    this._hoverLast = 0;
+    this._hoverText = '';
     this.wakeLock = null;
     this.wakeRequested = false;
     try { this.wakeRequested = localStorage.getItem('civilbox_wake') === '1'; } catch (e) { /* ignore */ }
@@ -72,7 +82,7 @@ export class App {
 
   _blankUi() {
     return {
-      tab: null, sheet: null, stack: [], mapMode: 'political', speed: 1, paused: true,
+      tab: null, sheet: null, stack: [], mapMode: 'political', dockCat: 'world', speed: 1, paused: true,
       tool: null, selection: null, pointerWorld: null, creationMode: false,
       worldRank: 'kingdom', shijiTab: 'chronicle', shijiFilter: 'all', shijiRankKind: 'kingdom',
       peopleTab: 'notables', peopleFilter: 'all', peopleQuery: '',
@@ -83,7 +93,7 @@ export class App {
   // 事件绑定
   // ============================================================
   _bind() {
-    window.addEventListener('resize', () => { this.renderer.resize(); });
+    window.addEventListener('resize', () => { this.renderer.resize(); this._syncHudVars(); });
     document.addEventListener('click', (e) => this._onClick(e));
     document.addEventListener('input', (e) => this._onInput(e));
     document.addEventListener('change', (e) => this._onChange(e));
@@ -95,8 +105,25 @@ export class App {
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         if (this.modal) this.modalCancel();
-        else if (this.ui.tool) this.cancelTool();
-        else if (this.ui.sheet) this.closeSheet();
+        else if (this.ui.tool?.stepA) { this.ui.tool.stepA = null; this.renderToolBar(); sfx.play('cancel'); }
+        else if (this.ui.tool && !this.ui.tool.creation) { this.cancelTool(); sfx.play('cancel'); }
+        else if (this.ui.sheet) { this.closeSheet(); sfx.play('tap'); }
+        return;
+      }
+      if (this.screen !== 'game' || this.modal) return;
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+      if (e.code === 'Space' && !this.ui.creationMode) {
+        e.preventDefault();
+        this.ui.paused = !this.ui.paused;
+        this.topbarEl.innerHTML = renderTopbar(this);
+        sfx.play('tap');
+      } else if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code) && !this.ui.creationMode) {
+        const idx = Number(e.code.slice(5)) - 1;
+        this.ui.speed = SPEEDS[idx] || 1;
+        this.ui.paused = false;
+        this.topbarEl.innerHTML = renderTopbar(this);
+        sfx.play('tap');
       }
     });
     this.canvas.addEventListener('pointerdown', (e) => this._onPointerDown(e));
@@ -132,7 +159,7 @@ export class App {
     }
   }
 
-  startGenerate() {
+  startGenerate(quickEvolve = false) {
     const input = this.startEl.querySelector('#seed-input');
     const seed = (input?.value || this.creation.seed || '1').trim() || '1';
     this.creation.seed = seed;
@@ -145,7 +172,54 @@ export class App {
       seed,
       name: `${tpl?.name || '未知'}世界`,
     });
-    this.enterGame(true);
+    if (quickEvolve) {
+      this.enterGame(true);
+      this.autoSeedEvolution();
+    } else {
+      this.enterGame(true);
+    }
+  }
+
+  autoSeedEvolution() {
+    const w = this.world;
+    if (!w) return;
+    const sites = computeGoodCitySites(w);
+    const chosen = [];
+    const pool = sites.slice();
+    while (chosen.length < 4 && pool.length) {
+      if (!chosen.length) {
+        chosen.push(pool[0]);
+      } else {
+        let bestIdx = 0;
+        let bestMinD = -1;
+        for (let i = 0; i < pool.length; i++) {
+          const sx = pool[i].center % w.width;
+          const sy = Math.floor(pool[i].center / w.width);
+          let md = Infinity;
+          for (const ch of chosen) {
+            const d = Math.hypot(sx - (ch.center % w.width), sy - Math.floor(ch.center / w.width));
+            if (d < md) md = d;
+          }
+          if (md > bestMinD) { bestMinD = md; bestIdx = i; }
+        }
+        chosen.push(pool[bestIdx]);
+      }
+    }
+    let spawned = 0;
+    for (const spot of chosen) {
+      const band = G.godSpawnPeople(w, spot.center, 36);
+      if (band) {
+        spawned++;
+        this.renderer.triggerFx('spawn', (spot.center % w.width) + 0.5, Math.floor(spot.center / w.width) + 0.5, '#ffe08a');
+      }
+    }
+    if (spawned > 0) {
+      sfx.play('spawn');
+      this.startEvolution();
+      this.toast(`已在天下四方播下 ${spawned} 支先民，文明开始演化`);
+    } else {
+      this.toast('未找到足够平地，请手动点击陆地撒人');
+    }
   }
 
   // ============================================================
@@ -170,23 +244,36 @@ export class App {
     this.sheetKey = null;
     this.lastAutoSaveDay = this.world.dayIndex;
     this.world.on((type, payload) => {
-      if (['month', 'event', 'battleEnd', 'warEnd', 'warStart', 'stage', 'raceLaw', 'recolor', 'policy', 'tech'].includes(type)) this.sheetDirty = true;
+      if (['month', 'event', 'battleEnd', 'warEnd', 'warStart', 'stage', 'recolor', 'policy', 'tech', 'plotEnded'].includes(type)) this.sheetDirty = true;
       if (type === 'event' && payload && payload.importance >= 2 && !this.ui.creationMode) this.showEventBanner(payload);
+      if (!this.ui.creationMode && !this.ui.paused) {
+        if (type === 'warStart') sfx.play('war');
+        else if (type === 'tech') sfx.play('tech');
+        else if (type === 'warEnd' || type === 'alliance') sfx.play('peace');
+      }
     });
     this.gameUi.innerHTML = `
       <div class="topbar" id="topbar"></div>
-      <div id="event-banner" class="event-banner" data-action="open-shiji-chronicle"></div>
+      <div id="event-banner" class="event-banner" data-action="open-banner-target"></div>
+      <div class="zoom-hud" id="zoom-hud">
+        <button class="top-fab" data-action="zoom-in" aria-label="放大" title="放大视角">${icon('plus')}</button>
+        <button class="top-fab" data-action="zoom-out" aria-label="缩小" title="缩小视角">${icon('minus')}</button>
+        <button class="top-fab" data-action="zoom-fit" aria-label="全图" title="全览天下">${icon('fit')}</button>
+      </div>
+      <div class="hover-tip hidden" id="hover-tip"></div>
       <div id="sheet-root"></div>
       <div id="tool-bar-root"></div>
       <div class="version-tag version-bottom">v${APP_VERSION}</div>
-      <nav class="bottom-nav" id="bottom-nav"></nav>`;
+      <footer class="power-dock" id="power-dock"></footer>`;
     this.topbarEl = document.getElementById('topbar');
     this.eventBannerEl = document.getElementById('event-banner');
     this.sheetRoot = document.getElementById('sheet-root');
     this.toolbarRoot = document.getElementById('tool-bar-root');
-    this.navEl = document.getElementById('bottom-nav');
-    this.navEl.innerHTML = renderNav(this);
+    this.dockEl = document.getElementById('power-dock');
+    this.hoverTipEl = document.getElementById('hover-tip');
     this.sheetKindKey = null;
+    this._bannerQueue = [];
+    this._bannerActive = false;
     if (freshCreation) {
       this.ui.creationMode = true;
       this.gameUi.classList.add('creation-mode');
@@ -267,37 +354,65 @@ export class App {
   }
 
   showEventBanner(e) {
+    if (!this.eventBannerEl || !e) return;
+    if (this._bannerQueue.length >= 4) this._bannerQueue.shift();
+    this._bannerQueue.push(e);
+    if (!this._bannerActive) this._pumpEventBanner();
+  }
+
+  _pumpEventBanner() {
     const el = this.eventBannerEl;
     if (!el) return;
-    el.innerHTML = `${icon('book')}<span>${esc(`${e.year}年${e.month}月 · ${e.text}`)}</span>`;
+    const next = this._bannerQueue.shift();
+    if (!next) {
+      this._bannerActive = false;
+      el.classList.remove('show');
+      return;
+    }
+    this._bannerActive = true;
+    this._currentBannerEvent = next;
+    el.innerHTML = `${icon('book')}<span>${esc(`${next.year}年${next.month}月 · ${next.text}`)}</span>`;
     el.classList.add('show');
     clearTimeout(this._bannerTimer);
-    this._bannerTimer = setTimeout(() => el.classList.remove('show'), 4200);
+    this._bannerTimer = setTimeout(() => {
+      el.classList.remove('show');
+      this._bannerTimer = setTimeout(() => this._pumpEventBanner(), 180);
+    }, 3400);
+  }
+
+  _syncHudVars() {
+    if (this.screen !== 'game') return;
+    const topH = Math.ceil(this.topbarEl?.getBoundingClientRect().height || 74);
+    const dockH = Math.ceil(this.dockEl?.getBoundingClientRect().height || 0);
+    const toolEl = this.toolbarRoot?.querySelector('.tool-bar');
+    const toolH = Math.ceil(toolEl?.getBoundingClientRect().height || 0);
+    const toastBottom = (this.ui.creationMode ? 12 : dockH + 14) + (toolH > 0 ? toolH + 8 : 0);
+    document.documentElement.style.setProperty('--hud-top', `${topH}px`);
+    document.documentElement.style.setProperty('--dock-real-h', `${dockH || 94}px`);
+    document.documentElement.style.setProperty('--toast-bottom', `${toastBottom}px`);
+    if (this.gameUi) {
+      this.gameUi.classList.toggle('has-sheet', !!this.ui.sheet);
+      this.gameUi.classList.toggle('has-tool', !!this.ui.tool);
+    }
   }
 
   renderAll() {
     if (this.screen !== 'game') return;
     this.topbarEl.innerHTML = renderTopbar(this);
-    this.updateNavActive();
+    if (this.dockEl) this.dockEl.innerHTML = renderDock(this);
     this.renderSheetRoot();
     this.renderToolBar();
-  }
-
-  updateNavActive() {
-    if (!this.navEl) return;
-    const kind = this.ui.sheet?.kind;
-    const active = ['world', 'shiji', 'godbox', 'people', 'saves'].includes(kind) ? kind : null;
-    for (const el of this.navEl.querySelectorAll('.nav-item')) {
-      el.classList.toggle('active', el.dataset.tab === active);
-    }
+    this._syncHudVars();
   }
 
   renderToolBar() {
     if (!this.ui.tool || this.ui.sheet?.kind === 'picker') {
       this.toolbarRoot.innerHTML = '';
+      this._syncHudVars();
       return;
     }
     this.toolbarRoot.innerHTML = renderToolBar(this);
+    this._syncHudVars();
   }
 
   _sheetKey() {
@@ -313,6 +428,7 @@ export class App {
       this.sheetRoot.innerHTML = '';
       this.sheetKey = null;
       this.sheetKindKey = null;
+      this._syncHudVars();
       return;
     }
     const key = this._sheetKey();
@@ -340,6 +456,7 @@ export class App {
         }
         this.sheetKey = key;
         this.sheetScroll[key] = saved;
+        this._syncHudVars();
         return;
       }
     }
@@ -348,6 +465,7 @@ export class App {
     this.sheetKindKey = kindKey;
     const body = this.sheetRoot.querySelector('.sheet-body');
     if (body) body.scrollTop = saved;
+    this._syncHudVars();
   }
 
   // ============================================================
@@ -609,50 +727,51 @@ export class App {
       spawnPeople: T('撒下人类火种', 'seed', {
         tile: true, tapOnly: true, count: 36,
         hint: '轻点陆地，撒下一支人类迁徙队伍；拖拽可移动地图。人群将择地筑城，建立部落。',
-        creationHint: '轻点陆地，撒下人类的火种（可多次撒播）。每一支人群都会择地筑城，建立属于自己的部落。',
+        creationHint: '轻点陆地，撒下人类的火种（可多次撒播）。或点击右方「一键四部演化」自动建立初始群雄。',
       }),
-      blessHarvest: T('丰收祝福', 'wheat', { needs: ['city'], prompts: { city: '选择受祝福的城市' } }),
-      blessPeace: T('安定民心', 'heart', { needs: ['city'], prompts: { city: '选择安抚民心的城市' } }),
-      blessInspiration: T('神启灵感', 'sparkle', { needs: ['kingdom'], prompts: { kingdom: '选择受启发的国家' } }),
-      expandCity: T('扩张城市边界', 'brush', { tile: true, brush: true, needs: ['city'], prompts: { city: '选择要扩张的城市' }, hint: '在陆地点击或拖过格子，将其划入所选城市。' }),
-      shrinkCity: T('缩减城市边界', 'brush', { tile: true, brush: true, needs: ['city'], prompts: { city: '选择要缩减的城市' }, hint: '点击或拖过所选城市的领土，将其削离。' }),
-      colonize: T('定向殖民', 'fork', { tile: true, tapOnly: true, needs: ['city'], prompts: { city: '选择派遣移民的城市' }, hint: '点击一处无主陆地，所选城市将派遣移民前往筑城。' }),
+      blessHarvest: T('丰收祝福', 'wheat', { directMap: true, needs: ['city'], prompts: { city: '选择受祝福的城市' }, hint: '直接点击地图上的城市赐下丰收之祝；也可点击下方「选名单」。' }),
+      blessPeace: T('安定民心', 'heart', { directMap: true, needs: ['city'], prompts: { city: '选择安抚民心的城市' }, hint: '直接点击地图上的城市抚慰民心；也可点击下方「选名单」。' }),
+      blessInspiration: T('神启灵感', 'sparkle', { directMap: true, needs: ['kingdom'], prompts: { kingdom: '选择受启发的国家' }, hint: '直接点击地图上的国家疆域赐下神启；也可点击下方「选名单」。' }),
+      expandCity: T('扩张城市边界', 'brush', { directMap: true, tile: true, brush: true, needs: ['city'], prompts: { city: '选择要扩张的城市' }, hint: '在地图上点击目标城市（或直接沿城域边缘拖画）扩张边界，可调笔刷大小。' }),
+      shrinkCity: T('缩减城市边界', 'brush', { directMap: true, tile: true, brush: true, needs: ['city'], prompts: { city: '选择要缩减的城市' }, hint: '点击或拖过城市领土，削离边缘地块。' }),
+      colonize: T('定向殖民', 'fork', { directMap: true, tile: true, tapOnly: true, needs: ['city'], prompts: { city: '选择派遣移民的城市' }, hint: '先点选母城，再点击一处无主平地筑城。' }),
       foundCity: T('神意筑城', 'castle', { tile: true, tapOnly: true, hint: '点击一处无主陆地，让一支先民筑城立邦，另立新部落。' }),
-      expandKingdom: T('扩张文明疆域', 'map', { tile: true, brush: true, needs: ['kingdom'], prompts: { kingdom: '选择要扩张疆域的文明' }, hint: '点击或拖过与所选文明相邻的陆地，将其纳入版图。' }),
-      shrinkKingdom: T('缩减文明疆域', 'map', { tile: true, brush: true, needs: ['kingdom'], prompts: { kingdom: '选择要缩减疆域的文明' }, hint: '点击或拖过所选文明的领土，将其削离。' }),
-      splitCity: T('分割城市', 'split', { needs: ['city'], prompts: { city: '选择要一分为二的城市' } }),
-      transferCity: T('移交城市', 'swap', { needs: ['city', 'kingdom'], prompts: { city: '选择要移交的城市', kingdom: '选择接收的国家' } }),
-      moveCapital: T('迁都', 'capital', { needs: ['city'], prompts: { city: '选择新的都城' } }),
-      assignKing: T('君权神授', 'crown', { needs: ['kingdom', 'person'], prompts: { kingdom: '选择国家', person: '选择新君人选' } }),
-      assignLord: T('指派城主', 'userCheck', { needs: ['city', 'person'], prompts: { city: '选择城市', person: '选择城主' } }),
-      designateHeir: T('册封王储', 'crown', { needs: ['kingdom', 'person'], prompts: { kingdom: '选择国家', person: '选择王储人选' } }),
-      setRoyalClan: T('设立皇族', 'users', { needs: ['kingdom', 'clan'], prompts: { kingdom: '选择国家', clan: '选择法定皇族' } }),
+      expandKingdom: T('扩张文明疆域', 'map', { directMap: true, tile: true, brush: true, needs: ['kingdom'], prompts: { kingdom: '选择要扩张疆域的文明' }, hint: '先点选或从该国疆域内起笔，向外涂抹扩拓版图。' }),
+      shrinkKingdom: T('缩减文明疆域', 'map', { directMap: true, tile: true, brush: true, needs: ['kingdom'], prompts: { kingdom: '选择要缩减疆域的文明' }, hint: '点击或拖过所选文明领土，削离其边疆。' }),
+      splitCity: T('分割城市', 'split', { directMap: true, needs: ['city'], prompts: { city: '选择要一分为二的城市' }, hint: '直接点击地图上的大城，将其一分为二。' }),
+      transferCity: T('移交城市', 'swap', { directMap: true, twoStep: true, needs: ['city', 'kingdom'], prompts: { city: '选择要移交的城市', kingdom: '选择接收的国家' }, hint: '先点地图上的城市，再点接收它的国家。' }),
+      moveCapital: T('迁都', 'capital', { directMap: true, needs: ['city'], prompts: { city: '选择新的都城' }, hint: '直接点击地图上的城邦，将国都迁往此处。' }),
+      assignKing: T('君权神授', 'crown', { directMap: true, needs: ['kingdom', 'person'], prompts: { kingdom: '选择国家', person: '选择新君人选' }, hint: '点击地图上的国家，随后择选新君。' }),
+      assignLord: T('指派城主', 'userCheck', { directMap: true, needs: ['city', 'person'], prompts: { city: '选择城市', person: '选择城主' }, hint: '点击地图上的城市，随后择选城主。' }),
+      designateHeir: T('册封王储', 'crown', { directMap: true, needs: ['kingdom', 'person'], prompts: { kingdom: '选择国家', person: '选择王储人选' }, hint: '点击地图上的国家，随后册封王储。' }),
+      setRoyalClan: T('设立皇族', 'users', { directMap: true, needs: ['kingdom', 'clan'], prompts: { kingdom: '选择国家', clan: '选择法定皇族' }, hint: '点击地图上的国家，再选皇族。' }),
       createClan: T('创建家族', 'users', { needs: ['person'], prompts: { person: '选择开族之人' } }),
       addToClan: T('归宗入族', 'users', { needs: ['clan', 'person'], prompts: { clan: '选择家族', person: '选择加入者' } }),
       setClanSuccessionLaw: T('族长继承法', 'law', { needs: ['clan', 'law'], prompts: { clan: '选择家族', law: '选择族长继承法' } }),
       toggleBloodline: T('血脉遗传', 'users', { needs: ['clan'], prompts: { clan: '选择家族' } }),
-      setKingdomSuccessionLaw: T('王位继承法', 'law', { needs: ['kingdom', 'law'], prompts: { kingdom: '选择国家', law: '选择王位继承法' } }),
-      instigateRebellion: T('挑唆叛乱', 'fire', { needs: ['city'], prompts: { city: '选择举旗的城市' } }),
-      alliance: T('缔结同盟', 'handshake', { needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择第一国', kingdom2: '选择第二国' } }),
-      sacredAlliance: T('神圣同盟', 'sparkle', { needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择第一国', kingdom2: '选择第二国' } }),
+      setKingdomSuccessionLaw: T('王位继承法', 'law', { directMap: true, needs: ['kingdom', 'law'], prompts: { kingdom: '选择国家', law: '选择王位继承法' }, hint: '点击地图上的国家，再改定继承法。' }),
+      instigateRebellion: T('挑唆叛乱', 'fire', { directMap: true, needs: ['city'], prompts: { city: '选择举旗的非都城市' }, hint: '点击地图上非都城邦，挑动城主两年后举旗自立。' }),
+      whisperWar: T('挑唆战端', 'sword', { directMap: true, twoStep: true, needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择兴兵方（攻方）', kingdom2: '选择被攻方（守方）' }, hint: '先后点击地图上两国疆域，驱虎吞狼挑起战火！' }),
+      alliance: T('缔结同盟', 'handshake', { directMap: true, twoStep: true, needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择第一国', kingdom2: '选择第二国' }, hint: '先后点击地图上两国疆域，令其会盟誓约。' }),
+      sacredAlliance: T('神圣同盟', 'sparkle', { directMap: true, twoStep: true, needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择第一国', kingdom2: '选择第二国' }, hint: '先后点击地图上两国疆域，立下神圣同盟。' }),
       dissolveAlliance: T('解散同盟', 'dove', { needs: ['alliance'], prompts: { alliance: '选择要解散的同盟' } }),
-      vassal: T('宗藩绑定', 'flag', { needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择宗主国', kingdom2: '选择藩属国' } }),
+      vassal: T('宗藩绑定', 'flag', { directMap: true, twoStep: true, needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择宗主国', kingdom2: '选择藩属国' }, hint: '先点宗主国，再点藩属国。' }),
       releaseVassal: T('解除宗藩', 'flag', { needs: ['vassalKingdom'], prompts: { vassalKingdom: '选择要解除的藩属' } }),
-      enfeoff: T('裂土分封', 'crown', { needs: ['city'], prompts: { city: '选择要分封出去的城市（不可为都城）' } }),
-      forcePeace: T('和平之约', 'dove', { needs: ['war'], prompts: { war: '选择要终结的战争' } }),
-      ceasefire: T('停火之约', 'hourglass', { needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择一国', kingdom2: '选择另一国' } }),
-      coup: T('宫廷政变', 'swapCrown', { needs: ['kingdom'], prompts: { kingdom: '选择发生政变的国家' } }),
-      personalUnion: T('共主联邦', 'ring', { needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择主导国（强国）', kingdom2: '选择并入国（弱国）' } }),
-      reintegrate: T('迎还王统', 'ring', { needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择宗主国', kingdom2: '选择迎还之国' } }),
-      commandArmy: T('指挥军队', 'sword', { needs: ['army', 'city'], prompts: { army: '选择军队', city: '选择目标城市（敌城则进军，己城则回防）' } }),
-      setArmyFormation: T('军队变阵', 'shield', { needs: ['army', 'formation'], prompts: { army: '选择军队', formation: '选择阵型' } }),
-      renameKingdom: T('文明改号', 'edit', { needs: ['kingdom', 'text'], prompts: { kingdom: '选择要改号的国家' }, promptTitle: '输入新的国号', promptPlaceholder: '国号（最多 8 字）' }),
-      renameCity: T('城池更名', 'edit', { needs: ['city', 'text'], prompts: { city: '选择要更名的城市' }, promptTitle: '输入新的城名', promptPlaceholder: '城名（最多 8 字）' }),
+      enfeoff: T('裂土分封', 'crown', { directMap: true, needs: ['city'], prompts: { city: '选择要分封出去的非都城市' }, hint: '点击地图上的非都城市，裂土封疆建藩国。' }),
+      forcePeace: T('和平之约', 'dove', { directMap: true, needs: ['war'], prompts: { war: '选择要终结的战争' }, hint: '点地图战争徽记或下方选名单，降下神谕息兵。' }),
+      ceasefire: T('停火之约', 'hourglass', { directMap: true, twoStep: true, needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择一国', kingdom2: '选择另一国' }, hint: '先后点击地图上两国疆域，勒令停战五年。' }),
+      coup: T('宫廷政变', 'swapCrown', { directMap: true, needs: ['kingdom'], prompts: { kingdom: '选择发生政变的国家' }, hint: '点击地图上的多城王国，引动政变易主。' }),
+      personalUnion: T('共主联邦', 'ring', { directMap: true, twoStep: true, needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择主导国（强国）', kingdom2: '选择并入国（弱国）' }, hint: '先点主导国，再点同宗并入国。' }),
+      reintegrate: T('迎还王统', 'ring', { directMap: true, twoStep: true, needs: ['kingdom', 'kingdom2'], prompts: { kingdom: '选择宗主国', kingdom2: '选择迎还之国' }, hint: '先点宗主国，再点迎还之国。' }),
+      commandArmy: T('指挥军队', 'sword', { directMap: true, twoStep: true, needs: ['army', 'city'], prompts: { army: '选择征军', city: '选择目标城市（敌城攻取/己城回防）' }, hint: '先点地图上的征军军阵，再点击目标城市。' }),
+      setArmyFormation: T('军队变阵', 'shield', { directMap: true, needs: ['army', 'formation'], prompts: { army: '选择征军', formation: '选择阵型' }, hint: '点击地图上的征军军阵，或从名单择选变阵。' }),
+      renameKingdom: T('文明改号', 'edit', { directMap: true, needs: ['kingdom', 'text'], prompts: { kingdom: '选择要改号的国家' }, promptTitle: '输入新的国号', promptPlaceholder: '国号（最多 8 字）', hint: '点击地图上的国家疆域，改定新国号。' }),
+      renameCity: T('城池更名', 'edit', { directMap: true, needs: ['city', 'text'], prompts: { city: '选择要更名的城市' }, promptTitle: '输入新的城名', promptPlaceholder: '城名（最多 8 字）', hint: '点击地图上的城市，赐予新名。' }),
       renameClan: T('家族改号', 'edit', { needs: ['clan', 'text'], prompts: { clan: '选择要改号的家族' }, promptTitle: '输入新的家族名', promptPlaceholder: '家族名（最多 16 字）' }),
       renamePerson: T('赐名', 'edit', { needs: ['person', 'text'], prompts: { person: '选择要赐名的人物' }, promptTitle: '输入新名字', promptPlaceholder: '例如：赵诚明' }),
       setPersonTitle: T('赐号', 'scroll', { needs: ['person', 'text'], prompts: { person: '选择要赐号的人物' }, promptTitle: '输入尊号 / 头衔', promptPlaceholder: '例如：忠武侯' }),
-      setKingdomStage: T('文明升降', 'crown', { needs: ['kingdom', 'stage'], prompts: { kingdom: '选择国家', stage: '选择文明阶段' } }),
-      setKingdomColor: T('文明改色', 'globe', { needs: ['kingdom', 'color'], prompts: { kingdom: '选择国家', color: '选择国家颜色' } }),
+      setKingdomStage: T('文明升降', 'crown', { directMap: true, needs: ['kingdom', 'stage'], prompts: { kingdom: '选择国家', stage: '选择文明阶段' }, hint: '点击地图上的国家，升降其文明阶段。' }),
+      setKingdomColor: T('文明改色', 'globe', { directMap: true, needs: ['kingdom', 'color'], prompts: { kingdom: '选择国家', color: '选择国家颜色' }, hint: '点击地图上的国家，改换国色。' }),
       pickKingdom: T('文明实体', 'globe', { needs: ['kingdom'], prompts: { kingdom: '选择要查看的文明' } }),
     };
   }
@@ -663,7 +782,8 @@ export class App {
     let needs = def.needs ? [...def.needs] : [];
     const data = {};
     let prefillSummary = '';
-    if (opts.prefillKind && opts.prefillId != null) {
+    const hasPrefill = !!(opts.prefillKind && opts.prefillId != null);
+    if (hasPrefill) {
       let kind = opts.prefillKind;
       let id = Number(opts.prefillId);
       if ((toolId === 'blessHarvest' || toolId === 'blessPeace') && kind === 'kingdom') {
@@ -682,11 +802,18 @@ export class App {
     const tool = {
       id: toolId, name: def.name, icon: def.icon,
       tile: !!def.tile, tapOnly: !!def.tapOnly, brush: !!def.brush,
+      brushRadius: 1,
+      directMap: !!def.directMap && !opts.forcePicker,
+      twoStep: !!def.twoStep,
+      stepA: null,
+      fromSheet: hasPrefill && !!this.ui.tab,
       count: def.count || 36, hint: def.hint || '',
       data, needs, prefillSummary, creation: !!opts.creation,
     };
     if (opts.creation) tool.hint = def.creationHint || def.hint;
-    // 若没有待选槽位且是直达工具，立即应用
+    if (hasPrefill && needs.length === 1 && tool.twoStep && opts.prefillKind) {
+      tool.stepA = { kind: opts.prefillKind === 'city' && needs[0] === 'kingdom' ? 'city' : opts.prefillKind, id: Number(opts.prefillId) };
+    }
     this.ui.tool = tool;
     this.ui.sheet = null;
     this.ui.stack = [];
@@ -718,31 +845,15 @@ export class App {
         });
         return;
       }
-      const items = this.buildPickerItems(slot, tool);
-      if (!items.length) {
-        this.toast(this.toolEmptyMessage(slot));
-        this.cancelTool();
+      // 地图直点模式：不先弹遮屏名单，保持地图开放等待点击（也可点「选名单」切换到列表）
+      const canMapTarget = tool.directMap && ['city', 'kingdom', 'kingdom2', 'army', 'war'].includes(slot);
+      if (canMapTarget) {
+        this.ui.sheet = null;
+        this.picker = null;
+        this.renderAll();
         return;
       }
-      const slotPrompt = (def.prompts && def.prompts[slot]) || this._slotPrompt(slot);
-      this.picker = {
-        title: slotPrompt,
-        prompt: '点击选择目标',
-        items,
-        query: '',
-        onPick: (item) => {
-          if (!this.ui.tool) return;
-          this.ui.tool.data[slot] = item.id;
-          this.ui.tool.prefillSummary = this._describeSlot(slot, item.id);
-          this.ui.tool.needs.shift();
-          this.picker = null;
-          this.ui.sheet = null;
-          this.advanceTool();
-        },
-      };
-      this.ui.sheet = { kind: 'picker' };
-      this.renderSheetRoot();
-      this.renderToolBar();
+      this.openToolPicker();
       return;
     }
     if (def.tile) {
@@ -752,6 +863,39 @@ export class App {
       return;
     }
     this.applyToolTarget(tool);
+  }
+
+  openToolPicker() {
+    const tool = this.ui.tool;
+    if (!tool || !tool.needs.length) return;
+    const def = this.TOOLS[tool.id];
+    const slot = tool.needs[0];
+    const items = this.buildPickerItems(slot, tool);
+    if (!items.length) {
+      this.toast(this.toolEmptyMessage(slot));
+      this.cancelTool();
+      return;
+    }
+    const slotPrompt = (def.prompts && def.prompts[slot]) || this._slotPrompt(slot);
+    this.picker = {
+      title: slotPrompt,
+      prompt: '点击选择目标',
+      items,
+      query: '',
+      onPick: (item) => {
+        if (!this.ui.tool) return;
+        this.ui.tool.data[slot] = item.id;
+        this.ui.tool.prefillSummary = this._describeSlot(slot, item.id);
+        this.ui.tool.needs.shift();
+        this.picker = null;
+        this.ui.sheet = null;
+        sfx.play('tap');
+        this.advanceTool();
+      },
+    };
+    this.ui.sheet = { kind: 'picker' };
+    this.renderSheetRoot();
+    this.renderToolBar();
   }
 
   toolEmptyMessage(slot) {
@@ -810,7 +954,14 @@ export class App {
       });
     }
     if (slot === 'city') {
-      return w.cities.filter((c) => c.alive).map((c) => {
+      let pool = w.cities.filter((c) => c.alive);
+      if (['instigateRebellion', 'enfeoff'].includes(tool.id)) {
+        pool = pool.filter((c) => {
+          const k = w.getKingdom(c.kingdomId);
+          return k && k.alive && k.capitalCityId !== c.id && (k.cities?.length || 0) >= 2;
+        });
+      }
+      return pool.map((c) => {
         const k = w.getKingdom(c.kingdomId);
         return { id: c.id, label: `${c.id === k?.capitalCityId ? '★ ' : ''}${c.name}`, color: k?.color || '#888', sub: `${k?.name || ''} · ${c.pop || 0}人` };
       }).sort((a, b) => a.label.localeCompare(b.label));
@@ -888,9 +1039,64 @@ export class App {
 
   _paintTileFromEvent(tile) {
     const tool = this.ui.tool;
-    if (!tool || !tool.tile) return;
-    if (tile < 0) return;
-    this.applyTileTool(tool, tile);
+    if (!tool || !tool.tile || tile < 0) return;
+    const w = this.world;
+    // 对直接涂画领土画笔：若未锁定城市/国家，尝试按落笔处领土自动识别目标
+    if (tool.brush && tool.needs?.length) {
+      const owner = w.map.owner[tile];
+      if (owner !== -1) {
+        const c = w.getCity(owner);
+        if (c && c.alive) {
+          if (tool.needs[0] === 'city') {
+            tool.data.city = c.id;
+            tool.needs.shift();
+            tool.prefillSummary = `城市：${c.name}`;
+            this.renderToolBar();
+          } else if (tool.needs[0] === 'kingdom') {
+            const k = w.getKingdom(c.kingdomId);
+            if (k && k.alive) {
+              tool.data.kingdom = k.id;
+              tool.needs.shift();
+              tool.prefillSummary = `国家：${k.name}`;
+              this.renderToolBar();
+            }
+          }
+        }
+      }
+      if (tool.needs?.length) {
+        this.toast('请先点击一座已有城邦的领土作为范围起点');
+        return;
+      }
+    }
+    const r = tool.brush ? Math.max(1, tool.brushRadius || 1) : 1;
+    let paintedAny = false;
+    if (r <= 1) {
+      paintedAny = this.applyTileTool(tool, tile);
+    } else {
+      const cx = tile % w.width;
+      const cy = Math.floor(tile / w.width);
+      const rad = r - 0.5;
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (dx * dx + dy * dy > rad * rad) continue;
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= w.width || ny >= w.height) continue;
+          if (this.applyTileTool(tool, ny * w.width + nx)) paintedAny = true;
+        }
+      }
+    }
+    if (paintedAny) {
+      const wx = (tile % w.width) + 0.5;
+      const wy = Math.floor(tile / w.width) + 0.5;
+      if (tool.id === 'spawnPeople' || tool.id === 'foundCity' || tool.id === 'colonize') {
+        this.renderer.triggerFx('spawn', wx, wy, '#ffe08a');
+        sfx.play('spawn');
+      } else {
+        this.renderer.triggerFx('cast', wx, wy, '#a8e6a0');
+        sfx.play('tap');
+      }
+    }
   }
 
   applyTileTool(tool, tile) {
@@ -1087,6 +1293,12 @@ export class App {
           msg = ok ? '停火五年之约已定' : '操作失败';
           break;
         }
+        case 'whisperWar': {
+          const war = G.godWhisperWar(w, d.kingdom, d.kingdom2);
+          ok = !!war;
+          msg = ok ? `战端既启！「${war.name}」` : '挑衅未成（需两国皆存且非同国）';
+          break;
+        }
         case 'coup': {
           const k = w.getKingdom(d.kingdom);
           const res = k ? G.godCoup(w, k) : null;
@@ -1170,7 +1382,35 @@ export class App {
       msg = '操作失败';
     }
     if (!ok && !msg) msg = '操作未成功';
-    this.endTool(true);
+    if (ok) {
+      const fxTarget = d.city ? w.getCity(d.city) : (d.kingdom ? w.getCity(w.getKingdom(d.kingdom)?.capitalCityId) : null);
+      if (fxTarget) {
+        const wx = (fxTarget.center % w.width) + 0.5;
+        const wy = Math.floor(fxTarget.center / w.width) + 0.5;
+        const isHostile = ['whisperWar', 'instigateRebellion', 'coup'].includes(tool.id);
+        this.renderer.triggerFx(isHostile ? 'shock' : 'bless', wx, wy, isHostile ? '#e65a48' : '#ffe08a');
+        sfx.play(isHostile ? 'war' : tool.id.includes('alliance') || tool.id.includes('Peace') || tool.id === 'ceasefire' ? 'peace' : 'bless');
+      } else {
+        sfx.play(ok ? 'bless' : 'cancel');
+      }
+    } else {
+      sfx.play('cancel');
+    }
+    const stayArmed = tool.directMap && !tool.fromSheet && !['assignKing', 'assignLord', 'designateHeir', 'setRoyalClan', 'createClan', 'addToClan', 'setClanSuccessionLaw', 'setKingdomSuccessionLaw', 'setKingdomStage', 'setKingdomColor', 'renameKingdom', 'renameCity', 'renameClan', 'renamePerson', 'setPersonTitle', 'setArmyFormation'].includes(tool.id);
+    if (stayArmed) {
+      const def = this.TOOLS[tool.id];
+      tool.data = {};
+      tool.needs = def?.needs ? [...def.needs] : [];
+      tool.stepA = null;
+      tool.prefillSummary = '';
+      this.picker = null;
+      this.modal = null;
+      this.modalRoot.innerHTML = '';
+      this.ui.sheet = null;
+      this.renderAll();
+    } else {
+      this.endTool(true);
+    }
     if (msg) this.toast(msg);
   }
 
@@ -1256,9 +1496,18 @@ export class App {
         this._paintPreviews();
         break;
       case 'start-generate':
-        this.startGenerate();
+        sfx.play('tap');
+        this.startGenerate(false);
+        break;
+      case 'start-quick-evolve':
+        sfx.play('tap');
+        this.startGenerate(true);
+        break;
+      case 'auto-seed-evolution':
+        this.autoSeedEvolution();
         break;
       case 'start-open-saves':
+        sfx.play('tap');
         this.openStartSaves();
         break;
       case 'start-load-save':
@@ -1267,23 +1516,77 @@ export class App {
         this.loadSlot(ds.id);
         break;
 
-      // —— 顶栏/导航 ——
+      // —— 顶栏/底栏游戏工具坞 ——
+      case 'dock-cat':
+        sfx.play('tab');
+        this.ui.dockCat = ds.cat;
+        if (this.dockEl) this.dockEl.innerHTML = renderDock(this);
+        break;
+      case 'tool-inspect':
+        sfx.play('tap');
+        this.ui.tool = null;
+        this.picker = null;
+        this.ui.sheet = null;
+        this.ui.tab = null;
+        this.renderAll();
+        break;
+      case 'tool-slot':
+        sfx.play('tap');
+        if (this.ui.tool?.id === ds.tool) this.cancelTool();
+        else this.startTool(ds.tool);
+        break;
+      case 'open-shiji-tab':
+        sfx.play('tap');
+        this.ui.tool = null;
+        this.ui.tab = 'shiji';
+        this.ui.shijiTab = ds.subtab || 'chronicle';
+        this.ui.sheet = { kind: 'shiji' };
+        this.ui.stack = [];
+        this.renderAll();
+        break;
+      case 'toggle-sfx':
+        sfx.toggleMute();
+        this.topbarEl.innerHTML = renderTopbar(this);
+        this.toast(sfx.isMuted() ? '音效已静音' : '音效已开启');
+        break;
+      case 'zoom-in':
+        sfx.play('tap');
+        this.renderer.camera.zoomAt(this.renderer.camera.vw / 2, this.renderer.camera.vh / 2, 1.45);
+        break;
+      case 'zoom-out':
+        sfx.play('tap');
+        this.renderer.camera.zoomAt(this.renderer.camera.vw / 2, this.renderer.camera.vh / 2, 1 / 1.45);
+        break;
+      case 'zoom-fit':
+        sfx.play('tap');
+        this.renderer.camera.fitAll(10);
+        break;
+      case 'locate':
+        sfx.play('tap');
+        this.locateEntity(ds.kind, Number(ds.id));
+        break;
       case 'open-tab':
+        sfx.play('tap');
+        this.ui.tool = null;
         this.openTab(ds.tab);
         break;
       case 'toggle-wake':
+        sfx.play('tap');
         this.toggleWakeLock();
         break;
       case 'map-mode':
+        sfx.play('tab');
         this.ui.mapMode = ds.mode;
         this.topbarEl.innerHTML = renderTopbar(this);
         break;
       case 'speed-set':
+        sfx.play('tap');
         this.ui.speed = Number(ds.speed) || 1;
         this.ui.paused = false;
         this.topbarEl.innerHTML = renderTopbar(this);
         break;
       case 'toggle-pause':
+        sfx.play('tap');
         this.ui.paused = !this.ui.paused;
         this.topbarEl.innerHTML = renderTopbar(this);
         break;
@@ -1388,7 +1691,45 @@ export class App {
       case 'tool-count': {
         if (!this.ui.tool) break;
         this.ui.tool.count = Number(ds.count) || 36;
+        sfx.play('tap');
         this.renderToolBar();
+        break;
+      }
+      case 'tool-brush': {
+        if (!this.ui.tool) break;
+        this.ui.tool.brushRadius = Number(ds.brush) || 1;
+        sfx.play('tap');
+        this.renderToolBar();
+        break;
+      }
+      case 'tool-picker': {
+        sfx.play('tap');
+        this.openToolPicker();
+        break;
+      }
+      case 'plot-intervene': {
+        const res = G.godPlotIntervene(w, Number(ds.plot), ds.mode);
+        if (res) {
+          sfx.play(ds.mode === 'finish' ? 'war' : 'peace');
+          this.toast(ds.mode === 'finish' ? '天意助澜，谋划即刻蓄满发动' : '天意止谋，密谋已悄然瓦解');
+          this.closeSheet();
+        } else {
+          this.toast('谋划已不可干预');
+        }
+        break;
+      }
+      case 'open-banner-target': {
+        const ev = this._currentBannerEvent;
+        if (this.eventBannerEl) this.eventBannerEl.classList.remove('show');
+        this._bannerActive = false;
+        if (ev?.refs?.warId) { this.openEntity('war', ev.refs.warId); break; }
+        if (ev?.refs?.cityId) { this.locateEntity('city', ev.refs.cityId); this.openEntity('city', ev.refs.cityId); break; }
+        if (ev?.refs?.kingdomId) { this.locateEntity('kingdom', ev.refs.kingdomId); this.openEntity('kingdom', ev.refs.kingdomId); break; }
+        this.ui.shijiTab = 'chronicle';
+        this.ui.tab = 'shiji';
+        this.ui.sheet = { kind: 'shiji' };
+        this.ui.stack = [];
+        this.renderAll();
         break;
       }
       case 'tool-cancel':
@@ -1615,7 +1956,13 @@ export class App {
     const pos = this._canvasPos(e);
     if (!this.pointers.has(e.pointerId)) {
       if (e.pointerType === 'mouse' && !this.pointers.size) {
-        this.ui.pointerWorld = this.renderer.camera.screenToWorld(pos.x, pos.y);
+        const wpos = this.renderer.camera.screenToWorld(pos.x, pos.y);
+        this.ui.pointerWorld = wpos;
+        const nowMs = performance.now();
+        if (this.hoverTipEl && nowMs - this._hoverLast > 55) {
+          this._hoverLast = nowMs;
+          this._updateHoverTip(pos.x, pos.y, wpos);
+        }
       }
       return;
     }
@@ -1682,11 +2029,207 @@ export class App {
     }
   }
 
+  _updateHoverTip(sx, sy, wpos) {
+    const el = this.hoverTipEl;
+    if (!el || !this.world) return;
+    const hit = this.renderer.hitTest(sx, sy, this.ui.mapMode);
+    let txt = '';
+    const w = this.world;
+    if (hit) {
+      if (hit.kind === 'city') {
+        const c = w.getCity(hit.id);
+        const k = c ? w.getKingdom(c.kingdomId) : null;
+        if (c) {
+          const tag = c.captureTicks > 0 ? ` · 占领 ${Math.round(c.captureTicks)}%` : '';
+          txt = `${k ? k.name + ' · ' : ''}${c.name} · ${c.pop || 0}人${tag}`;
+        }
+      } else if (hit.kind === 'kingdom') {
+        const k = w.getKingdom(hit.id);
+        if (k) txt = `${k.name}（${STAGE_DEFS[k.stage]?.name || ''}）· ${k.cities?.length || 0}城 ${kingdomPop(w, k)}人`;
+      } else if (hit.kind === 'clan') {
+        const cl = w.getClan(hit.id);
+        if (cl) txt = `家族 ${cl.name} · ${cl.members?.length || 0}人`;
+      } else if (hit.kind === 'alliance') {
+        const al = w.getAlliance?.(hit.id);
+        if (al) txt = `同盟「${al.name}」· ${al.members?.length || 0}国`;
+      } else if (hit.kind === 'army') {
+        const a = w.getArmy(hit.id);
+        if (a) txt = `${armyDisplayName(w, a)} · ${a.units.length}人`;
+      } else if (hit.kind === 'battle') {
+        const b = (w.battles || []).find((x) => x.id === hit.id);
+        if (b) txt = `${b.sides?.[0]?.kingdomName || '?'} vs ${b.sides?.[1]?.kingdomName || '?'}（交战中）`;
+      } else if (hit.kind === 'plot') {
+        const p = w.plotById?.get(hit.id) || (w.plots || []).find((x) => x.id === hit.id);
+        if (p) {
+          const ik = w.getKingdom(p.initiatorKingdomId);
+          txt = `${ik ? ik.name + ' · ' : ''}${plotTitle(p.type)}（${Math.round(plotProgress(w, p) * 100)}%）`;
+        } else {
+          txt = '当世密谋（点击查看或干预）';
+        }
+      } else if (hit.kind === 'war') {
+        const wa = w.getWar(hit.id);
+        if (wa) txt = `${wa.name}（点击观战报）`;
+      }
+      if (txt && this.ui.tool && !this.ui.tool.creation && this.ui.tool.directMap && this.ui.tool.needs?.length) {
+        txt = `${this.ui.tool.name} → ${txt}`;
+      }
+    }
+    if (txt) {
+      if (this._hoverText !== txt) { el.textContent = txt; this._hoverText = txt; }
+      el.classList.remove('hidden');
+    } else if (this._hoverText) {
+      el.classList.add('hidden');
+      this._hoverText = '';
+    }
+  }
+
+  locateEntity(kind, id) {
+    const w = this.world;
+    if (!w) return;
+    let wx = null, wy = null;
+    if (kind === 'city') {
+      const c = w.getCity(id);
+      if (c) { wx = (c.center % w.width) + 0.5; wy = Math.floor(c.center / w.width) + 0.5; }
+    } else if (kind === 'kingdom') {
+      const k = w.getKingdom(id);
+      const c = k ? w.getCity(k.capitalCityId || k.cities?.[0]) : null;
+      if (c) { wx = (c.center % w.width) + 0.5; wy = Math.floor(c.center / w.width) + 0.5; }
+    } else if (kind === 'person') {
+      const p = w.getPerson(id);
+      if (p) {
+        const c = w.getCity(p.cityId);
+        if (p.armyId) {
+          const a = w.getArmy(p.armyId);
+          if (a && a.alive) { wx = a.x; wy = a.y; }
+        }
+        if (wx == null && c) { wx = (c.center % w.width) + 0.5; wy = Math.floor(c.center / w.width) + 0.5; }
+      }
+    } else if (kind === 'army') {
+      const a = w.getArmy(id);
+      if (a) { wx = a.x; wy = a.y; }
+    } else if (kind === 'clan') {
+      const cl = w.getClan(id);
+      const c = cl ? w.getCity(cl.originCityId) : null;
+      if (c && c.alive) { wx = (c.center % w.width) + 0.5; wy = Math.floor(c.center / w.width) + 0.5; }
+    } else if (kind === 'alliance') {
+      const al = w.getAlliance ? w.getAlliance(id) : null;
+      const firstK = al ? w.getKingdom(al.members?.find((mid) => w.getKingdom(mid)?.alive)) : null;
+      const c = firstK ? w.getCity(firstK.capitalCityId || firstK.cities?.[0]) : null;
+      if (c) { wx = (c.center % w.width) + 0.5; wy = Math.floor(c.center / w.width) + 0.5; }
+    } else if (kind === 'war') {
+      const wa = w.getWar(id);
+      const k = wa ? w.getKingdom(wa.mainDefenderId ?? wa.defenders?.[0] ?? wa.attackers?.[0]) : null;
+      const c = k ? w.getCity(k.capitalCityId || k.cities?.[0]) : null;
+      if (c) { wx = (c.center % w.width) + 0.5; wy = Math.floor(c.center / w.width) + 0.5; }
+    }
+    if (wx != null && wy != null) {
+      this.ui.selection = { kind, id };
+      const targetScale = Math.max(this.renderer.camera.scale, 6.2);
+      // 桌面端右侧窗体停靠时，镜头目标右偏半窗宽，使目标恰好落入左侧可视主地图中央
+      const rightPanel = (window.innerWidth >= 860 && this.ui.sheet) ? 225 / targetScale : 0;
+      const bottomPanel = (window.innerWidth < 860 && this.ui.sheet) ? 160 / targetScale : 0;
+      this.renderer.camera.flyTo(wx + rightPanel, wy + bottomPanel, targetScale);
+      this.renderer.triggerFx('cast', wx, wy, '#ffe08a');
+    }
+  }
+
+  _handleDirectMapTool(sx, sy) {
+    const tool = this.ui.tool;
+    const w = this.world;
+    if (!tool || !w || !tool.needs?.length) return false;
+    const slot = tool.needs[0];
+    const cam = this.renderer.camera;
+    const wpos = cam.screenToWorld(sx, sy);
+    const tile = this._tileAtWorld(wpos);
+    const hit = this.renderer.hitTest(sx, sy, this.ui.mapMode);
+    let resolvedCity = null;
+    let resolvedKingdom = null;
+    if (hit?.kind === 'city') resolvedCity = w.getCity(hit.id);
+    else if (hit?.kind === 'kingdom') resolvedKingdom = w.getKingdom(hit.id);
+    if (!resolvedCity && tile >= 0 && w.map.owner[tile] !== -1) {
+      resolvedCity = w.getCity(w.map.owner[tile]);
+    }
+    if (resolvedCity && !resolvedKingdom) resolvedKingdom = w.getKingdom(resolvedCity.kingdomId);
+
+    if (slot === 'city') {
+      if (!resolvedCity || !resolvedCity.alive) { this.toast('请点击地图上的一座城市'); return true; }
+      if (['instigateRebellion', 'enfeoff'].includes(tool.id)) {
+        const k = w.getKingdom(resolvedCity.kingdomId);
+        if (!k || k.capitalCityId === resolvedCity.id || (k.cities?.length || 0) < 2) {
+          this.toast('请选择非都城的多城属邑');
+          return true;
+        }
+      }
+      tool.data.city = resolvedCity.id;
+      tool.prefillSummary = `城市：${resolvedCity.name}`;
+      if (tool.twoStep) tool.stepA = { kind: 'city', id: resolvedCity.id };
+      tool.needs.shift();
+      sfx.play('tap');
+      this.advanceTool();
+      return true;
+    }
+    if (slot === 'kingdom' || slot === 'kingdom2') {
+      if (!resolvedKingdom || !resolvedKingdom.alive) { this.toast('请点击地图上的一个国家疆域'); return true; }
+      if (slot === 'kingdom2' && tool.data.kingdom === resolvedKingdom.id) {
+        tool.stepA = null;
+        tool.data = {};
+        tool.needs = [...(this.TOOLS[tool.id]?.needs || [])];
+        tool.prefillSummary = '';
+        sfx.play('cancel');
+        this.toast('已取消起点选择');
+        this.renderToolBar();
+        return true;
+      }
+      tool.data[slot] = resolvedKingdom.id;
+      tool.prefillSummary = `国家：${resolvedKingdom.name}`;
+      if (slot === 'kingdom' && tool.twoStep) tool.stepA = { kind: 'kingdom', id: resolvedKingdom.id };
+      tool.needs.shift();
+      sfx.play('tap');
+      this.advanceTool();
+      return true;
+    }
+    if (slot === 'army') {
+      if (hit?.kind !== 'army') { this.toast('请直接点击地图上的征军军阵（或点下方选名单）'); return true; }
+      const army = w.getArmy(hit.id);
+      if (!army || !army.alive || army.kind !== 'field') return true;
+      tool.data.army = army.id;
+      tool.prefillSummary = `军队：${armyDisplayName(w, army)}`;
+      if (tool.twoStep) tool.stepA = { kind: 'army', id: army.id };
+      tool.needs.shift();
+      sfx.play('tap');
+      this.advanceTool();
+      return true;
+    }
+    if (slot === 'war') {
+      if (hit?.kind === 'war') {
+        tool.data.war = hit.id;
+        tool.needs.shift();
+        this.advanceTool();
+        return true;
+      }
+      if (resolvedKingdom) {
+        const war = w.wars.find((wa) => wa.active && (wa.attackers.includes(resolvedKingdom.id) || wa.defenders.includes(resolvedKingdom.id)));
+        if (war) {
+          tool.data.war = war.id;
+          tool.needs.shift();
+          this.advanceTool();
+          return true;
+        }
+      }
+      this.toast('请点击交战国疆域或战争双剑标记');
+      return true;
+    }
+    return false;
+  }
+
   _handleTap(sx, sy) {
     const w = this.world;
     if (!w) return;
     const cam = this.renderer.camera;
     const tool = this.ui.tool;
+    if (tool && tool.needs?.length && tool.directMap && this._handleDirectMapTool(sx, sy)) {
+      return;
+    }
     if (tool?.tile) {
       const wpos = cam.screenToWorld(sx, sy);
       const tile = this._tileAtWorld(wpos);
@@ -1772,25 +2315,33 @@ export class App {
           if (now - this.lastSheetRefresh > 850) this.sheetDirty = true;
         }
       }
-      // 日期文字轻量刷新
+      // 日期文字与迷你概览轻量刷新
       const dateEl = this.topbarEl?.querySelector('#top-date-text');
       if (dateEl) {
-        const txt = `${w.year}年 ${w.month}月 · ${w.seasonName()}`;
-        if (dateEl.textContent !== txt) dateEl.textContent = txt;
-        const dotEl = this.topbarEl.querySelector('.season-dot');
-        if (dotEl) {
-          const cls = `season-dot season-${w.seasonId()}`;
-          if (dotEl.className !== cls) dotEl.className = cls;
+        const txt = `${w.year}年${w.month}月·${w.seasonName()}`;
+        if (dateEl.textContent !== txt) {
+          dateEl.textContent = txt;
+          const dotEl = this.topbarEl.querySelector('.season-dot');
+          if (dotEl) {
+            const cls = `season-dot season-${w.seasonId()}`;
+            if (dotEl.className !== cls) dotEl.className = cls;
+          }
+          const miniEl = this.topbarEl.querySelector('#top-world-mini');
+          if (miniEl) {
+            const o = worldOverview(w);
+            miniEl.innerHTML = `<span>人 <b>${formatPop(o.pop)}</b></span><span>国 <b>${o.kingdoms}</b></span><span>战 <b>${o.warsActive}</b></span>`;
+          }
         }
       }
       const topR = this.topbarEl?.getBoundingClientRect();
-      const navR = this.navEl?.getBoundingClientRect();
+      const dockR = this.dockEl?.getBoundingClientRect();
       const labelTop = topR ? topR.bottom + 4 : 0;
-      let labelBottom = navR ? navR.top - 4 : this.renderer.camera.vh;
+      let labelBottom = dockR && dockR.height > 0 ? dockR.top - 4 : this.renderer.camera.vh;
       const sheetEl = this.sheetRoot?.querySelector('.sheet');
       if (sheetEl) {
         const sr = sheetEl.getBoundingClientRect();
-        if (sr.height > 0 && sr.top - 4 > labelTop + 70) labelBottom = Math.min(labelBottom, sr.top - 4);
+        // 仅当底部抽屉占据底部全宽（移动端）时上抬下边界，桌面侧停靠窗口不压缩底部标签
+        if (sr.height > 0 && sr.left < 80 && sr.top - 4 > labelTop + 70) labelBottom = Math.min(labelBottom, sr.top - 4);
       }
       this.renderer.render(now, {
         selection: this.ui.selection,
@@ -1810,6 +2361,7 @@ export class App {
     if (this.modal) return;
     const active = document.activeElement;
     if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
+    if (this.ui.sheet?.kind === 'godbox') return;
     if (this.ui.tool) return;
     if (!this.sheetDirty) return;
     if (now - this.lastSheetRefresh < 600) return;

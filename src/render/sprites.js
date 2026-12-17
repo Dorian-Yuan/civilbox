@@ -1,364 +1,347 @@
-// 程序化建筑/标记精灵（清新扁平像素插画风，按国家色着色并缓存）
-import { hexToRgb, mixHex } from '../data/colors.js';
+// 程序化像素建筑精灵（20x20 网格硬边像素绘风，无糊边矢量曲线，按国家色着色并缓存）
+import { mixHex } from '../data/colors.js';
 
+const GRID = 20;
+const PIX = 2;
+const SIZE = GRID * PIX; // 40x40 crisp integer pixels
 const cache = new Map();
 
 export function getBuildingSprite(type, level = 1, colorHex = '#3F9B6B') {
-  const key = `${type}|${level}|${colorHex}`;
+  const lv = Math.max(1, Math.min(3, level || 1));
+  const key = `${type}|${lv}|${colorHex || '#3F9B6B'}`;
   if (cache.has(key)) return cache.get(key);
-  const S = 44;
   const canvas = document.createElement('canvas');
-  canvas.width = S;
-  canvas.height = S;
+  canvas.width = SIZE;
+  canvas.height = SIZE;
   const ctx = canvas.getContext('2d');
-  drawBuilding(ctx, S, type, Math.max(1, Math.min(3, level)), colorHex);
+  ctx.imageSmoothingEnabled = false;
+  drawBuildingPixels(pxHelper(ctx), type, lv, colorHex || '#3F9B6B');
   cache.set(key, canvas);
   return canvas;
 }
 
-function shade(hex, amt) {
-  return mixHex(hex, amt < 0 ? '#1c2b28' : '#ffffff', Math.abs(amt));
+export function getConstructionSprite(progress = 0.5) {
+  const stage = progress >= 0.65 ? 2 : progress >= 0.3 ? 1 : 0;
+  const key = `construct|${stage}`;
+  if (cache.has(key)) return cache.get(key);
+  const canvas = document.createElement('canvas');
+  canvas.width = SIZE;
+  canvas.height = SIZE;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  const g = pxHelper(ctx);
+  g.shadow(4, 17, 12);
+  // 石基
+  g.r(5, 14, 10, 3, '#9d9584');
+  g.r(5, 16, 10, 1, '#6f6757');
+  // 木脚手架
+  g.r(4, 7, 1, 10, '#8d5b34');
+  g.r(15, 7, 1, 10, '#8d5b34');
+  g.r(3, 10, 14, 1, '#a97447');
+  if (stage >= 1) {
+    g.r(6, 10, 8, 4, '#d9bf8e');
+    g.r(6, 11, 2, 2, '#624830');
+    g.r(3, 7, 14, 1, '#a97447');
+  }
+  if (stage >= 2) {
+    g.r(5, 6, 10, 4, '#b86843');
+    g.r(7, 5, 6, 1, '#d48258');
+  }
+  cache.set(key, canvas);
+  return canvas;
 }
 
-function rr(ctx, x, y, w, h, r) {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.lineTo(x + w - rad, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
-  ctx.lineTo(x + w, y + h - rad);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
-  ctx.lineTo(x + rad, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
-  ctx.lineTo(x, y + rad);
-  ctx.quadraticCurveTo(x, y, x + rad, y);
-  ctx.closePath();
+function pxHelper(ctx) {
+  const r = (x, y, w, h, c) => {
+    ctx.fillStyle = c;
+    ctx.fillRect(Math.round(x) * PIX, Math.round(y) * PIX, Math.round(w) * PIX, Math.round(h) * PIX);
+  };
+  const p = (x, y, c) => r(x, y, 1, 1, c);
+  const outlineBox = (x, y, w, h, fill, border = '#2b1b10', shadowCol = 'rgba(0,0,0,0.16)') => {
+    r(x - 1, y - 1, w + 2, h + 2, border);
+    r(x, y, w, h, fill);
+    if (h > 2) r(x, y + h - 1, w, 1, shadowCol);
+  };
+  const pitchedRoof = (cx, topY, halfW, height, baseCol) => {
+    const hi = mixHex(baseCol, '#fff4dc', 0.25);
+    const lo = mixHex(baseCol, '#1d120a', 0.28);
+    for (let row = 0; row < height; row++) {
+      const w = Math.max(2, Math.round((row + 1) / height * halfW * 2));
+      const x0 = Math.round(cx - w / 2);
+      const y0 = topY + row;
+      r(x0 - 1, y0, w + 2, 1, '#26170d');
+      r(x0, y0, w, 1, baseCol);
+      const half = Math.max(1, Math.floor(w / 2));
+      r(x0, y0, half, 1, hi);
+      if (row === height - 1) r(x0, y0, w, 1, lo);
+    }
+  };
+  const shadow = (x, y, w) => r(x, y, w, 2, 'rgba(20,14,8,0.28)');
+  const banner = (x, y, h, col) => {
+    r(x, y - h, 1, h + 1, '#4b331f');
+    r(x + 1, y - h, 3, 2, col);
+    r(x + 1, y - h, 1, 1, mixHex(col, '#ffffff', 0.3));
+  };
+  return { r, rect: r, p, outlineBox, pitchedRoof, shadow, banner };
 }
 
-function shadow(ctx, cx, cy, rx, ry) {
-  ctx.fillStyle = 'rgba(18,45,38,0.22)';
-  ctx.beginPath();
-  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-  ctx.fill();
-}
+function drawBuildingPixels(g, type, lv, kColor) {
+  const roofDark = mixHex(kColor, '#1f120b', 0.2);
+  const gold = '#e4af3d';
+  const stone = '#b6aea0';
+  const stoneDark = '#7f786b';
+  const cream = '#f2e6cb';
+  const timber = '#8c5a33';
+  const winWarm = '#ffe18b';
 
-function roof(ctx, cx, y, w, h, color) {
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(cx, y - h);
-  ctx.quadraticCurveTo(cx + w * 0.35, y - h * 0.25, cx + w / 2, y);
-  ctx.lineTo(cx - w / 2, y);
-  ctx.quadraticCurveTo(cx - w * 0.35, y - h * 0.25, cx, y - h);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.22)';
-  ctx.beginPath();
-  ctx.moveTo(cx, y - h);
-  ctx.quadraticCurveTo(cx + w * 0.14, y - h * 0.52, cx + w * 0.24, y - 1);
-  ctx.lineTo(cx, y - 1);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(20,45,38,0.35)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(cx - w / 2, y - 0.5, w, 1.4);
-}
-
-function wall(ctx, x, y, w, h, fill = '#f3ead6', edge = '#d8c9ac') {
-  ctx.fillStyle = fill;
-  rr(ctx, x, y, w, h, 1.6);
-  ctx.fill();
-  ctx.strokeStyle = edge;
-  ctx.lineWidth = 1;
-  rr(ctx, x + 0.5, y + 0.5, w - 1, h - 1, 1.4);
-  ctx.stroke();
-  // 底部阴影
-  ctx.fillStyle = 'rgba(90,75,50,0.12)';
-  ctx.fillRect(x + 1, y + h - 2.2, w - 2, 1.8);
-  // 窗
-  ctx.fillStyle = '#6c5b45';
-  rr(ctx, x + w * 0.2, y + h * 0.34, 3.6, 4.2, 0.8);
-  ctx.fill();
-  ctx.fillStyle = '#ffe6a2';
-  rr(ctx, x + w * 0.2 + 0.6, y + h * 0.34 + 0.6, 2.4, 3, 0.5);
-  ctx.fill();
-}
-
-function flag(ctx, x, y, h, color) {
-  ctx.strokeStyle = '#6f5b44';
-  ctx.lineWidth = 1.2;
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.lineTo(x, y - h);
-  ctx.stroke();
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(x, y - h);
-  ctx.lineTo(x + 6.5, y - h + 2.4);
-  ctx.lineTo(x, y - h + 4.8);
-  ctx.closePath();
-  ctx.fill();
-}
-
-function drawBuilding(ctx, S, type, level, color) {
-  const roofC = color;
-  const roofD = shade(color, -0.25);
-  const roofL = shade(color, 0.25);
-  const cx = S / 2;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
   switch (type) {
     case 'palace': {
-      const w = 26 + level * 3;
-      const h = 12 + level * 2;
-      shadow(ctx, cx, 38, w * 0.55, 3.6);
-      wall(ctx, cx - w / 2, 38 - h, w, h, '#f5edd8');
-      // 殿柱
-      ctx.fillStyle = '#c9a26b';
-      for (let k = 0; k < 4; k++) ctx.fillRect(cx - w / 2 + 3 + k * ((w - 7) / 3), 38 - h + 3, 1.4, h - 4);
-      roof(ctx, cx, 38 - h, w + 8, 9, roofC);
-      if (level >= 2) {
-        wall(ctx, cx - w * 0.3, 38 - h - 9, w * 0.6, 7, '#f7f0dd');
-        roof(ctx, cx, 38 - h - 9, w * 0.72, 7.5, roofC);
+      g.shadow(2, 17, 16);
+      // 基台
+      g.outlineBox(3, 15, 14, 2, stone);
+      g.r(4, 16, 12, 1, stoneDark);
+      // 主体殿墙
+      const bodyW = lv >= 2 ? 12 : 10;
+      const bodyX = 10 - bodyW / 2;
+      g.outlineBox(bodyX, 9, bodyW, 6, cream);
+      // 廊柱与朱门
+      g.r(bodyX + 1, 10, 1, 5, '#8b3228');
+      g.r(bodyX + bodyW - 2, 10, 1, 5, '#8b3228');
+      g.r(9, 12, 2, 3, '#582e18');
+      g.r(bodyX + 3, 10, 1, 2, winWarm);
+      g.r(bodyX + bodyW - 4, 10, 1, 2, winWarm);
+      // 飞檐大屋顶
+      g.pitchedRoof(10, 5, 7 + (lv >= 3 ? 1 : 0), 4, kColor);
+      if (lv >= 2) {
+        g.r(2, 8, 16, 1, gold);
       }
-      if (level >= 3) {
-        wall(ctx, cx - w * 0.18, 38 - h - 17, w * 0.36, 6, '#f7f0dd');
-        roof(ctx, cx, 38 - h - 17, w * 0.48, 6.5, roofL);
+      if (lv >= 3) {
+        g.outlineBox(6, 5, 8, 2, '#d8c298');
+        g.pitchedRoof(10, 2, 5, 3, gold);
       }
-      // 金顶/旗
-      ctx.fillStyle = '#e2b24a';
-      ctx.beginPath();
-      ctx.arc(cx, 38 - h - (level >= 3 ? 23 : level >= 2 ? 16 : 8.5), 1.6, 0, Math.PI * 2);
-      ctx.fill();
-      flag(ctx, cx + w / 2 + 1, 38 - h, 12, roofC);
+      g.banner(15, 7, 5, kColor);
       break;
     }
+
     case 'house': {
-      const w = 15 + level * 3;
-      const h = 9 + level * 2;
-      shadow(ctx, cx, 37.5, w * 0.56, 3);
-      wall(ctx, cx - w / 2, 37 - h, w, h, '#f4ecd9');
-      if (level >= 2) wall(ctx, cx - w / 2 - 6, 37 - h + 3, 7, h - 3, '#f0e6cf');
-      roof(ctx, cx, 37 - h, w + 5, 8.5, roofC);
-      if (level >= 3) {
-        wall(ctx, cx - w * 0.28, 37 - h - 8, w * 0.56, 7, '#f6efdd');
-        roof(ctx, cx, 37 - h - 8, w * 0.7, 7, roofC);
+      g.shadow(4, 16, 12);
+      const hY = lv >= 3 ? 9 : 11;
+      const hH = lv >= 3 ? 6 : 5;
+      g.outlineBox(5, hY, 10, hH, lv >= 3 ? '#ead9b8' : '#efe3c6');
+      g.r(6, hY + 2, 2, 2, winWarm);
+      g.r(11, hY + hH - 3, 2, 3, '#6c4324');
+      if (lv >= 2) g.r(5, hY + 2, 10, 1, timber);
+      const roofC = lv === 1 ? '#b89456' : lv === 2 ? '#a95a3d' : roofDark;
+      g.pitchedRoof(10, hY - 4, 6, 4, roofC);
+      if (lv >= 2) {
+        g.r(13, hY - 5, 2, 3, '#7b6c5e');
+        g.p(13, hY - 6, '#e7ece8');
       }
-      // 门
-      ctx.fillStyle = '#8a6a4a';
-      rr(ctx, cx - 2.2, 37 - h * 0.55, 4.4, h * 0.55, 1.2);
-      ctx.fill();
       break;
     }
+
     case 'farm': {
-      shadow(ctx, cx, 38, 16, 3);
-      // 田块
-      ctx.fillStyle = '#d9c07c';
-      rr(ctx, 5, 22, 34, 15, 4);
-      ctx.fill();
-      ctx.fillStyle = '#7fb35a';
-      for (let r = 0; r < 3; r++) {
-        for (let c = 0; c < 5; c++) {
-          ctx.beginPath();
-          ctx.ellipse(9 + c * 6.4, 25.6 + r * 3.9, 2.2, 1.3, 0.3, 0, Math.PI * 2);
-          ctx.fill();
-        }
+      // 田垄像素阵列
+      g.r(2, 9, 16, 9, '#6e4e2d');
+      for (let row = 10; row <= 16; row += 2) {
+        g.r(3, row, 14, 1, '#583d21');
+        g.r(3, row + 1, 14, 1, lv >= 2 ? '#e2b74a' : '#b8c352');
       }
-      ctx.fillStyle = '#e4c96a';
-      for (let c = 0; c < 4; c++) ctx.fillRect(11 + c * 6.7, 24.6, 1.2, 1.8);
-      // 小谷仓
-      wall(ctx, 28, 12, 9, 8, '#f1e6ca');
-      roof(ctx, 32.5, 12, 11, 6, roofC);
+      g.r(2, 9, 16, 1, '#4b331b');
+      // 右上角农舍或风车
+      g.outlineBox(12, 5, 5, 5, '#e8d7b6');
+      g.pitchedRoof(14, 3, 3, 2, kColor);
+      if (lv >= 2) {
+        // 风车叶片像素十字/X
+        g.p(13, 2, '#fff5db');
+        g.p(16, 2, '#fff5db');
+        g.p(13, 6, '#fff5db');
+        g.p(16, 6, '#fff5db');
+      }
       break;
     }
+
     case 'lumber': {
-      shadow(ctx, cx, 38, 15, 3.2);
+      g.shadow(3, 16, 14);
+      g.outlineBox(4, 10, 8, 6, '#9d6a3e');
+      g.pitchedRoof(8, 7, 5, 3, '#6d4c2f');
       // 原木堆
-      ctx.fillStyle = '#a9784f';
-      for (let k = 0; k < 3; k++) rr(ctx, 6 + (k % 2) * 3, 27 + k * 3.4, 20, 3.2, 1.6), ctx.fill();
-      ctx.fillStyle = '#e0be8d';
-      for (let k = 0; k < 3; k++) { ctx.beginPath(); ctx.arc(7 + (k % 2) * 3, 28.6 + k * 3.4, 1.4, 0, Math.PI * 2); ctx.fill(); }
-      // 棚屋
-      wall(ctx, 24, 18, 14, 11, '#f1e7d1');
-      roof(ctx, 31, 18, 17, 7, roofC);
-      flag(ctx, 38, 22, 9, roofD);
-      break;
-    }
-    case 'quarry': {
-      shadow(ctx, cx, 38, 16, 3.4);
-      ctx.fillStyle = '#9aa39c';
-      ctx.beginPath(); ctx.moveTo(8, 36); ctx.lineTo(15, 20); ctx.lineTo(24, 26); ctx.lineTo(28, 36); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#b5beb6';
-      ctx.beginPath(); ctx.moveTo(15, 20); ctx.lineTo(24, 26); ctx.lineTo(19, 36); ctx.lineTo(12, 36); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#7f8a83';
-      ctx.beginPath(); ctx.moveTo(26, 36); ctx.lineTo(32, 24); ctx.lineTo(39, 36); ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = '#8a6a4a'; ctx.lineWidth = 1.6;
-      ctx.beginPath(); ctx.moveTo(28, 34); ctx.lineTo(28, 14); ctx.lineTo(38, 18); ctx.stroke();
-      break;
-    }
-    case 'mine': {
-      shadow(ctx, cx, 38, 15, 3.2);
-      ctx.fillStyle = '#7d877e';
-      ctx.beginPath(); ctx.moveTo(6, 37); ctx.quadraticCurveTo(20, 6, 38, 37); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#4b5650';
-      ctx.beginPath(); ctx.moveTo(14, 37); ctx.quadraticCurveTo(21, 19, 29, 37); ctx.closePath(); ctx.fill();
-      // 矿车
-      ctx.fillStyle = '#c8a25b';
-      rr(ctx, 26, 30, 10, 6, 1.6); ctx.fill();
-      ctx.fillStyle = '#5a4a38';
-      ctx.beginPath(); ctx.arc(28.5, 37, 1.8, 0, Math.PI * 2); ctx.arc(34, 37, 1.8, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#6fc0e0';
-      ctx.beginPath(); ctx.arc(31, 31, 1.8, 0, Math.PI * 2); ctx.fill();
-      break;
-    }
-    case 'granary': {
-      shadow(ctx, cx, 38, 13, 3.2);
-      ctx.fillStyle = '#efe3c8';
-      rr(ctx, 12, 18, 20, 19, 3); ctx.fill();
-      ctx.strokeStyle = '#d3c2a0'; ctx.lineWidth = 1;
-      for (let k = 1; k < 4; k++) { ctx.beginPath(); ctx.moveTo(12, 18 + k * 4.4); ctx.lineTo(32, 18 + k * 4.4); ctx.stroke(); }
-      ctx.fillStyle = roofC;
-      ctx.beginPath(); ctx.moveTo(22, 8); ctx.lineTo(35, 18); ctx.lineTo(9, 18); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#e2b24a';
-      ctx.beginPath(); ctx.arc(22, 8, 1.7, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#8a6a4a';
-      rr(ctx, 19, 28, 6, 9, 1.2); ctx.fill();
-      break;
-    }
-    case 'market': {
-      shadow(ctx, cx, 38, 16, 3.4);
-      wall(ctx, 7, 24, 30, 12, '#f1e6cc');
-      // 条纹雨棚
-      for (let k = 0; k < 5; k++) {
-        ctx.fillStyle = k % 2 === 0 ? roofC : '#faf4e6';
-        ctx.beginPath();
-        ctx.moveTo(4 + k * 7.2, 24);
-        ctx.lineTo(11.2 + k * 7.2, 17);
-        ctx.lineTo(18.4 + k * 7.2, 24);
-        ctx.closePath();
-        ctx.fill();
+      for (let i = 0; i < 3; i++) {
+        g.r(12, 14 - i * 2, 5, 1, '#684426');
+        g.p(12, 14 - i * 2, '#d2a874');
+        g.p(16, 14 - i * 2, '#d2a874');
       }
-      ctx.fillStyle = '#d29b5a';
-      ctx.fillRect(10, 30, 7, 5);
-      ctx.fillStyle = '#7fb35a';
-      ctx.fillRect(20, 30, 5, 5);
-      ctx.fillStyle = '#e5b64a';
-      ctx.fillRect(27, 30, 6, 5);
+      // 树桩与斧刃
+      g.r(14, 9, 3, 2, '#b98952');
+      g.p(15, 7, '#cfd8de');
+      g.p(15, 8, '#784c27');
       break;
     }
+
+    case 'quarry': {
+      g.shadow(3, 16, 14);
+      g.r(3, 10, 14, 7, '#646b6b');
+      g.r(4, 11, 12, 5, '#474c4c');
+      // 采出石块
+      g.outlineBox(5, 12, 4, 3, stone);
+      g.outlineBox(10, 13, 4, 3, '#c9c2b5');
+      // 木吊架
+      g.r(13, 6, 1, 7, timber);
+      g.r(9, 6, 5, 1, timber);
+      g.r(10, 7, 1, 3, '#dfd3ba');
+      break;
+    }
+
+    case 'mine': {
+      g.shadow(3, 16, 14);
+      // 岩山丘
+      g.pitchedRoof(10, 4, 8, 7, '#667172');
+      g.r(3, 11, 14, 6, '#565e60');
+      // 洞口+木框
+      g.r(7, 10, 6, 6, '#80532e');
+      g.r(8, 11, 4, 5, '#191616');
+      // 铁轨与矿石闪光
+      g.r(9, 16, 2, 2, '#9fa8ad');
+      g.p(6, 13, gold);
+      g.p(14, 12, '#9bc1d1');
+      break;
+    }
+
+    case 'granary': {
+      g.shadow(4, 17, 12);
+      g.outlineBox(6, 8, 8, 8, '#dfc694');
+      g.r(6, 11, 8, 1, '#9c7848');
+      g.r(6, 14, 8, 1, '#9c7848');
+      g.pitchedRoof(10, 4, 5, 4, kColor);
+      if (lv >= 2) {
+        g.outlineBox(13, 10, 4, 6, '#d4b57f');
+        g.pitchedRoof(15, 7, 3, 3, gold);
+      }
+      // 粮袋
+      g.r(4, 14, 2, 2, '#f2dfb3');
+      break;
+    }
+
+    case 'market': {
+      g.shadow(3, 16, 14);
+      g.outlineBox(4, 10, 12, 6, '#e5d4b1');
+      // 红白/国色条纹棚顶
+      for (let x = 3; x <= 16; x++) {
+        g.r(x, 7, 1, 3, (x % 2 === 0) ? kColor : '#f7f0df');
+      }
+      g.r(3, 6, 14, 1, '#2d1c10');
+      g.r(3, 10, 14, 1, '#4b331f');
+      // 摊位货物与金秤
+      g.r(5, 13, 3, 2, '#8b5b34');
+      g.r(10, 13, 3, 2, gold);
+      if (lv >= 2) g.banner(16, 7, 4, gold);
+      break;
+    }
+
     case 'barracks': {
-      shadow(ctx, cx, 38, 16, 3.2);
-      wall(ctx, 7, 20, 30, 16, '#efe2c6');
-      roof(ctx, 22, 20, 35, 8.5, roofD);
-      ctx.fillStyle = '#8a6a4a';
-      rr(ctx, 18.5, 27, 7, 9, 1.4); ctx.fill();
-      // 交叉长矛
-      ctx.strokeStyle = '#7a8791'; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.moveTo(12, 27); ctx.lineTo(17, 15); ctx.moveTo(17, 27); ctx.lineTo(12, 15); ctx.stroke();
-      flag(ctx, 36, 22, 11, roofC);
+      g.shadow(3, 17, 14);
+      g.outlineBox(4, 8, 12, 8, '#8c8376');
+      // 城垛
+      for (let x = 4; x <= 14; x += 3) g.r(x, 6, 2, 2, stone);
+      g.r(8, 12, 4, 4, '#5a361b');
+      // 双盾徽
+      g.r(5, 10, 2, 2, kColor);
+      g.r(13, 10, 2, 2, kColor);
+      g.banner(10, 6, 4, kColor);
       break;
     }
+
     case 'smithy': {
-      shadow(ctx, cx, 38, 15, 3.2);
-      wall(ctx, 8, 20, 26, 16, '#ede0c5');
-      roof(ctx, 21, 20, 31, 8, roofC);
-      // 炉火
-      ctx.fillStyle = '#4c4238';
-      rr(ctx, 23, 25, 7, 10, 1.6); ctx.fill();
-      ctx.fillStyle = '#e8783a';
-      ctx.beginPath(); ctx.arc(26.5, 31, 2.4, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#ffcf5c';
-      ctx.beginPath(); ctx.arc(26.5, 31.6, 1.2, 0, Math.PI * 2); ctx.fill();
+      g.shadow(3, 16, 14);
+      g.outlineBox(4, 9, 10, 7, '#7d756c');
+      g.pitchedRoof(9, 6, 6, 3, '#524b45');
+      // 烟囱与炉火
+      g.r(5, 4, 3, 3, '#4c4640');
+      g.p(6, 2, '#cdd4d0');
+      g.r(6, 13, 3, 3, '#ff6d28');
+      g.p(7, 14, '#ffe57a');
       // 铁砧
-      ctx.fillStyle = '#6c7477';
-      rr(ctx, 10, 31, 9, 2.6, 1); ctx.fill();
-      ctx.fillRect(12.5, 33.4, 4, 3);
-      flag(ctx, 37, 22, 10, roofD);
+      g.r(14, 13, 3, 2, '#3d454d');
+      g.r(15, 15, 1, 2, '#2d3339');
       break;
     }
+
     case 'watchtower': {
-      shadow(ctx, cx, 38.5, 9, 2.8);
-      ctx.fillStyle = '#e9dcc2';
-      ctx.beginPath(); ctx.moveTo(15, 38); ctx.lineTo(17.5, 14); ctx.lineTo(26.5, 14); ctx.lineTo(29, 38); ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = '#c9b895'; ctx.lineWidth = 1; ctx.stroke();
-      ctx.fillStyle = roofC;
-      ctx.beginPath(); ctx.moveTo(22, 5); ctx.lineTo(32, 14); ctx.lineTo(12, 14); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#6c5b45';
-      rr(ctx, 20, 19, 4, 5, 1); ctx.fill();
-      flag(ctx, 22, 5, 8, roofL);
+      g.shadow(5, 17, 10);
+      g.outlineBox(7, 6, 6, 11, stone);
+      g.r(7, 10, 6, 1, stoneDark);
+      g.r(6, 4, 8, 3, stoneDark);
+      g.r(6, 3, 2, 1, stone);
+      g.r(9, 3, 2, 1, stone);
+      g.r(12, 3, 2, 1, stone);
+      // 烽火盆
+      g.r(9, 4, 2, 1, '#ff7d2c');
+      g.banner(14, 6, 5, kColor);
       break;
     }
+
     case 'walls': {
-      shadow(ctx, cx, 38, 17, 2.6);
-      ctx.fillStyle = '#aab4ab';
-      rr(ctx, 4, 24, 36, 13, 2); ctx.fill();
-      ctx.strokeStyle = '#7f8b82'; ctx.lineWidth = 1;
-      for (let k = 0; k < 4; k++) ctx.strokeRect(6 + k * 8.6, 26, 7.4, 9);
-      ctx.fillStyle = '#c3ccc4';
-      for (let k = 0; k < 6; k++) { rr(ctx, 4 + k * 6.4, 20.5, 4.2, 4.6, 0.8); ctx.fill(); }
-      flag(ctx, 36, 23, 11, roofC);
+      g.shadow(2, 16, 16);
+      g.outlineBox(2, 8, 16, 7, '#999286');
+      g.r(2, 11, 16, 1, stoneDark);
+      for (let x = 2; x <= 15; x += 3) g.r(x, 6, 2, 2, stone);
+      g.r(8, 11, 4, 4, '#4c301c');
+      g.banner(4, 6, 4, kColor);
       break;
     }
+
     case 'school': {
-      shadow(ctx, cx, 38, 15, 3.2);
-      wall(ctx, 8, 20, 28, 16, '#f3ecd9');
-      roof(ctx, 22, 20, 33, 8.5, roofC);
-      // 书卷
-      ctx.fillStyle = '#f9f5ea';
-      rr(ctx, 15, 27, 14, 7, 1.4); ctx.fill();
-      ctx.strokeStyle = '#c9b995'; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(22, 27.5); ctx.lineTo(22, 33.5); ctx.stroke();
-      ctx.fillStyle = '#d29b5a';
-      ctx.fillRect(24, 29, 3.5, 0.9);
-      ctx.fillRect(24, 31, 3.5, 0.9);
-      flag(ctx, 37, 23, 10, roofD);
+      g.shadow(3, 17, 14);
+      g.outlineBox(4, 9, 12, 7, '#efe2c3');
+      g.r(5, 10, 1, 6, '#9c3a2b');
+      g.r(14, 10, 1, 6, '#9c3a2b');
+      g.r(8, 11, 4, 2, winWarm);
+      g.pitchedRoof(10, 5, 7, 4, '#366f73');
+      g.r(8, 4, 4, 1, gold);
       break;
     }
+
     case 'healer': {
-      shadow(ctx, cx, 38, 14, 3);
-      wall(ctx, 9, 23, 25, 13, '#f3ede0');
-      roof(ctx, 21.5, 23, 30, 8, roofC);
-      ctx.fillStyle = '#4f9e6b';
-      rr(ctx, 19.5, 26, 4, 9, 1); ctx.fill();
-      rr(ctx, 16.5, 29, 10, 3.4, 1); ctx.fill();
-      ctx.fillStyle = '#8a6a4a';
-      rr(ctx, 11, 30, 4, 6, 1); ctx.fill();
-      flag(ctx, 36, 25, 9, roofD);
+      g.shadow(4, 17, 12);
+      g.outlineBox(5, 9, 10, 7, '#f8f2e4');
+      g.pitchedRoof(10, 5, 6, 4, '#3e7c64');
+      // 翡翠十字符标
+      g.r(9, 11, 2, 4, '#3f966f');
+      g.r(8, 12, 4, 2, '#3f966f');
       break;
     }
+
     case 'temple': {
-      shadow(ctx, cx, 38.5, 15, 3.2);
-      wall(ctx, 11, 25, 22, 12, '#f4e7cf');
-      roof(ctx, 22, 25, 30, 8, roofC);
-      wall(ctx, 15, 15, 14, 9, '#f4e7cf');
-      roof(ctx, 22, 15, 22, 8.5, roofC);
-      roof(ctx, 22, 8, 14, 6.5, roofL);
-      ctx.fillStyle = '#e2b24a';
-      ctx.beginPath(); ctx.arc(22, 5.5, 1.8, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#8a6a4a';
-      rr(ctx, 19.5, 30, 5, 7, 1.2); ctx.fill();
+      g.shadow(3, 17, 14);
+      g.outlineBox(4, 14, 12, 3, stone);
+      g.outlineBox(6, 9, 8, 5, '#e8cda0');
+      g.r(9, 11, 2, 3, '#61341a');
+      g.pitchedRoof(10, 6, 6, 3, '#b8762c');
+      g.pitchedRoof(10, 3, 4, 3, gold);
+      g.r(9, 1, 2, 2, gold);
       break;
     }
+
     case 'dock': {
-      shadow(ctx, cx, 39, 17, 2.6);
-      ctx.fillStyle = '#68c1cf';
-      rr(ctx, 3, 30, 38, 8, 3); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.35)';
-      rr(ctx, 8, 33, 12, 1.4, 0.7); ctx.fill();
-      rr(ctx, 24, 35, 10, 1.2, 0.6); ctx.fill();
-      ctx.fillStyle = '#b28757';
-      rr(ctx, 6, 22, 30, 4.4, 1.4); ctx.fill();
-      ctx.fillStyle = '#8a6a4a';
-      for (let k = 0; k < 4; k++) ctx.fillRect(8 + k * 8, 26, 2.2, 7);
-      // 小船
-      ctx.fillStyle = '#f5ecd8';
-      ctx.beginPath(); ctx.moveTo(28, 21); ctx.lineTo(39, 21); ctx.lineTo(36, 26); ctx.lineTo(30, 26); ctx.closePath(); ctx.fill();
-      flag(ctx, 33, 21, 9, roofC);
+      // 水边浅波纹 + 延伸橡木栈桥 + 起重吊臂 + 帆标
+      g.r(2, 13, 16, 4, 'rgba(210,245,244,0.35)');
+      g.outlineBox(3, 10, 14, 3, '#8b5e34');
+      for (let x = 4; x <= 14; x += 3) {
+        g.r(x, 13, 1, 3, '#5c3c1e');
+        g.r(x + 1, 10, 1, 3, '#724b29');
+      }
+      g.r(5, 4, 1, 6, '#5c3c1e');
+      g.r(5, 4, 6, 1, '#5c3c1e');
+      g.r(10, 5, 1, 3, '#e8dcc0');
+      g.r(12, 7, 3, 3, kColor);
       break;
     }
+
     default: {
-      shadow(ctx, cx, 38, 14, 3);
-      wall(ctx, 12, 22, 20, 14, '#f3ead6');
-      roof(ctx, cx, 22, 26, 8, roofC);
+      g.shadow(5, 16, 10);
+      g.outlineBox(6, 10, 8, 6, cream);
+      g.pitchedRoof(10, 6, 5, 4, kColor);
+      break;
     }
   }
 }

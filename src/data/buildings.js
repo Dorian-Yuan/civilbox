@@ -109,7 +109,7 @@ export const BUILDINGS = [
     id: 'temple', name: '神庙', category: 'civic', maxLevel: 2,
     reqStage: 'kingdom', reqTech: 'philosophy', terrain: 'land', auto: false,
     cost: { wood: 34, stone: 30, iron: 0, gold: 24 }, costGrow: 1.6, months: [4, 5],
-    effects: [{ morale: 5, prestige: 5, research: 0.05 }, { morale: 10, prestige: 10, research: 0.1 }],
+    effects: [{ morale: 6, prestige: 6, research: 2 }, { morale: 12, prestige: 12, research: 4 }],
     desc: '敬天祀祖，安定民心、增益威望',
   },
   {

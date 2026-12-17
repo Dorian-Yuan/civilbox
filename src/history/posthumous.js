@@ -51,7 +51,7 @@ export function evaluatePosthumous(world, kingdom, record) {
   if (ctx.Evil && ctx.RegularWar && ctx.PopCrash) add('厉', 1, 25);
   if (ctx.Stupid && (ctx.BigLoss || ctx.PopCrash || ctx.Broken)) add('惑', 1, 30);
   if (ctx.CapitalLost && !ctx.CapitalRecovered) add('幽', 1, 32);
-  if (ctx.SevereFamine && (ctx.PopCrash || ctx.FamineRatio >= 0.05 || ctx.BigLoss)) add('荒', 1, 35);
+  if (ctx.SevereFamine && (ctx.PopCrash || ctx.FamineRatio >= 0.16 || ctx.BigLoss) && !(ctx.PopBoom && !ctx.BigLoss)) add('荒', 1, 35);
   if (ctx.IsLast && ctx.KingdomEnded && (ctx.BigLoss || ctx.CapitalLost)) add('愍', 1, 40);
   if (ctx.ChildKing && ctx.R <= 6) add('冲', 1, 45);
 
@@ -172,7 +172,7 @@ function buildContext(kingdom, r) {
   c.PopSteady = DP > 30 && PopRate >= 0.2 && PopRate < 0.5;
   c.PopStable = Math.abs(DP) <= 40 || (DP > 0 && PopRate < 0.2);
   c.PopCrash = DP < -40 && PopRate <= -0.2;
-  c.SevereFamine = (r.famineDeaths || 0) >= Math.max(8, (r.popEnd || 0) * 0.04) || (c.FamineRatio >= 0.04);
+  c.SevereFamine = (r.famineDeaths || 0) >= Math.max(28, (r.popEnd || 0) * 0.14) || (c.FamineRatio >= 0.14);
   c.CapitalLost = !!r.capitalLost;
   c.CapitalRecovered = !!r.capitalRecovered;
   c.Suppressed = (r.suppressedRebellions || 0) > 0;

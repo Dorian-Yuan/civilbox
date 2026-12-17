@@ -13,7 +13,7 @@ import {
   installRuler, assignRulerByGod, assignLordByGod, assignLord, chooseLord, chooseSuccessor,
   designateHeir, startReign, ensureCityLord, ensureKingdomLeadership, assignLord as relabelLord,
 } from '../sim/succession.js';
-import { cedeCity, makePeace, setTruce, captureCity } from '../sim/war.js';
+import { cedeCity, makePeace, setTruce, captureCity, declareWar, isAtWar } from '../sim/war.js';
 import { formAlliance, joinAlliance, dissolveAlliance, setVassal, releaseVassal } from '../sim/diplomacy.js';
 import { stageCoup, personalUnion, createRebellionPlot, sameRoyalClan } from '../sim/plots.js';
 import { spawnBand, nearestWalkableTile } from './creation.js';
@@ -385,6 +385,41 @@ export function godCeasefire(world, aId, bId, years = 5) {
   return true;
 }
 
+/** 驱虎吞狼 / 挑起战端（参考 WorldBox whisper_of_war）：打破旧约或和平，令甲国向乙国宣战 */
+export function godWhisperWar(world, attackerId, defenderId) {
+  const a = world.getKingdom(attackerId);
+  const b = world.getKingdom(defenderId);
+  if (!a || !b || !a.alive || !b.alive || a.id === b.id) return null;
+  const alA = getAllianceOf(world, a.id);
+  const alB = getAllianceOf(world, b.id);
+  if (alA && alB && alA.id === alB.id) dissolveAlliance(world, alA);
+  const war = declareWar(world, a.id, b.id, 'whisper', { ignoreTruce: true });
+  if (war) {
+    godEvent(world, '挑起战端', `神意暗中唆使，${a.name}向${b.name}兴兵发难！`, { kingdomId: a.id, warId: war.id }, 2);
+  }
+  return war;
+}
+
+/** 干预正在进行的谋划：cancel 中止 / finish 立即促成（仅推进至完成） */
+export function godPlotIntervene(world, plotId, mode = 'cancel') {
+  const plot = world?.plotById?.get(plotId) || (world?.plots || []).find((p) => p.id === plotId);
+  if (!plot || plot.state !== 'active') return false;
+  if (mode === 'cancel') {
+    plot.state = 'cancelled';
+    const idx = world.plots.indexOf(plot);
+    if (idx >= 0) world.plots.splice(idx, 1);
+    world.emit('plotEnded', { plot, state: 'cancelled' });
+    godEvent(world, '天意止谋', `冥冥之中一道神意落下，「${plot.name || '密谋'}」悄然瓦解。`, { kingdomId: plot.initiatorKingdomId }, 1);
+    return true;
+  }
+  if (mode === 'finish') {
+    plot.progressDays = plot.progressMaxDays || 720;
+    plot.createdDay = Math.min(plot.createdDay || 0, world.dayIndex - (plot.progressMaxDays || 720));
+    return true;
+  }
+  return false;
+}
+
 export function godCoup(world, kingdom) {
   return stageCoup(world, kingdom);
 }
@@ -603,6 +638,8 @@ export const GODBOX = {
   enfeoff: godEnfeoff,
   forcePeace: godForcePeace,
   ceasefire: godCeasefire,
+  whisperWar: godWhisperWar,
+  plotIntervene: godPlotIntervene,
   coup: godCoup,
   personalUnion: godPersonalUnion,
   commandArmy: godCommandArmy,

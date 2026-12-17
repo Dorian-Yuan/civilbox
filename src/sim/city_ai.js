@@ -219,8 +219,9 @@ export function tryColonize(world, city, sites = null) {
     center: site.center,
     founderName: founder.name,
     radius: 2,
+    isColony: true,
   });
-  // 携带少量物资（不超过母城 15~20% 且设上限）
+  // 携带少量物资（不超过母城 15~20% 且设上限，保证新城开垦农田前不断粮）
   const carry = (key, ratio, cap) => {
     const amount = Math.min(cap, Math.floor((city.resources[key] || 0) * ratio));
     if (amount > 0) {
@@ -228,7 +229,7 @@ export function tryColonize(world, city, sites = null) {
       newCity.resources[key] = (newCity.resources[key] || 0) + amount;
     }
   };
-  carry('food', 0.15, 40);
+  carry('food', 0.18, 60);
   carry('wood', 0.2, 30);
   carry('stone', 0.1, 20);
   moveSettlers(world, movers, newCity);

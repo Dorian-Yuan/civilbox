@@ -284,6 +284,119 @@ export function createAlliancePlot(world, kA, kB, opts = {}) {
   return plot;
 }
 
+/**
+ * 独立王国谋划加入已有同盟（原版 PlotsLibrary.alliance_join）：
+ * 申请人与盟主国都城同时顶起握手气泡，24 个月期满加入同盟。
+ */
+export function createJoinAlliancePlot(world, k, alliance, opts = {}) {
+  if (!k || !k.alive || !alliance || !alliance.active) return null;
+  if (getAllianceOf(world, k.id)) return null;
+  if (isAtWar(world, k.id)) return null;
+  const leadId = alliance.members.find((id) => world.getKingdom(id)?.alive);
+  const leadK = leadId != null ? world.getKingdom(leadId) : null;
+  if (!leadK || !leadK.alive) return null;
+  for (const mid of alliance.members) {
+    if (pairAtWar(world, k.id, mid) || getRelation(world, k.id, mid) < 10) return null;
+  }
+  const king = k.rulerId ? world.getPerson(k.rulerId) : null;
+  const leadKing = leadK.rulerId ? world.getPerson(leadK.rulerId) : null;
+  if (!king || !king.alive || !leadKing || !leadKing.alive) return null;
+  const cap = world.getCity(k.capitalCityId) || world.getCity(k.cities[0]);
+  if (!cap || !cap.alive) return null;
+  if (personHasActivePlot(world, king.id) || personHasActivePlot(world, leadKing.id)) return null;
+  const id = world.nextId('plot');
+  const plot = {
+    id,
+    type: 'alliance_join',
+    state: 'active',
+    initiatorPersonId: king.id,
+    initiatorName: king.name,
+    initiatorCityId: cap.id,
+    initiatorKingdomId: k.id,
+    targetKingdomId: leadK.id,
+    targetPersonId: leadKing.id,
+    targetAllianceId: alliance.id,
+    supporters: [king.id, leadKing.id],
+    leaderPersonId: king.id,
+    createdDay: world.dayIndex,
+    createdYear: world.year,
+    createdMonth: world.month,
+    progressMaxDays: opts.durationDays || PLAN_PLOT_DAYS,
+    cost: 0,
+    power: plotPower(king),
+    byGod: false,
+  };
+  registerPlot(world, plot);
+  logEvent(world, {
+    type: 'alliance',
+    title: '密议入盟',
+    text: `${k.name}遣使赴${leadK.name}，欲加入「${alliance.name}」，约${PLAN_PLOT_MONTHS / 12}年后会盟。`,
+    refs: { plotId: id, kingdomId: k.id, targetKingdomId: leadK.id, allianceId: alliance.id, cityId: cap.id, personId: king.id },
+    importance: 1,
+  });
+  world.emit('plotStarted', { plot });
+  return plot;
+}
+
+/**
+ * 交战国王谋划议和息兵（原版 PlotsLibrary.stop_war）：
+ * 双方主战国王都城顶起和鸽气泡，约 12 个月期满罢兵议和。
+ */
+export function createStopWarPlot(world, war, initiatorK, opts = {}) {
+  if (!war || !war.active || !initiatorK || !initiatorK.alive) return null;
+  const isAtt = war.attackers.includes(initiatorK.id);
+  const isDef = war.defenders.includes(initiatorK.id);
+  if (!isAtt && !isDef) return null;
+  if ((world.plots || []).some((p) => p.state === 'active' && p.type === 'stop_war' && p.targetWarId === war.id)) return null;
+  const otherId = isAtt
+    ? (war.defenders.find((id) => world.getKingdom(id)?.alive) ?? null)
+    : (war.attackers.find((id) => world.getKingdom(id)?.alive) ?? null);
+  const otherK = otherId != null ? world.getKingdom(otherId) : null;
+  if (!otherK || !otherK.alive) return null;
+  const king = initiatorK.rulerId ? world.getPerson(initiatorK.rulerId) : null;
+  if (!king || !king.alive) return null;
+  const otherKing = otherK.rulerId ? world.getPerson(otherK.rulerId) : null;
+  const cap = world.getCity(initiatorK.capitalCityId) || world.getCity(initiatorK.cities[0]);
+  if (!cap || !cap.alive) return null;
+  if (personHasActivePlot(world, king.id)) return null;
+  const supporters = [king.id];
+  if (otherKing && otherKing.alive && !personHasActivePlot(world, otherKing.id)) supporters.push(otherKing.id);
+  const id = world.nextId('plot');
+  const months = opts.months ?? 12;
+  const plot = {
+    id,
+    type: 'stop_war',
+    state: 'active',
+    initiatorPersonId: king.id,
+    initiatorName: king.name,
+    initiatorCityId: cap.id,
+    initiatorKingdomId: initiatorK.id,
+    targetKingdomId: otherK.id,
+    targetPersonId: otherKing?.id ?? null,
+    targetWarId: war.id,
+    keepOccupied: opts.keepOccupied,
+    supporters,
+    leaderPersonId: king.id,
+    createdDay: world.dayIndex,
+    createdYear: world.year,
+    createdMonth: world.month,
+    progressMaxDays: months * 30,
+    cost: 0,
+    power: plotPower(king),
+    byGod: false,
+  };
+  registerPlot(world, plot);
+  logEvent(world, {
+    type: 'peace',
+    title: '密议息兵',
+    text: `${initiatorK.name}与${otherK.name}疲于征战（${war.name}），遣使暗通和议。`,
+    refs: { plotId: id, warId: war.id, kingdomId: initiatorK.id, targetKingdomId: otherK.id, cityId: cap.id, personId: king.id },
+    importance: 1,
+  });
+  world.emit('plotStarted', { plot });
+  return plot;
+}
+
 /** 月度外交推进 */
 export function updateDiplomacy(world) {
   const adjacency = kingdomAdjacency(world);
@@ -305,7 +418,7 @@ export function updateDiplomacy(world) {
       const kb = world.getKingdom(b);
       const dip = ((ka?.ai?.diplomacy || 1) + (kb?.ai?.diplomacy || 1)) * 2.5;
       const agg = ((ka?.ai?.aggression || 1) + (kb?.ai?.aggression || 1)) * 2;
-      world.relations[key] = Math.round(clamp(world.rng.range(-8, 30) + dip - agg, -60, 60));
+      world.relations[key] = Math.round(clamp(world.rng.range(-14, 28) + dip - agg, -60, 60));
     }
   }
   const aggrLaw = world.raceLaws?.aggression ?? 1;
@@ -323,10 +436,10 @@ export function updateDiplomacy(world) {
       const truceEnd = world.truces?.[key] ?? -1;
       if (truceEnd > world.dayIndex) v += 0.35;
       else if (adjacency.has(key)) {
-        v -= 0.14 * aggrLaw * ((ka.ai?.aggression || 1) + (kb.ai?.aggression || 1)) * 0.5;
+        v -= 0.22 * aggrLaw * ((ka.ai?.aggression || 1) + (kb.ai?.aggression || 1)) * 0.5;
       } else if (contact.has(key)) {
         // 相距不远的邻邦即使尚未接壤也逐步积怨
-        v -= 0.06 * aggrLaw * ((ka.ai?.aggression || 1) + (kb.ai?.aggression || 1)) * 0.5;
+        v -= 0.08 * aggrLaw * ((ka.ai?.aggression || 1) + (kb.ai?.aggression || 1)) * 0.5;
       }
     }
     if (hasTradeAgreement(world, a, b)) v += 0.45;
@@ -370,7 +483,7 @@ export function updateDiplomacy(world) {
       if (bestTarget) {
         const rel = getRelation(world, k.id, bestTarget.id);
         const ratio = myStrength / Math.max(1, militaryStrength(world, bestTarget));
-        const chance = 0.028 * (k.ai?.aggression || 1) * aggrLaw * (0.6 + ambition) * (rel < -45 ? 1.5 : 1) * (ratio > 1.25 ? 1.4 : 1);
+        const chance = 0.036 * (k.ai?.aggression || 1) * aggrLaw * (0.6 + ambition) * (rel < -45 ? 1.5 : 1) * (ratio > 1.25 ? 1.4 : 1);
         if (world.rng.chance(chance)) {
           const type = ambition > 0.6 || ratio > 1.25 ? 'conquest' : 'spite';
           createWarPlot(world, k, bestTarget, { warType: type });
@@ -390,15 +503,22 @@ export function updateDiplomacy(world) {
       const rel = getRelation(world, k.id, other.id);
       const dist = kingdomDistance(world, k, other);
       if (dist > 45) continue;
-      // 同盟：双方国王先密议结盟（24 个月），期满才正式缔结
+      // 同盟与入盟：双方国王先密议结盟（24 个月），期满才正式缔结；已有小盟可邀请近邻友邦入盟
       if (k.stage !== 'tribe' && other.stage !== 'tribe') {
         const otherRuler = other.rulerId ? world.getPerson(other.rulerId) : null;
+        const myAl = getAllianceOf(world, k.id);
+        const otherAl = getAllianceOf(world, other.id);
         if (rel >= 32 && ruler && ruler.alive && otherRuler && otherRuler.alive
-          && !getAllianceOf(world, k.id) && !getAllianceOf(world, other.id)
+          && !myAl && !otherAl
           && !personHasActivePlot(world, ruler.id) && !personHasActivePlot(world, otherRuler.id)
           && world.rng.chance(0.06)) {
           createAlliancePlot(world, k, other);
           continue;
+        }
+        if (rel >= 34 && ruler && ruler.alive && !myAl && otherAl && otherAl.active && (otherAl.members?.length || 0) < 4
+          && !isAtWar(world, k.id) && !personHasActivePlot(world, ruler.id)
+          && world.rng.chance(0.045)) {
+          if (createJoinAlliancePlot(world, k, otherAl)) continue;
         }
       }
       // 通商
@@ -423,6 +543,22 @@ export function updateDiplomacy(world) {
         const ratio = myStrength / Math.max(1, militaryStrength(world, other));
         if (ratio > 1.6) setVassal(world, other.id, k.id);
       }
+    }
+  }
+
+  // 3) 旷日持久战事：疲惫国王密议息兵（约 12 个月后正式和谈）
+  for (const war of world.wars || []) {
+    if (!war.active) continue;
+    const months = Math.max(0, (world.dayIndex - (war.startDay || 0)) / 30);
+    if (months < 9) continue;
+    if ((world.plots || []).some((p) => p.state === 'active' && p.type === 'stop_war' && p.targetWarId === war.id)) continue;
+    const score = war.score || 0;
+    const weary = Math.abs(score) < 20 ? 0.18 : (score >= 28 || score <= -15) ? 0.24 : 0.08;
+    if (!world.rng.chance(weary)) continue;
+    const kaId = score >= 0 ? (war.mainDefenderId ?? war.defenders?.[0]) : (war.mainAttackerId ?? war.attackers?.[0]);
+    const ka = (kaId != null ? world.getKingdom(kaId) : null) || world.getKingdom(war.attackers?.[0]);
+    if (ka && ka.alive) {
+      createStopWarPlot(world, war, ka, { keepOccupied: score >= 22 });
     }
   }
 }

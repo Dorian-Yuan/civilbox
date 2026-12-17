@@ -1,22 +1,23 @@
-// 主渲染器 v0.2：清晰政治/家族/联盟遮罩、非像素国名与都城标签、军队/围城/战役可视化
+// 主渲染器 v0.3：像素微缩生态、道路、季节气象、七大地图视角动态聚焦、谋划/战线与 VFX 特效
 import { Camera } from './camera.js';
 import { getTerrainCanvas } from './terrain.js';
-import { getBuildingSprite } from './sprites.js';
+import { getBuildingSprite, getConstructionSprite } from './sprites.js';
 import { formationOffsets, placeOffsets } from '../sim/formation.js';
 import { rgba, KINGDOM_COLORS, mixHex } from '../data/colors.js';
 import { formatPop, clamp } from '../core/util.js';
 import { drawPixelIcon } from '../ui/icons.js';
 import { fieldArmyCap, garrisonTarget } from '../sim/armies.js';
-import { TILE } from '../core/constants.js';
+import { TILE, seasonOfMonth } from '../core/constants.js';
 import { drawBoatIcon, boatPixelForScale } from './ships.js';
 import { drawPlotBubble, plotBubbleMetrics } from './plot_bubbles.js';
 import { plotAnchorCityIds, plotIconName, plotAccentColor, plotProgress } from '../sim/plot_shared.js';
+import { drawPixelUnit, drawDeadMarker, drawCaravanSprite } from './units.js';
 
 // 地图标签采用非像素字体（宋体系），与像素 UI 形成层次
 const MAP_FONT = '"Songti SC", "Noto Serif SC", "STSong", "SimSun", serif';
 const TAG_FONT = '"PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif';
 
-const MODE_TINT_ALPHA = { political: 150, city: 148, clan: 140, alliance: 150, war: 88, trade: 94 };
+const MODE_TINT_ALPHA = { political: 145, city: 150, clan: 142, alliance: 146, war: 122, trade: 110 };
 
 function hexToRgbArr(hex) {
   const h = (hex || '#888888').replace('#', '');
@@ -85,10 +86,63 @@ function seaShipState(world, route, line, timeMs) {
   return { x, y, facing, seed };
 }
 
-/** 当前地图模式下的某城市代表色 */
+/** 提取陆路商队往返折线（非海路连续段或直连段） */
+function buildLandRouteLine(world, route) {
+  if (!route || route.sea || !route.path || route.path.length < 2) return null;
+  const w = world.width;
+  const step = Math.max(1, Math.floor(route.path.length / 28));
+  const pts = [];
+  for (let i = 0; i < route.path.length; i += step) {
+    const t = route.path[i];
+    pts.push({ x: (t % w) + 0.5, y: Math.floor(t / w) + 0.5 });
+  }
+  const last = route.path[route.path.length - 1];
+  pts.push({ x: (last % w) + 0.5, y: Math.floor(last / w) + 0.5 });
+  const dists = [0];
+  for (let i = 1; i < pts.length; i++) {
+    dists.push(dists[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  }
+  if (dists[dists.length - 1] < 2) return null;
+  return { pts, dists, total: dists[dists.length - 1] };
+}
+
+/** 城邦子城微调区别色（城市视图下同一王国各城呈现明暗/冷暖差） */
+export function cityDistinctColor(world, city, k) {
+  const base = k?.color || '#8b7a63';
+  if (!city || k?.capitalCityId === city.id) return base;
+  const variants = ['#fff0b8', '#2a3d45', '#d9a44a', '#5b4232'];
+  const mixTarget = variants[city.id % variants.length];
+  const weight = 0.14 + ((city.id * 7) % 3) * 0.06;
+  return mixHex(base, mixTarget, weight);
+}
+
+const captureTileCache = new WeakMap();
+
+/** 参考 WorldBox CapturingZonesCalculator：按距城心距离排序城域地块，取出当前占领进度覆盖之地块子集 */
+export function capturedTileSlice(world, city, progress) {
+  if (!city || !city.tiles?.length || progress <= 0) return [];
+  const mw = world.width;
+  let sorted = captureTileCache.get(city.tiles);
+  if (!sorted || sorted.count !== city.tiles.length || sorted.center !== city.center) {
+    const cx = city.center % mw;
+    const cy = Math.floor(city.center / mw);
+    const ordered = city.tiles.slice().sort((a, b) => {
+      const da = Math.hypot((a % mw) - cx, Math.floor(a / mw) - cy);
+      const db = Math.hypot((b % mw) - cx, Math.floor(b / mw) - cy);
+      return da - db;
+    });
+    sorted = { count: city.tiles.length, center: city.center, ordered };
+    captureTileCache.set(city.tiles, sorted);
+  }
+  const count = clamp(Math.ceil(sorted.ordered.length * clamp(progress, 0, 1)), 0, sorted.ordered.length);
+  return sorted.ordered.slice(0, count);
+}
+
+/** 当前地图模式下的某城市代表色（参考 WorldBox ZoneCalculator：联盟视图保留未结盟国家本色，战争/贸易视图弱化非当事国） */
 export function modeColorOfCity(world, city, mode) {
   const k = world.getKingdom(city.kingdomId);
   if (!k) return '#8b7a63';
+  if (mode === 'city') return cityDistinctColor(world, city, k);
   if (mode === 'clan') {
     const lord = city.lordId ? world.getPerson(city.lordId) : null;
     let clan = lord?.clanId ? world.getClan(lord.clanId) : null;
@@ -97,7 +151,18 @@ export function modeColorOfCity(world, city, mode) {
   }
   if (mode === 'alliance') {
     const al = world.alliances.find((a) => a.active && a.members.includes(k.id));
-    return al ? allianceColorOf(al) : '#8b7a63';
+    return al ? allianceColorOf(al) : mixHex(k.color, '#d8cfb8', 0.22);
+  }
+  if (mode === 'war') {
+    const atWar = world.wars.some((w) => w.active && (w.attackers.includes(k.id) || w.defenders.includes(k.id)));
+    if (atWar) return city.captureTicks > 15 ? mixHex(k.color, '#e04838', 0.28) : k.color;
+    return mixHex(k.color, '#857d6e', 0.72);
+  }
+  if (mode === 'trade') {
+    const routes = city.local?.tradeRoutes || 0;
+    const hasMarket = (city.buildings || []).some((b) => b.type === 'market' || b.type === 'dock');
+    if (routes > 0 || hasMarket) return mixHex(k.color, '#e2ab3b', 0.14);
+    return mixHex(k.color, '#8b7e68', 0.56);
   }
   return k.color;
 }
@@ -111,9 +176,17 @@ export class Renderer {
     this.dpr = 1;
     this.overlay = null;
     this.seaRouteCache = new WeakMap();
+    this.landRouteCache = new WeakMap();
     this.plotGhosts = [];
+    this.vfx = [];
     this._worldUnsub = null;
     this.resize();
+  }
+
+  triggerFx(kind, wx, wy, color = '#ffe08a') {
+    const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    this.vfx.push({ kind, wx, wy, color, at: now, duration: kind === 'shock' ? 750 : 620 });
+    if (this.vfx.length > 64) this.vfx.splice(0, this.vfx.length - 64);
   }
 
   resize() {
@@ -157,6 +230,9 @@ export class Renderer {
     let sig = world.kingdoms.map((k) => `${k.id}:${k.color}`).join(',') + '|' + world.cities.filter((c) => c.alive).length;
     if (mode === 'clan') sig += '|' + world.cities.filter((c) => c.alive).map((c) => c.lordId || 0).join('.');
     if (mode === 'alliance') sig += '|' + world.alliances.filter((a) => a.active).map((a) => `${a.id}:${a.members.join('.')}`).join(';');
+    if (mode === 'war') sig += '|' + world.wars.filter((x) => x.active).map((x) => `${x.id}:${x.attackers.join('.')}-${x.defenders.join('.')}`).join(';');
+    if (mode === 'trade') sig += '|' + world.cities.filter((c) => c.alive).map((c) => `${c.id}:${c.local?.tradeRoutes || 0}`).join('.');
+    if (mode === 'city') sig += '|' + world.cities.filter((c) => c.alive).map((c) => `${c.id}:${c.kingdomId}`).join('.');
     const key = `${ver}|${sig}|${mode}`;
     if (this.overlay && this.overlay.key === key) return this.overlay;
 
@@ -217,6 +293,8 @@ export class Renderer {
 
   // ---------- 主渲染 ----------
   render(now, uiState = {}) {
+    const timeMs = now ?? (typeof performance !== 'undefined' ? performance.now() : 0);
+    this.camera.updateAnim(timeMs);
     const { ctx, camera } = this;
     const world = this.world;
     const vw = camera.vw;
@@ -239,18 +317,81 @@ export class Renderer {
     const vis = camera.visibleTiles();
     const sxOf = (wx) => p0.x + wx * scale;
     const syOf = (wy) => p0.y + wy * scale;
-    const timeMs = now ?? (typeof performance !== 'undefined' ? performance.now() : 0);
+    const map = world.map;
+    const mw = world.width;
+
+    // 季节大地轻染 & 动态水波微光（轻量可见区采样）
+    const season = seasonOfMonth(world.month);
+    if (season.id === 'winter') {
+      ctx.fillStyle = 'rgba(206,232,250,0.08)';
+      ctx.fillRect(Math.max(0, p0.x), Math.max(0, p0.y), Math.min(vw, wpx), Math.min(vh, hpx));
+    } else if (season.id === 'autumn') {
+      ctx.fillStyle = 'rgba(220,164,62,0.05)';
+      ctx.fillRect(Math.max(0, p0.x), Math.max(0, p0.y), Math.min(vw, wpx), Math.min(vh, hpx));
+    }
+    if (scale >= 2.2) {
+      const stride = scale < 4.5 ? 4 : scale < 8 ? 3 : 2;
+      const glintLen = Math.max(2, Math.round(scale * 0.42));
+      const glintH = Math.max(1, Math.round(scale * 0.12));
+      const tWave = timeMs / 1000;
+      for (let ty = vis.y0; ty <= vis.y1; ty += stride) {
+        for (let tx = vis.x0; tx <= vis.x1; tx += stride) {
+          const i = ty * mw + tx;
+          const m = map.main[i];
+          if (m > TILE.SHALLOW_WATER) continue;
+          const hsh = ((tx * 73856093) ^ (ty * 19349663)) >>> 0;
+          if ((hsh % 5) !== 0) continue;
+          const ph = Math.sin(tWave * 2.1 + (hsh % 31));
+          if (ph < 0.2) continue;
+          const gx = Math.round(sxOf(tx + 0.15 + Math.sin(tWave + (hsh % 7)) * 0.22));
+          const gy = Math.round(syOf(ty + 0.45));
+          ctx.fillStyle = m === TILE.SHALLOW_WATER ? `rgba(235,252,250,${(ph * 0.42).toFixed(2)})` : `rgba(210,242,250,${(ph * 0.22).toFixed(2)})`;
+          ctx.fillRect(gx, gy, glintLen, glintH);
+        }
+      }
+    }
+
+    // 城邦道路网（土路 1 / 石板路 2，仅扫描可见区域）
+    if (scale >= 2.0 && map.road) {
+      const edgePx = Math.max(1, Math.round(scale * 0.24));
+      for (let ty = vis.y0; ty <= vis.y1; ty++) {
+        for (let tx = vis.x0; tx <= vis.x1; tx++) {
+          const i = ty * mw + tx;
+          const rv = map.road[i];
+          if (!rv) continue;
+          const x = Math.round(sxOf(tx + 0.25));
+          const y = Math.round(syOf(ty + 0.25));
+          const rw = Math.max(2, Math.round(scale * 0.52));
+          const rh = rw;
+          ctx.fillStyle = rv >= 2 ? '#766f63' : '#7b5f3c';
+          ctx.fillRect(x - 1, y - 1, rw + 2, rh + 2);
+          ctx.fillStyle = rv >= 2 ? '#beb7a9' : '#be9d6b';
+          ctx.fillRect(x, y, rw, rh);
+          if (tx + 1 < mw && map.road[i + 1]) ctx.fillRect(x + rw, y, Math.max(1, Math.ceil(scale * 0.5)), rh);
+          if (ty + 1 < world.height && map.road[i + mw]) ctx.fillRect(x, y + rh, rw, Math.max(1, Math.ceil(scale * 0.5)));
+          if (rv >= 2 && scale >= 5.5) {
+            ctx.fillStyle = 'rgba(255,250,235,0.28)';
+            ctx.fillRect(x + 1, y + 1, edgePx, edgePx);
+          }
+        }
+      }
+    }
 
     let overlay = null;
     if (mode !== 'terrain') {
       overlay = this.buildOverlay(world, mode);
-      // 领土淡彩（像素对齐，不模糊）
+      // 领土淡彩随缩放自适应淡出（参考 WorldBox ZoneCalculator：远观着色分明，近观露出生动田野屋舍与道路）
+      const zoomFillAlpha = mode === 'political' || mode === 'city'
+        ? clamp(1 - (scale - 3.8) / 8.5, 0.14, 1)
+        : clamp(1 - (scale - 4.8) / 10, 0.24, 1);
+      ctx.save();
+      ctx.globalAlpha = zoomFillAlpha;
       ctx.drawImage(overlay.tint, 0, 0, overlay.tint.width, overlay.tint.height, p0.x, p0.y, wpx, hpx);
-      // 边界：加深遮罩后，仅以细而清晰的国色深线勾边，不再使用粗重描边
+      ctx.restore();
       const minX = vis.x0 - 1, maxX = vis.x1 + 1, minY = vis.y0 - 1, maxY = vis.y1 + 1;
       for (const [k, arr] of overlay.groups) {
         const [color, kind] = k.split('|');
-        if (kind === 'city' && mode !== 'city' && scale < 4.8) continue;
+        if (kind === 'city' && mode !== 'city' && scale < 4.5) continue;
         ctx.beginPath();
         for (let i = 0; i < arr.length; i += 4) {
           const x1 = arr[i], y1 = arr[i + 1], x2 = arr[i + 2], y2 = arr[i + 3];
@@ -259,13 +400,13 @@ export class Renderer {
           ctx.lineTo(p0.x + x2 * scale, p0.y + y2 * scale);
         }
         if (kind === 'city') {
-          ctx.strokeStyle = rgba(mixHex(color, '#1a0f08', 0.35), mode === 'city' ? 0.62 : 0.4);
-          ctx.lineWidth = mode === 'city' ? clamp(scale * 0.22, 1.2, 2) : 1;
+          ctx.strokeStyle = rgba(mixHex(color, '#1a0f08', 0.35), mode === 'city' ? 0.72 : 0.42);
+          ctx.lineWidth = mode === 'city' ? clamp(scale * 0.24, 1.3, 2.2) : 1;
           ctx.setLineDash(mode === 'city' ? [4, 3] : [2, 3]);
           ctx.lineCap = 'butt';
         } else {
-          ctx.strokeStyle = rgba(mixHex(color, '#140b05', 0.38), 0.95);
-          ctx.lineWidth = clamp(scale * 0.3, 1.5, 2.4);
+          ctx.strokeStyle = rgba(mixHex(color, '#140b05', 0.38), mode === 'war' ? 0.88 : 0.96);
+          ctx.lineWidth = clamp(scale * 0.32, 1.6, 2.8);
           ctx.setLineDash([]);
           ctx.lineCap = 'square';
         }
@@ -274,77 +415,210 @@ export class Renderer {
       ctx.setLineDash([]);
     }
 
-    // 贸易路线
+    // 同盟连线（联盟视图显示同盟诸国都城间的金色誓盟虚线）
+    if (mode === 'alliance') {
+      for (const al of world.alliances || []) {
+        if (!al.active || (al.members?.length || 0) < 2) continue;
+        const caps = al.members
+          .map((id) => world.getCity(world.getKingdom(id)?.capitalCityId))
+          .filter((c) => c && c.alive);
+        if (caps.length < 2) continue;
+        const alCol = allianceColorOf(al);
+        ctx.strokeStyle = rgba(alCol, 0.88);
+        ctx.lineWidth = clamp(scale * 0.24, 1.8, 3.0);
+        ctx.setLineDash([6, 4]);
+        for (let i = 1; i < caps.length; i++) {
+          const ax = sxOf((caps[0].center % mw) + 0.5);
+          const ay = syOf(Math.floor(caps[0].center / mw) + 0.5);
+          const bx = sxOf((caps[i].center % mw) + 0.5);
+          const by = syOf(Math.floor(caps[i].center / mw) + 0.5);
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(bx, by);
+          ctx.stroke();
+        }
+      }
+      ctx.setLineDash([]);
+    }
+
+    // 战争视图：交战双方主战都城之间的战线弧与双剑徽记（参考 WorldBox MapIconLibrary）
+    if (mode === 'war') {
+      for (const war of world.wars || []) {
+        if (!war.active) continue;
+        const ka = world.getKingdom(war.mainAttackerId ?? war.attackers?.[0]);
+        const kd = world.getKingdom(war.mainDefenderId ?? war.defenders?.[0]);
+        const ca = ka ? world.getCity(ka.capitalCityId) : null;
+        const cd = kd ? world.getCity(kd.capitalCityId) : null;
+        if (!ca || !ca.alive || !cd || !cd.alive) continue;
+        const ax = sxOf((ca.center % mw) + 0.5);
+        const ay = syOf(Math.floor(ca.center / mw) + 0.5);
+        const dx = sxOf((cd.center % mw) + 0.5);
+        const dy = syOf(Math.floor(cd.center / mw) + 0.5);
+        const mx = (ax + dx) / 2;
+        const my = (ay + dy) / 2 - Math.min(48, Math.hypot(dx - ax, dy - ay) * 0.18);
+        ctx.strokeStyle = 'rgba(20,10,6,0.55)';
+        ctx.lineWidth = 4;
+        ctx.setLineDash([7, 5]);
+        ctx.lineDashOffset = -(timeMs / 45);
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.quadraticCurveTo(mx, my, dx, dy);
+        ctx.stroke();
+        ctx.strokeStyle = '#e54d3b';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.quadraticCurveTo(mx, my, dx, dy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineDashOffset = 0;
+        const cx = (ax + dx) * 0.25 + mx * 0.5;
+        const cy = (ay + dy) * 0.25 + my * 0.5;
+        ctx.fillStyle = '#2d1c10';
+        ctx.fillRect(Math.round(cx - 10), Math.round(cy - 10), 20, 20);
+        ctx.fillStyle = '#a43129';
+        ctx.fillRect(Math.round(cx - 8), Math.round(cy - 8), 16, 16);
+        drawPixelIcon(ctx, 'sword', cx, cy, 1, '#ffe4a0', '#2d1c10');
+        this.labelHits.push({ x: cx - 11, y: cy - 11, w: 22, h: 22, kind: 'war', id: war.id });
+      }
+    }
+
+    // 贸易路线（与陆路商队动画配合）
     if (mode === 'trade') {
       for (const route of world.routes) {
         if (!route.active || !route.path || route.path.length < 2) continue;
-        ctx.strokeStyle = route.sea ? 'rgba(40,112,176,0.95)' : 'rgba(176,118,32,0.95)';
+        ctx.strokeStyle = route.sea ? 'rgba(40,126,196,0.92)' : 'rgba(186,126,34,0.92)';
         ctx.lineWidth = clamp(scale * 0.26, 1.8, 3.2);
         ctx.setLineDash([7, 5]);
+        ctx.lineDashOffset = -(timeMs / (route.sea ? 65 : 85));
         ctx.beginPath();
         const stepN = Math.max(1, Math.floor(route.path.length / 56));
         let started = false;
         for (let i = 0; i < route.path.length; i += stepN) {
           const t = route.path[i];
-          const x = sxOf((t % world.width) + 0.5);
-          const y = syOf(Math.floor(t / world.width) + 0.5);
+          const x = sxOf((t % mw) + 0.5);
+          const y = syOf(Math.floor(t / mw) + 0.5);
           if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
         }
         const last = route.path[route.path.length - 1];
-        ctx.lineTo(sxOf((last % world.width) + 0.5), syOf(Math.floor(last / world.width) + 0.5));
+        ctx.lineTo(sxOf((last % mw) + 0.5), syOf(Math.floor(last / mw) + 0.5));
         ctx.stroke();
       }
       ctx.setLineDash([]);
+      ctx.lineDashOffset = 0;
     }
 
-    // 海上商船：沿活跃海路往返航行（贸易视图叠加于蓝色航线之上，其他视图亦可见）
+    // 海上商船与陆路商旅马车（贸易/政治视图鲜活呈现商路）
     if (mode !== 'terrain' && scale >= 1.6) {
       const shipPixel = boatPixelForScale(scale);
       for (const route of world.routes) {
         if (!route.active) continue;
-        let line = this.seaRouteCache.get(route);
-        if (line === undefined) {
-          line = buildSeaRouteLine(world, route);
-          this.seaRouteCache.set(route, line);
-        }
-        if (!line) continue;
-        const st = seaShipState(world, route, line, timeMs);
-        const sx = sxOf(st.x);
-        const sy = syOf(st.y);
-        if (sx < -40 || sy < -40 || sx > vw + 40 || sy > vh + 40) continue;
         const ca = world.getCity(route.a);
         const shipColor = ca ? (world.getKingdom(ca.kingdomId)?.color || '#c94f45') : '#c94f45';
-        const bob = Math.round(Math.sin(timeMs / 340 + st.seed * 12) * 0.66);
-        drawBoatIcon(ctx, 'merchant', sx, sy, shipPixel, shipColor, {
-          facing: st.facing,
-          bob,
-          wake: true,
-          wakePhase: (timeMs / 520 + st.seed) % 1,
-        });
+        if (route.sea) {
+          let line = this.seaRouteCache.get(route);
+          if (line === undefined) {
+            line = buildSeaRouteLine(world, route);
+            this.seaRouteCache.set(route, line);
+          }
+          if (!line) continue;
+          const st = seaShipState(world, route, line, timeMs);
+          const sx = sxOf(st.x);
+          const sy = syOf(st.y);
+          if (sx < -40 || sy < -40 || sx > vw + 40 || sy > vh + 40) continue;
+          const bob = Math.round(Math.sin(timeMs / 340 + st.seed * 12) * 0.66);
+          drawBoatIcon(ctx, 'merchant', sx, sy, shipPixel, shipColor, {
+            facing: st.facing,
+            bob,
+            wake: true,
+            wakePhase: (timeMs / 520 + st.seed) % 1,
+          });
+        } else if (scale >= 2.8) {
+          let line = this.landRouteCache.get(route);
+          if (line === undefined) {
+            line = buildLandRouteLine(world, route);
+            this.landRouteCache.set(route, line);
+          }
+          if (!line) continue;
+          const st = seaShipState(world, route, line, timeMs * 0.72);
+          const sx = sxOf(st.x);
+          const sy = syOf(st.y);
+          if (sx < -30 || sy < -30 || sx > vw + 30 || sy > vh + 30) continue;
+          const bob = Math.round(Math.sin(timeMs / 240 + st.seed * 8) * 0.5);
+          drawCaravanSprite(ctx, sx, sy, clamp(Math.floor(scale / 3.4), 1, 2), shipColor, { facing: st.facing, bob });
+        }
       }
     }
 
-    // 建筑
-    if (scale >= 4.2) {
+    // 建筑 & 在建脚手架
+    if (scale >= 3.4) {
       const draws = [];
       for (const city of world.cities) {
         if (!city.alive) continue;
         const k = world.getKingdom(city.kingdomId);
         if (!k) continue;
-        const cx = city.center % world.width, cy = Math.floor(city.center / world.width);
+        const cx = city.center % mw, cy = Math.floor(city.center / mw);
         const scx = sxOf(cx + 0.5), scy = syOf(cy + 0.5);
         if (scx < -90 || scy < -90 || scx > vw + 90 || scy > vh + 90) continue;
         for (const b of city.buildings) {
           if (b.x > vis.x1 + 2 || b.x < vis.x0 - 2 || b.y > vis.y1 + 2 || b.y < vis.y0 - 2) continue;
           const isPalace = b.type === 'palace';
-          const size = scale * (isPalace ? 2.3 + 0.35 * b.level : 1.75 + 0.1 * b.level);
-          draws.push({ x: sxOf(b.x + 0.5), y: syOf(b.y + 0.55), size, type: b.type, level: b.level, color: k.color, yKey: b.y });
+          const size = scale * (isPalace ? 2.35 + 0.35 * b.level : 1.75 + 0.12 * b.level);
+          draws.push({ x: sxOf(b.x + 0.5), y: syOf(b.y + 0.58), size, type: b.type, level: b.level, color: k.color, yKey: b.y, construct: false });
+        }
+        const bp = city.buildProject;
+        if (bp && bp.action === 'build' && bp.tile != null && bp.tile >= 0) {
+          const bx = bp.tile % mw;
+          const by = Math.floor(bp.tile / mw);
+          if (bx >= vis.x0 - 2 && bx <= vis.x1 + 2 && by >= vis.y0 - 2 && by <= vis.y1 + 2) {
+            const prog = clamp((bp.progress || 0) / Math.max(1, bp.total || 3), 0, 1);
+            draws.push({ x: sxOf(bx + 0.5), y: syOf(by + 0.58), size: scale * 1.85, prog, yKey: by + 0.01, construct: true });
+          }
         }
       }
       draws.sort((a, b) => a.yKey - b.yKey);
       for (const d of draws) {
-        const sp = getBuildingSprite(d.type, d.level, d.color);
-        ctx.drawImage(sp, d.x - d.size / 2, d.y - d.size * 0.68, d.size, d.size);
+        if (d.construct) {
+          const sp = getConstructionSprite(d.prog);
+          ctx.drawImage(sp, d.x - d.size / 2, d.y - d.size * 0.68, d.size, d.size);
+        } else {
+          const sp = getBuildingSprite(d.type, d.level, d.color);
+          ctx.drawImage(sp, d.x - d.size / 2, d.y - d.size * 0.68, d.size, d.size);
+        }
+      }
+
+      // 纯视觉像素城民生态（沿城邦建筑间往来运粮挑木，零状态修改，近景可见）
+      if (scale >= 4.8 && mode !== 'terrain') {
+        const upx = clamp(Math.floor(scale / 4.8), 1, 3);
+        let drawn = 0;
+        for (const city of world.cities) {
+          if (!city.alive || (city.buildings?.length || 0) < 2) continue;
+          const scx = sxOf((city.center % mw) + 0.5);
+          const scy = syOf(Math.floor(city.center / mw) + 0.5);
+          if (scx < -60 || scy < -60 || scx > vw + 60 || scy > vh + 60) continue;
+          const k = world.getKingdom(city.kingdomId);
+          const kCol = k?.color || '#c9a36b';
+          const workers = clamp(Math.floor((city.pop || 12) / 22) + 1, 2, 6);
+          const blds = city.buildings;
+          for (let wi = 0; wi < workers && drawn < 48; wi++) {
+            const ba = blds[(wi * 3) % blds.length];
+            const bb = blds[(wi * 5 + 1) % blds.length];
+            if (!ba || !bb) continue;
+            const cyc = ((timeMs / (2800 + (wi % 3) * 700)) + (city.id * 0.37 + wi * 0.61)) % 2;
+            const forward = cyc <= 1;
+            const t = forward ? cyc : 2 - cyc;
+            const wx = ba.x + 0.5 + (bb.x - ba.x) * t;
+            const wy = ba.y + 0.5 + (bb.y - ba.y) * t + Math.sin(t * Math.PI) * 0.25;
+            const sx = sxOf(wx);
+            const sy = syOf(wy);
+            if (sx < -16 || sy < -16 || sx > vw + 16 || sy > vh + 16) continue;
+            const facing = (forward ? (bb.x - ba.x) : (ba.x - bb.x)) < 0 ? -1 : 1;
+            const step = Math.floor(timeMs / 210 + wi) % 2;
+            const carry = wi % 3 === 0 ? '#e8c456' : wi % 3 === 1 ? '#8c5a32' : null;
+            drawPixelUnit(ctx, sx, sy, upx, 'citizen', kCol, { facing, step, carry });
+            drawn++;
+          }
+        }
       }
     }
 
@@ -405,6 +679,8 @@ export class Renderer {
     const occupied = [];
     const overlaps = (a, b) => a.x < b.x + b.w + 4 && a.x + a.w + 4 > b.x && a.y < b.y + b.h + 3 && a.y + a.h + 3 > b.y;
     const placeBox = (w, h, cx, cy, gap = 12, allowOverlap = false) => {
+      // 若锚点已被顶栏/底部弹窗遮挡，不再把标签硬拽到可视边缘导致层叠错位
+      if (cy < safeTop - 10 || cy > safeBottom + 10 || cx < -24 || cx > vw + 24) return null;
       const cands = [
         [0, -(gap + h / 2)], [0, gap + h / 2],
         [gap + w / 2, 0], [-(gap + w / 2), 0],
@@ -473,7 +749,7 @@ export class Renderer {
       const isCap = k.capitalCityId === city.id;
       const isSel = !!(selected && ((selected.kind === 'city' && selected.id === city.id) || (selected.kind === 'kingdom' && selected.id === city.kingdomId)));
       const r = Math.max(3, scale * 0.55);
-      if (scale < 4.2) {
+      if (scale < 3.4) {
         ctx.fillStyle = color;
         ctx.fillRect(Math.round(sx - r / 2), Math.round(sy - r / 2), Math.round(r), Math.round(r));
         ctx.strokeStyle = '#1d120a';
@@ -484,7 +760,10 @@ export class Renderer {
           ctx.fillRect(Math.round(sx) - 1, Math.round(sy) - 1, 3, 3);
         }
       }
-      if (isCap && mode === 'political') drawPixelIcon(ctx, 'crown', sx, sy - r - 7, scale >= 3.4 ? 1.3 : 1, '#ffe08a', '#2d1c10');
+      if (isCap && (mode === 'political' || mode === 'war')) drawPixelIcon(ctx, 'crown', sx, sy - r - 7, scale >= 3.4 ? 1.3 : 1, '#ffe08a', '#2d1c10');
+      if (mode === 'trade' && (city.local?.tradeRoutes > 0 || (city.buildings || []).some((b) => b.type === 'market' || b.type === 'dock'))) {
+        drawPixelIcon(ctx, 'gold', sx, sy - r - 7, scale >= 3.4 ? 1.2 : 1, '#ffd45e', '#2d1c10');
+      }
       // 密谋中的城市：城头火种标记，概览缩放亦可见
       if (!isCap && plotByCity.has(city.id)) drawPixelIcon(ctx, 'fire', sx, sy - r - 8, scale >= 3.4 ? 1.3 : 1, '#d67a2e', '#2d1c10');
       cityInfos.push({ city, k, sx, sy, color, isCap, isSel });
@@ -632,6 +911,67 @@ export class Renderer {
       }
     }
 
+    // 家族视图与同盟视图专有地图标签（家族名 / 同盟旗号），消除此前无文字标识的空白感
+    if (mode === 'clan') {
+      const shownClans = new Set();
+      for (const info of cityInfos) {
+        const k = info.k;
+        const lord = info.city.lordId ? world.getPerson(info.city.lordId) : null;
+        const clan = (lord?.clanId ? world.getClan(lord.clanId) : null) || (k.royalClanId ? world.getClan(k.royalClanId) : null);
+        if (!clan || !clan.alive || shownClans.has(clan.id)) continue;
+        shownClans.add(clan.id);
+        const label = `${clan.name} · ${clan.members.length}人`;
+        ctx.font = `700 13px ${MAP_FONT}`;
+        const tw = ctx.measureText(label).width;
+        const rect = placeBox(Math.ceil(tw) + 18, 20, info.sx, info.sy, scale * 0.8 + 10, info.isSel);
+        if (!rect) continue;
+        this.labelHits.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h, kind: 'clan', id: clan.id });
+        const lx = rect.x + 15;
+        const ly = rect.y + rect.h / 2;
+        ctx.fillStyle = 'rgba(20,12,6,0.72)';
+        ctx.fillRect(rect.x, ly - 5, 10, 10);
+        ctx.fillStyle = info.color;
+        ctx.fillRect(rect.x + 1, ly - 4, 8, 8);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.strokeStyle = HALO;
+        ctx.lineWidth = 3.4;
+        ctx.strokeText(label, lx, ly);
+        ctx.fillStyle = info.color;
+        ctx.fillText(label, lx, ly);
+        ctx.textAlign = 'start';
+        ctx.textBaseline = 'alphabetic';
+      }
+    } else if (mode === 'alliance') {
+      for (const al of world.alliances || []) {
+        if (!al.active || !al.members?.length) continue;
+        const leadK = world.getKingdom(al.members[0]);
+        const cap = leadK ? world.getCity(leadK.capitalCityId) : null;
+        if (!cap || !cap.alive) continue;
+        const ax = sxOf((cap.center % mw) + 0.5);
+        const ay = syOf(Math.floor(cap.center / mw) + 0.5);
+        if (ax < -60 || ay < -60 || ax > vw + 60 || ay > vh + 60) continue;
+        const col = allianceColorOf(al);
+        const label = `${al.name} (${al.members.length}国)`;
+        ctx.font = `700 14px ${MAP_FONT}`;
+        const tw = ctx.measureText(label).width;
+        const rect = placeBox(Math.ceil(tw) + 20, 22, ax, ay, scale * 0.85 + 11, false);
+        if (!rect) continue;
+        this.labelHits.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h, kind: 'alliance', id: al.id });
+        const ly = rect.y + rect.h / 2;
+        drawPixelIcon(ctx, 'alliance', rect.x + 7, ly, 1, col, '#2d1c10');
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.strokeStyle = HALO;
+        ctx.lineWidth = 3.6;
+        ctx.strokeText(label, rect.x + 17, ly);
+        ctx.fillStyle = col;
+        ctx.fillText(label, rect.x + 17, ly);
+        ctx.textAlign = 'start';
+        ctx.textBaseline = 'alphabetic';
+      }
+    }
+
     // 征军军旗标签（优先于普通城市名，但让位于都城标签）
     const armyLabels = new Map();
     for (const army of world.armies) {
@@ -652,10 +992,12 @@ export class Renderer {
     }
 
     // 城市地名：非像素宋体、国色、浅色柔边（不用黑描边）
-    // 城市/家族/联盟/地形/贸易/战争显示全部城市；政治视图只显示被选中的非首都城市（首都由国家标签呈现）
+    // 城市/家族/联盟/地形/贸易/战争显示城市名；政治视图近景（scale>=4.4）也显示次级城邑名
     if (scale >= 2.3) {
       const fs = scale >= 5 ? 14 : 12;
-      const names = (mode === 'political' ? cityInfos.filter((i) => i.isSel && !i.isCap) : cityInfos)
+      const names = (mode === 'political'
+        ? cityInfos.filter((i) => !i.isCap && (i.isSel || scale >= 4.4))
+        : cityInfos)
         .sort((a, b) => (b.isSel - a.isSel) || (b.isCap - a.isCap) || (b.city.pop || 0) - (a.city.pop || 0));
       for (const info of names) {
         const { city, sx, sy, color, isSel } = info;
@@ -748,11 +1090,25 @@ export class Renderer {
       ctx.setLineDash([]);
     }
 
-    // 围城 / 占领标记
+    // 围城 / 占领标记与渐进占领瓦片高亮（参考 WorldBox MapIconLibrary.drawCapturingZones）
     for (const [cityId, info] of besieged) {
       const city = world.getCity(cityId);
       if (!city || !city.alive) continue;
       const prog = info?.progress || 0;
+      const byCol = world.getKingdom(info?.by)?.color || '#e2ab3b';
+      if (mode !== 'terrain' && prog > 0.02) {
+        const capTiles = capturedTileSlice(world, city, prog);
+        if (capTiles.length) {
+          const pulseA = (0.34 + 0.18 * Math.sin(timeMs / 180)).toFixed(2);
+          ctx.fillStyle = rgba(byCol, Number(pulseA));
+          const ts = Math.ceil(scale);
+          for (const ti of capTiles) {
+            const tx = ti % mw, ty = Math.floor(ti / mw);
+            if (tx < vis.x0 - 1 || tx > vis.x1 + 1 || ty < vis.y0 - 1 || ty > vis.y1 + 1) continue;
+            ctx.fillRect(Math.floor(sxOf(tx)), Math.floor(syOf(ty)), ts, ts);
+          }
+        }
+      }
       const sx = sxOf((city.center % world.width) + 0.5);
       const sy = syOf(Math.floor(city.center / world.width) + 0.5);
       const r = Math.max(18, scale * 4.2);
@@ -762,7 +1118,7 @@ export class Renderer {
       ctx.beginPath();
       ctx.arc(sx, sy, r, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.strokeStyle = '#e2ab3b';
+      ctx.strokeStyle = byCol;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(sx, sy, r, 0, Math.PI * 2);
@@ -775,7 +1131,7 @@ export class Renderer {
       ctx.fillRect(bx - 2, by - 2, bw + 4, bh + 4);
       ctx.fillStyle = '#d9bf88';
       ctx.fillRect(bx, by, bw, bh);
-      ctx.fillStyle = world.getKingdom(info?.by)?.color || '#e2ab3b';
+      ctx.fillStyle = byCol;
       ctx.fillRect(bx, by, Math.round(bw * clamp(prog, 0, 1)), bh);
       ctx.font = `700 12px ${TAG_FONT}`;
       ctx.textAlign = 'center';
@@ -786,6 +1142,42 @@ export class Renderer {
       ctx.fillStyle = '#fff3d0';
       ctx.fillText(txt, sx, by - 6);
       ctx.textAlign = 'start';
+    }
+
+    // 战争箭头提示（参考 WorldBox arrows_army_targets：战争/选中视角下指示征军攻势去向）
+    for (const army of world.armies) {
+      if (!army.alive || army.kind !== 'field' || army.battleId || !army.targetCityId) continue;
+      const isSel = selected && selected.kind === 'army' && selected.id === army.id;
+      if (!isSel && mode !== 'war') continue;
+      if (army.objective === 'return' || army.state === 'routing') continue;
+      const tc = world.getCity(army.targetCityId);
+      if (!tc || !tc.alive || tc.kingdomId === army.kingdomId) continue;
+      const ax = sxOf(army.x), ay = syOf(army.y);
+      const tx = sxOf((tc.center % mw) + 0.5), ty = syOf(Math.floor(tc.center / mw) + 0.5);
+      const distPx = Math.hypot(tx - ax, ty - ay);
+      if (distPx < 14) continue;
+      const kCol = world.getKingdom(army.kingdomId)?.color || '#e54d3b';
+      const ang = Math.atan2(ty - ay, tx - ax);
+      const ex = tx - Math.cos(ang) * Math.max(8, scale * 1.4);
+      const ey = ty - Math.sin(ang) * Math.max(8, scale * 1.4);
+      ctx.strokeStyle = rgba(kCol, 0.86);
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.lineDashOffset = -(timeMs / 48);
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.lineDashOffset = 0;
+      const ah = 7;
+      ctx.fillStyle = kCol;
+      ctx.beginPath();
+      ctx.moveTo(ex + Math.cos(ang) * 4, ey + Math.sin(ang) * 4);
+      ctx.lineTo(ex - Math.cos(ang - 0.52) * ah, ey - Math.sin(ang - 0.52) * ah);
+      ctx.lineTo(ex - Math.cos(ang + 0.52) * ah, ey - Math.sin(ang + 0.52) * ah);
+      ctx.closePath();
+      ctx.fill();
     }
 
     // 征军（行军/围城/待命，未进入战役的）
@@ -822,17 +1214,15 @@ export class Renderer {
         const ring = army.state === 'sieging' && army.targetCityId;
         const offsets = formationOffsets(army.units.length, ring ? 'circle' : (army.formation || 'block'));
         const placed = placeOffsets(offsets, army.x, army.y, ring ? 0 : angle, 0, null);
-        const r = clamp(scale * 0.18, 1.3, 2.8);
+        const upx = clamp(Math.floor(scale / 4.2), 1, 3);
+        const facing = Math.cos(angle) < -0.15 ? -1 : 1;
+        const step = Math.floor(timeMs / 210 + army.id) % 2;
         for (let i = 0; i < army.units.length; i++) {
           const au = army.units[i];
           const pt = placed[i];
           if (!pt) continue;
           const ux = sxOf(pt.x), uy = syOf(pt.y);
-          ctx.fillStyle = au.isLeader ? '#ffe6a0' : color;
-          ctx.fillRect(Math.round(ux - r), Math.round(uy - r), Math.round(r * 2), Math.round(r * 2));
-          ctx.strokeStyle = au.isLeader ? '#2d1c10' : 'rgba(20,12,6,0.65)';
-          ctx.lineWidth = au.isLeader ? 1.6 : 0.8;
-          ctx.strokeRect(Math.round(ux - r) - 0.5, Math.round(uy - r) - 0.5, Math.round(r * 2) + 1, Math.round(r * 2) + 1);
+          drawPixelUnit(ctx, ux, uy, upx, 'soldier', color, { isLeader: !!au.isLeader, facing, step });
         }
       } else {
         const r = clamp(scale * 0.55, 2.5, 4.5);
@@ -892,18 +1282,35 @@ export class Renderer {
       const al = [0, 0];
       const cx = sxOf(battle.centerX);
       const cy = syOf(battle.centerY);
-      // 以简化的色点呈现个体与群体（不绘制小人）；动静由阵形散聚与交锋火光体现
+      // 战役：像素士兵与遗骸盾牌（近景像素士兵，远景紧凑像素点）
+      const upx = clamp(Math.floor(scale / 4.2), 1, 3);
+      const usePixelUnit = scale >= 3.4;
       for (const u of battle.units) {
-        if (u.state === 'dead' || u.state === 'escaped') continue;
         const sx = sxOf(u.x), sy = syOf(u.y);
         if (sx < -20 || sy < -20 || sx > vw + 20 || sy > vh + 20) continue;
+        if (u.state === 'dead') {
+          if (usePixelUnit) drawDeadMarker(ctx, sx, sy, upx, colors[u.side]);
+          continue;
+        }
+        if (u.state === 'escaped') continue;
         al[u.side]++;
         const r = (u.isLeader ? 1.5 : 1) * clamp(scale * 0.2, 1.3, 2.8);
         if (u.state === 'rout') {
           eff[u.side] += 0.25;
-          ctx.strokeStyle = rgba(colors[u.side], 0.8);
+          ctx.strokeStyle = rgba(colors[u.side], 0.85);
           ctx.lineWidth = 1.4;
           ctx.strokeRect(Math.round(sx - r), Math.round(sy - r), Math.round(r * 2), Math.round(r * 2));
+        } else if (usePixelUnit) {
+          eff[u.side] += 1;
+          const facing = (u.fx ?? 1) < -0.1 ? -1 : 1;
+          const step = Math.floor(timeMs / 170 + (u.pid || 0)) % 2;
+          drawPixelUnit(ctx, sx, sy, upx, 'soldier', colors[u.side], {
+            isLeader: !!u.isLeader,
+            facing,
+            step,
+            flash: (u.flash || 0) > 0,
+            swing: (u.swing || 0) > 0,
+          });
         } else {
           eff[u.side] += 1;
           ctx.fillStyle = u.flash > 0 ? '#fff6dc' : colors[u.side];
@@ -1088,7 +1495,7 @@ export class Renderer {
         });
       }
     }
-    // 谋划气泡：悬于谋划国王的都城（宣战/结盟）或起事城主之城（自立）
+    // 谋划气泡：悬于谋划国王的都城（宣战/结盟）或起事城主之城（自立），点击打开谋划详情卡
     for (const b of plotBubbles) {
       const p = b.plot;
       drawPlotBubble(ctx, b.x, b.y, {
@@ -1104,23 +1511,111 @@ export class Renderer {
         y: b.rect.y,
         w: b.rect.w,
         h: b.rect.h,
-        kind: p.type === 'rebellion' ? 'city' : 'kingdom',
-        id: p.type === 'rebellion' ? p.initiatorCityId : p.initiatorKingdomId,
+        kind: 'plot',
+        id: p.id,
       });
     }
 
-    // 工具笔刷
+    // 飘动像素云影与季节飘絮（参考 WorldBehaviourClouds）
+    const cloudCount = 5;
+    for (let ci = 0; ci < cloudCount; ci++) {
+      const speed = 1.1 + (ci % 3) * 0.35;
+      const cxWorld = (((timeMs / 1000) * speed + ci * (mw * 0.28)) % (mw + 36)) - 18;
+      const cyWorld = ((ci * 37 + 14) % Math.max(12, world.height - 16)) + 8;
+      const csx = sxOf(cxWorld);
+      const csy = syOf(cyWorld);
+      const cw = scale * (10 + (ci % 2) * 5);
+      const ch = scale * 4.5;
+      if (csx + cw < -40 || csy + ch < -40 || csx - cw > vw + 40 || csy - ch > vh + 40) continue;
+      ctx.fillStyle = 'rgba(14,22,28,0.11)';
+      ctx.fillRect(Math.round(csx - cw / 2), Math.round(csy), Math.round(cw), Math.round(ch));
+      ctx.fillRect(Math.round(csx - cw * 0.3), Math.round(csy - ch * 0.45), Math.round(cw * 0.6), Math.round(ch * 0.45));
+      ctx.fillStyle = 'rgba(255,252,244,0.13)';
+      ctx.fillRect(Math.round(csx - cw / 2), Math.round(csy - ch * 1.1), Math.round(cw), Math.round(ch * 0.85));
+      ctx.fillRect(Math.round(csx - cw * 0.3), Math.round(csy - ch * 1.5), Math.round(cw * 0.6), Math.round(ch * 0.45));
+    }
+    if (season.id === 'winter' || season.id === 'autumn' || season.id === 'spring') {
+      const snowCol = season.id === 'winter' ? 'rgba(244,250,255,0.65)' : season.id === 'autumn' ? 'rgba(218,138,44,0.48)' : 'rgba(255,212,226,0.48)';
+      ctx.fillStyle = snowCol;
+      for (let pi = 0; pi < 22; pi++) {
+        const px = ((pi * 173 + timeMs * (0.018 + (pi % 3) * 0.008)) % vw);
+        const py = safeTop + ((pi * 97 + timeMs * (0.025 + (pi % 2) * 0.012)) % Math.max(40, safeBottom - safeTop));
+        const sz = (pi % 3 === 0) ? 3 : 2;
+        ctx.fillRect(Math.round(px), Math.round(py), sz, sz);
+      }
+    }
+
+    // 玩家施法 VFX 粒子特效
+    if (this.vfx.length) {
+      this.vfx = this.vfx.filter((v) => timeMs - v.at < v.duration);
+      for (const v of this.vfx) {
+        const p = clamp((timeMs - v.at) / v.duration, 0, 1);
+        const alpha = 1 - p;
+        const sx = sxOf(v.wx), sy = syOf(v.wy);
+        const rad = (0.8 + p * 3.2) * Math.max(4, scale);
+        ctx.strokeStyle = rgba(v.color, alpha * 0.9);
+        ctx.lineWidth = Math.max(1.5, 3 * (1 - p * 0.5));
+        ctx.strokeRect(Math.round(sx - rad), Math.round(sy - rad), Math.round(rad * 2), Math.round(rad * 2));
+        ctx.fillStyle = rgba(v.color, alpha);
+        for (let k = 0; k < 6; k++) {
+          const ang = k * 1.047 + p * 2.4;
+          const dist = rad * (0.7 + p * 0.5);
+          const x = Math.round(sx + Math.cos(ang) * dist);
+          const y = Math.round(sy + Math.sin(ang) * dist - p * 12);
+          ctx.fillRect(x - 1, y - 1, 3, 3);
+        }
+      }
+    }
+
+    // 两步直点外交/军事箭头（参考 WorldBox whisper_of_war 连线提示）
     const tool = uiState.tool;
     const pointer = uiState.pointerWorld;
-    if (tool && pointer && tool.tileTool) {
+    if (tool && tool.stepA && pointer) {
+      let ax = null, ay = null, col = '#e2ab3b';
+      if (tool.stepA.kind === 'kingdom') {
+        const k = world.getKingdom(tool.stepA.id);
+        const cap = k ? world.getCity(k.capitalCityId) : null;
+        if (cap) { ax = (cap.center % mw) + 0.5; ay = Math.floor(cap.center / mw) + 0.5; col = k.color; }
+      } else if (tool.stepA.kind === 'city') {
+        const c = world.getCity(tool.stepA.id);
+        if (c) { ax = (c.center % mw) + 0.5; ay = Math.floor(c.center / mw) + 0.5; }
+      } else if (tool.stepA.kind === 'army') {
+        const a = world.getArmy(tool.stepA.id);
+        if (a) { ax = a.x; ay = a.y; }
+      }
+      if (ax != null) {
+        const x1 = sxOf(ax), y1 = syOf(ay);
+        const x2 = sxOf(pointer.x + 0.5), y2 = syOf(pointer.y + 0.5);
+        const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - 28;
+        ctx.strokeStyle = 'rgba(20,12,6,0.75)';
+        ctx.lineWidth = 4;
+        ctx.setLineDash([8, 5]);
+        ctx.lineDashOffset = -(timeMs / 40);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.quadraticCurveTo(mx, my, x2, y2);
+        ctx.stroke();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.quadraticCurveTo(mx, my, x2, y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineDashOffset = 0;
+      }
+    }
+
+    // 工具笔刷（方形网格/圆形准星提示）
+    if (tool && pointer && (tool.tileTool || tool.directMap)) {
       const sx = sxOf(pointer.x + 0.5);
       const sy = syOf(pointer.y + 0.5);
       const r = (tool.brush || 1) * scale;
-      ctx.fillStyle = 'rgba(226,171,59,0.18)';
-      ctx.fillRect(sx - r, sy - r, r * 2, r * 2);
-      ctx.strokeStyle = '#e2ab3b';
+      ctx.fillStyle = 'rgba(226,171,59,0.22)';
+      ctx.fillRect(Math.round(sx - r), Math.round(sy - r), Math.round(r * 2), Math.round(r * 2));
+      ctx.strokeStyle = '#ffe18a';
       ctx.lineWidth = 2;
-      ctx.strokeRect(sx - r, sy - r, r * 2, r * 2);
+      ctx.strokeRect(Math.round(sx - r), Math.round(sy - r), Math.round(r * 2), Math.round(r * 2));
     }
     if (tool && tool.data?.cityId) {
       const c = world.getCity(tool.data.cityId);
