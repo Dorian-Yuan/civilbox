@@ -74,10 +74,8 @@ export function renderStart(app) {
   const sizes = MAP_SIZES;
   return `
   <div class="start-wrap">
-    <span class="version-tag start-version">v${APP_VERSION}</span>
     <header class="start-hero">
       <h1 class="start-title">CIVIL<em>BOX</em></h1>
-      <p class="start-sub">华夏人文沙盒 · 氏族 · 邦国 · 天命</p>
     </header>
     <section class="start-panel">
       <div class="start-layout">
@@ -101,15 +99,14 @@ export function renderStart(app) {
             <div class="search-box">${icon('globe')}<input id="seed-input" type="text" inputmode="numeric" value="${esc(c.seed)}" data-role="seed" aria-label="世界种子" /></div>
             <button class="btn btn-ghost" data-action="start-random-seed">随机</button>
           </div>
-          <div class="start-step"><span class="step-no">4</span><h2>启程方式</h2></div>
           <div class="start-actions">
             <button class="btn btn-primary btn-lg" data-action="start-generate">${icon('sparkle')}进入创世（亲手撒人）</button>
-            <button class="btn btn-gold btn-block" data-action="start-quick-evolve">${icon('play')}四部群雄开局（直接演化）</button>
-            <button class="btn btn-ghost btn-block" data-action="start-open-saves">${icon('save')}读取已有存档</button>
+            <button class="btn btn-ghost" data-action="start-open-saves" aria-label="读取已有存档" title="读取已有存档">${icon('save')}读档</button>
           </div>
         </div>
       </div>
     </section>
+    <span class="version-tag start-version">v${APP_VERSION}</span>
   </div>`;
 }
 
@@ -321,8 +318,7 @@ export function renderToolBar(app) {
         ${tool.prefillSummary ? `<span class="badge badge-good">${esc(tool.prefillSummary)}</span>` : ''}
         <span class="spacer"></span>
         ${creation
-          ? `${!hasBands ? `<button class="btn btn-gold btn-sm" data-action="auto-seed-evolution">${icon('sparkle')}一键四部演化</button>` : ''}
-             <button class="btn btn-primary btn-sm" data-action="start-evolution">${icon('play')}开始演化</button>`
+          ? `<button class="btn btn-primary btn-sm" data-action="start-evolution">${icon('play')}开始演化</button>`
           : `${tool.needs?.length ? `<button class="btn btn-ghost btn-sm" data-action="tool-picker">选名单</button>` : ''}
              <button class="btn btn-danger btn-sm" data-action="tool-cancel">${icon('close')}取消</button>`}
       </div>
