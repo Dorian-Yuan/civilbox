@@ -7,7 +7,7 @@ import { makeTestWorld } from './helpers.mjs';
 import { advanceDays } from '../src/sim/simulation.js';
 import { cityAddBuilding, claimTile } from '../src/entities/city.js';
 import { updateCityTerritory } from '../src/sim/city_ai.js';
-import { updateWartimeBorderPush, stepArmyBorderPush, MIN_ENEMY_CORE_TILES } from '../src/sim/border_war.js';
+import { updateWartimeBorderPush, stepArmyBorderPush, MIN_ENEMY_CORE_TILES, isTileStealable } from '../src/sim/border_war.js';
 import { declareWar } from '../src/sim/war.js';
 import { createPerson } from '../src/entities/person.js';
 import { addUnitToArmy, ensureGarrison } from '../src/sim/armies.js';
@@ -126,18 +126,36 @@ test('两国交战时领土互相倾轧（边境推拉 + 大军踏境），且�
   assert.ok(totalStolen > 0, '交战接壤城市应发生疆界倾轧夺地');
   assert.ok(cityA.tiles.length > tilesA0 || cityB.tiles.length !== tilesB0, '交战双方领土格数应因倾轧发生变化');
 
-  // 强硬保护：敌城城心、现存建筑所在格与核心领土（>=12格）绝不被直接夺走
+  // 强硬保护：敌城城心、现存建筑所在格与核心领土绝不被直接夺走
   assert.equal(w.map.owner[cityB.center], cityB.id, '敌城城心不得被直接蚕食');
-  assert.ok(cityB.tiles.length >= MIN_ENEMY_CORE_TILES, '敌城核心领土不得被蚕食至 12 格以下');
+  assert.ok(cityB.tiles.length >= MIN_ENEMY_CORE_TILES, '敌城核心领土不得被蚕食至下限以下');
   for (const b of cityB.buildings) {
     assert.equal(w.map.owner[b.tile], cityB.id, '带建筑的敌方地块不得被无战斗直接夺走');
   }
 
-  // 征军踏境推进：在紧邻 A 城边境的 B 城无建筑地块上放置 A 国野战军，执行 stepArmyBorderPush 应立推疆界
-  const freshPair = findEnemyBorderPair();
+  // 征军踏境推进：在紧邻 A 城边境的 B 城核心外无建筑地块上放置 A 国野战军，执行 stepArmyBorderPush 应立推疆界
+  const findStealableBorderPair = () => {
+    const map = w.map;
+    for (const cA of w.cities) {
+      if (!cA.alive) continue;
+      for (const ti of cA.tiles) {
+        let hit = null;
+        forNeighbors4(map, ti, (j) => {
+          if (hit) return;
+          const oid = map.owner[j];
+          if (oid === -1 || oid === cA.id) return;
+          const cB = w.getCity(oid);
+          if (cB && cB.alive && cB.kingdomId !== cA.kingdomId && isTileStealable(w, j, cB)) hit = [cA, cB, j];
+        });
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  const freshPair = findStealableBorderPair();
   if (freshPair) {
     const [fA, fB, targetB] = freshPair;
-    if (w.map.building[targetB] === -1 && targetB !== fB.center && fB.tiles.length > MIN_ENEMY_CORE_TILES) {
+    {
       const tx = targetB % w.width;
       const ty = Math.floor(targetB / w.width);
       const units = [];

@@ -2,6 +2,12 @@
 
 本项目遵循 `A.B.C` 版本：C 修复/优化/微调 +1，B 较大功能或 UI 升级 +1，A 重大重构 +1。
 
+## v0.17.1（2026-12-17）城邦核心保护圈防倾轧加固
+
+- **城邦核心不可倾轧半径（`src/sim/border_war.js` / `src/sim/city_ai.js`）**：
+  - 将每座城市以城心为圆心的核心保护半径由 `2.2` 格扩大为 **`CITY_CORE_RADIUS = 4.5` 格**（约 9×9 城郭核心区，同步提升核心保底格数 `MIN_ENEMY_CORE_TILES = 28`），统一导出 `isInCityCore`；
+  - 战时月度边境推拉（`updateWartimeBorderPush`）、野战大军踏境拓界（`stepArmyBorderPush`）以及同国邻城借地（`updateCityTerritory`）均严格跳过核心半径内的任何地块，核心区外围疆土仍正常互相倾轧，核心城郭只能通过正式围城占领易主。
+
 ## v0.17.0（2026-12-17）国家城数上限显示、原版求和算法复刻与 GodBox 25% 和谈割地
 
 - **国家面板城市 `n/m` 与超限标红（`src/sim/economy.js` / `src/sim/city_ai.js` / `src/sim/loyalty.js` / `src/ui/views.js` / `styles/components.css` / `styles/pixel.css`）**：

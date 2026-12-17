@@ -17,7 +17,11 @@ import {
 } from '../src/sim/plots.js';
 import { addUnitToArmy, ensureGarrison, raiseFieldArmy } from '../src/sim/armies.js';
 import { createPerson } from '../src/entities/person.js';
-import { foundCity, citiesOfKingdom } from '../src/entities/city.js';
+import { foundCity, citiesOfKingdom, claimTile } from '../src/entities/city.js';
+import {
+  CITY_CORE_RADIUS, isInCityCore, isTileStealable,
+  updateWartimeBorderPush, stepArmyBorderPush,
+} from '../src/sim/border_war.js';
 import { renderSheet } from '../src/ui/views.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -247,4 +251,104 @@ test('GodBox 败者割地机制：默认 25% 概率、保底 1 城豁免首都�
     if (r) hits++;
   }
   assert.ok(hits >= 65 && hits <= 135, `25% 默认割地概率在 400 次中应约命中 100 次，实际 ${hits}`);
+});
+
+test('城市核心保护半径（CITY_CORE_RADIUS = 4.5）：战时边境倾轧与大军踏境均不得触及城心核心区', () => {
+  assert.equal(CITY_CORE_RADIUS, 4.5);
+  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 2, years: 20 });
+  const ks = w.kingdoms.filter((k) => k.alive);
+  assert.ok(ks.length >= 2);
+  const [kA, kB] = ks;
+  const cityA = w.getCity(kA.capitalCityId);
+  const cityB = w.getCity(kB.capitalCityId);
+  assert.ok(cityA && cityB);
+
+  const map = w.map;
+  const W = map.width;
+  const bx = cityB.center % W;
+  const by = Math.floor(cityB.center / W);
+
+  // 在距离 B 城 10~14 格处放置一座真实相邻敌城（保证位于 maxReach 内），使两城直接接壤
+  let nearEnemyCenter = -1;
+  for (let dy = -13; dy <= 13 && nearEnemyCenter < 0; dy++) {
+    for (let dx = -13; dx <= 13 && nearEnemyCenter < 0; dx++) {
+      const d = Math.hypot(dx, dy);
+      if (d < 9.5 || d > 13) continue;
+      const tx = bx + dx;
+      const ty = by + dy;
+      if (tx < 2 || ty < 2 || tx >= W - 2 || ty >= map.height - 2) continue;
+      const ti = ty * W + tx;
+      if ((map.main[ti] === 4 || map.main[ti] === 5) && map.building[ti] === -1) nearEnemyCenter = ti;
+    }
+  }
+  assert.ok(nearEnemyCenter >= 0, '应在 B 城附近找到可筑敌城的平地');
+  const forwardA = foundCity(w, { kingdom: kA, center: nearEnemyCenter, radius: 2, isColony: true });
+  // 给前沿敌城填充居民与守军，保证其满足倾轧发动条件
+  const gA = ensureGarrison(w, forwardA);
+  for (let i = 0; i < 36; i++) addUnitToArmy(w, gA, createPerson(w, { city: forwardA, ageYears: 24 }), false);
+  forwardA.pop = 36;
+
+  // 确保 B 城拥有完整核心区（<= 4.5）与部分外围领土（4.5~6.2 格），并将紧邻 B 外围的一圈格划给前沿敌城形成贴脸战线
+  const coreTilesB = [];
+  const outerTilesB = [];
+  for (let dy = -7; dy <= 7; dy++) {
+    for (let dx = -7; dx <= 7; dx++) {
+      const tx = bx + dx;
+      const ty = by + dy;
+      if (tx < 1 || ty < 1 || tx >= W - 1 || ty >= map.height - 1) continue;
+      const ti = ty * W + tx;
+      if (map.main[ti] <= 2 || map.main[ti] === 7) continue;
+      const d = Math.hypot(dx, dy);
+      if (d <= CITY_CORE_RADIUS) {
+        if (map.owner[ti] !== cityB.id) claimTile(w, cityB, ti, { steal: true });
+        if (map.owner[ti] === cityB.id) coreTilesB.push(ti);
+      } else if (d <= 6.2) {
+        if (map.owner[ti] !== cityB.id) claimTile(w, cityB, ti, { steal: true });
+        if (map.owner[ti] === cityB.id && map.building[ti] === -1) outerTilesB.push(ti);
+      } else if (d <= 7.5 && map.building[ti] === -1) {
+        claimTile(w, forwardA, ti, { steal: true });
+      }
+    }
+  }
+  assert.ok(coreTilesB.length >= 25, `B 城核心区应有足够陆地格（实际 ${coreTilesB.length}）`);
+  assert.ok(outerTilesB.length >= 10, `B 城核心外应有可倾轧外围格（实际 ${outerTilesB.length}）`);
+
+  // 逐格断言核心区内全部不可偷、核心外无建筑格可偷
+  for (const ti of coreTilesB) {
+    assert.equal(isInCityCore(map, ti, cityB), true);
+    assert.equal(isTileStealable(w, ti, cityB), false, '城心核心半径内的地块绝不可被倾轧');
+  }
+  assert.ok(outerTilesB.some((ti) => isTileStealable(w, ti, cityB)), '核心半径外无建筑地块应可被正常倾轧');
+
+  // 宣战并让前沿敌城重兵长期倾轧 B 城（25 个月）+ 派野战大军直接踩在 B 城核心区边缘执行 stepArmyBorderPush
+  declareWar(w, kA.id, kB.id, 'conquest', { ignoreTruce: true, silentLog: true });
+  for (let m = 0; m < 25; m++) updateWartimeBorderPush(w);
+
+  const coreEdge = coreTilesB.find((ti) => {
+    const d = Math.hypot((ti % W) - bx, Math.floor(ti / W) - by);
+    return d >= 3.2 && d <= CITY_CORE_RADIUS && map.building[ti] === -1;
+  }) || cityB.center;
+  const units = [];
+  for (let i = 0; i < 12; i++) units.push({ pid: createPerson(w, { city: forwardA, ageYears: 24 }).id, isLeader: i === 0 });
+  w.armies.push({
+    id: w.nextId('army'),
+    kingdomId: kA.id,
+    homeCityId: forwardA.id,
+    kind: 'field',
+    state: 'marching',
+    objective: 'attack',
+    x: (coreEdge % W) + 0.5,
+    y: Math.floor(coreEdge / W) + 0.5,
+    units,
+    alive: true,
+  });
+  for (let s = 0; s < 5; s++) stepArmyBorderPush(w);
+
+  // 核心区内每一格都必须完好归属 B 城，一格不可被倾轧！
+  for (const ti of coreTilesB) {
+    assert.equal(map.owner[ti], cityB.id, `核心区地块 ${ti}（距城心 ${Math.hypot((ti % W) - bx, Math.floor(ti / W) - by).toFixed(2)}）不得被倾轧`);
+  }
+  // 同时核心外围确实发生了倾轧
+  const lostOuter = outerTilesB.filter((ti) => map.owner[ti] !== cityB.id).length;
+  assert.ok(lostOuter > 0, '核心半径外围领土在战时倾轧中应正常被蚕食');
 });

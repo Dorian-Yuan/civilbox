@@ -1,6 +1,6 @@
 // 战时疆界倾轧：复刻 WorldBox CityBehBorderSteal 并扩展为双向阵线推拉 + 征军踏境拓界
 // 两国交战时，接壤敌城依局部兵力、守军、箭塔与行军大军压力互相蚕食无建筑边境地块，
-// 始终保护敌城城心、现存建筑及核心领土（>=12 格），绝不绕过围城直接抹除城市。
+// 始终保护敌城以城心为圆心的核心区域（CITY_CORE_RADIUS = 4.5 格半径）、现存建筑及核心领土，绝不绕过围城直接蚕食城郭核心。
 import { clamp } from '../core/util.js';
 import { forNeighbors4, forNeighbors8 } from '../world/map_ops.js';
 import { claimTile } from '../entities/city.js';
@@ -8,20 +8,28 @@ import { isAtWarPair } from './war.js';
 import { cityZoneRange } from './economy.js';
 import { cityLevyCount, cityTowerPoints, armyEffectiveUnits } from './capture.js';
 
-export const MIN_ENEMY_CORE_TILES = 12;
-export const PROTECT_CENTER_RADIUS = 2.2;
+export const CITY_CORE_RADIUS = 4.5;
+export const PROTECT_CENTER_RADIUS = CITY_CORE_RADIUS;
+export const MIN_ENEMY_CORE_TILES = 28;
 
-function isTileStealable(world, tileIdx, enemyCity) {
+/** 判断某地块是否处于指定城市以城心为圆心的不可倾轧核心区内 */
+export function isInCityCore(map, tileIdx, city, radius = CITY_CORE_RADIUS) {
+  if (!map || !city || city.center == null || tileIdx == null || tileIdx < 0) return false;
+  if (tileIdx === city.center) return true;
+  const W = map.width;
+  const ex = city.center % W;
+  const ey = Math.floor(city.center / W);
+  const tx = tileIdx % W;
+  const ty = Math.floor(tileIdx / W);
+  return Math.hypot(tx - ex, ty - ey) <= radius;
+}
+
+export function isTileStealable(world, tileIdx, enemyCity) {
   const map = world.map;
   if (map.owner[tileIdx] !== enemyCity.id) return false;
-  if (tileIdx === enemyCity.center) return false;
+  if (isInCityCore(map, tileIdx, enemyCity)) return false;
   if (map.building[tileIdx] !== -1) return false;
   if (enemyCity.tiles.length <= MIN_ENEMY_CORE_TILES) return false;
-  const ex = enemyCity.center % map.width;
-  const ey = Math.floor(enemyCity.center / map.width);
-  const tx = tileIdx % map.width;
-  const ty = Math.floor(tileIdx / map.width);
-  if (Math.hypot(tx - ex, ty - ey) <= PROTECT_CENTER_RADIUS) return false;
   return true;
 }
 
