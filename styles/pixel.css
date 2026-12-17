@@ -262,8 +262,8 @@ h1, h2, h3, h4, strong, b { font-weight: var(--fw-regular); }
 .sheet.game-window {
   left: 6px; right: 6px;
   bottom: calc(var(--dock-real-h, var(--dock-h)) + 6px);
-  height: clamp(280px, 52dvh, 540px);
-  max-height: calc(100dvh - var(--hud-top, 78px) - var(--dock-real-h, var(--dock-h)) - 16px);
+  height: clamp(280px, 52%, 540px);
+  max-height: calc(100% - var(--hud-top, 78px) - var(--dock-real-h, var(--dock-h)) - 16px);
   background: var(--c-surface);
   background-image:
     linear-gradient(rgba(120, 86, 42, 0.055) 1px, transparent 1px),

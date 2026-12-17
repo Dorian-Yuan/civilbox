@@ -1,5 +1,5 @@
 // Civilbox Service Worker：核心静态资源离线缓存（网络优先，离线回退缓存）
-const CACHE = 'civilbox-v0.13.3-1';
+const CACHE = 'civilbox-v0.13.4-1';
 const CORE = [
   './',
   './index.html',
@@ -34,7 +34,7 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (NETWORK_FIRST.test(url.pathname)) {
+  if (req.mode === 'navigate' || url.pathname.endsWith('/') || NETWORK_FIRST.test(url.pathname)) {
     event.respondWith(
       fetch(req).then((res) => {
         if (res && res.status === 200) {

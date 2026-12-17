@@ -1,10 +1,21 @@
 /* 基础样式 */
 *, *::before, *::after { box-sizing: border-box; }
-html, body {
+html {
   margin: 0;
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--c-bg);
+}
+body {
+  margin: 0;
+  padding: 0;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: auto;
   overflow: hidden;
   background: var(--c-bg);
   color: var(--c-ink);
@@ -16,7 +27,6 @@ html, body {
   overscroll-behavior: none;
   touch-action: none;
 }
-body { position: fixed; inset: 0; }
 button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
 button { cursor: pointer; border: none; background: none; padding: 0; }
 a { color: var(--c-brand-strong); text-decoration: none; }
@@ -24,7 +34,18 @@ img { display: block; max-width: 100%; }
 h1, h2, h3, h4, p { margin: 0; }
 ul, ol { margin: 0; padding: 0; list-style: none; }
 .hidden { display: none !important; }
-#app { position: fixed; inset: 0; overflow: hidden; }
+#app { position: fixed; inset: 0; width: 100%; height: auto; overflow: hidden; }
+/* 独立 PWA 全屏兜底：规避 iOS WebKit 在 standalone 模式下 100%/100dvh 漏算顶部状态栏导致底部出现不透明遮挡块 */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html, body, #app {
+    height: 100vh;
+    min-height: 100vh;
+  }
+}
+html.is-standalone, html.is-standalone body, html.is-standalone #app {
+  height: 100vh;
+  min-height: 100vh;
+}
 #map {
   position: absolute;
   inset: 0;

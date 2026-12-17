@@ -92,7 +92,20 @@ export class App {
   // 事件绑定
   // ============================================================
   _bind() {
-    window.addEventListener('resize', () => { this.renderer.resize(); this._syncHudVars(); });
+    const syncViewport = () => {
+      const standalone = window.navigator?.standalone === true
+        || window.matchMedia?.('(display-mode: standalone)').matches
+        || window.matchMedia?.('(display-mode: fullscreen)').matches;
+      document.documentElement.classList.toggle('is-standalone', !!standalone);
+      this.renderer.resize();
+      this._syncHudVars();
+    };
+    syncViewport();
+    setTimeout(syncViewport, 120);
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', () => setTimeout(syncViewport, 120));
+    window.addEventListener('pageshow', syncViewport);
+    window.visualViewport?.addEventListener('resize', syncViewport);
     document.addEventListener('click', (e) => this._onClick(e));
     document.addEventListener('input', (e) => this._onInput(e));
     document.addEventListener('change', (e) => this._onChange(e));
