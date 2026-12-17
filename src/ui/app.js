@@ -1539,6 +1539,34 @@ export class App {
     this.toast('文明之火已燃，岁月开始流转');
   }
 
+  /**
+   * 强制刷新应用（PWA 更新用）：注销 Service Worker、清空全部 Cache Storage，
+   * 再以带时间戳的 URL 重新载入，确保拿到最新 HTML / CSS / JS 与缓存版本。
+   */
+  async forceRefreshApp() {
+    if (this._forcingRefresh) return;
+    this._forcingRefresh = true;
+    sfx.play('tap');
+    const clean = (async () => {
+      try {
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((reg) => reg.unregister().catch(() => false)));
+        }
+      } catch (err) { /* 忽略 */ }
+      try {
+        if (typeof caches !== 'undefined') {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((key) => caches.delete(key).catch(() => false)));
+        }
+      } catch (err) { /* 忽略 */ }
+    })();
+    await Promise.race([clean, new Promise((resolve) => setTimeout(resolve, 800))]);
+    const url = new URL(location.href);
+    url.searchParams.set('_refresh', Date.now().toString(36));
+    location.replace(url.toString());
+  }
+
   // ============================================================
   // 输入事件
   // ============================================================
@@ -1572,6 +1600,9 @@ export class App {
         this.creation.seed = String(Math.floor(Math.random() * 900000 + 10000));
         this.startEl.innerHTML = renderStart(this);
         this._paintPreviews();
+        break;
+      case 'force-refresh':
+        this.forceRefreshApp();
         break;
       case 'start-generate':
         sfx.play('tap');

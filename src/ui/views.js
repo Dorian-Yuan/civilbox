@@ -76,7 +76,7 @@ export function renderStart(app) {
   const sizes = MAP_SIZES;
   return `
   <div class="start-wrap">
-    <span class="version-tag start-version">v${APP_VERSION}</span>
+    <button type="button" class="version-tag start-version" data-action="force-refresh" aria-label="当前版本 v${APP_VERSION}，点击强制刷新以更新应用" title="点击强制刷新并更新应用">v${APP_VERSION}</button>
     <header class="start-hero">
       <h1 class="start-title">CIVIL<em>BOX</em></h1>
     </header>
