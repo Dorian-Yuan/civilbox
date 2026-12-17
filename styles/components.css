@@ -120,6 +120,7 @@
   padding: var(--sp-3); min-width: 0;
 }
 .stat-value { font-size: var(--fs-lg); font-weight: var(--fw-bold); color: var(--c-ink); font-variant-numeric: tabular-nums; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stat-value.is-danger, .stat-grid.cols-4 .stat-value.is-danger, .section-title .aside.is-danger { color: var(--c-danger); }
 .stat-label { font-size: var(--fs-sm); color: var(--c-ink-3); margin-top: 2px; }
 
 /* 进度条 / 比例条 */

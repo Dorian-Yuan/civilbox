@@ -340,7 +340,7 @@ export function createJoinAlliancePlot(world, k, alliance, opts = {}) {
 
 /**
  * 交战国王谋划议和息兵（原版 PlotsLibrary.stop_war）：
- * 双方主战国王都城顶起和鸽气泡，约 12 个月期满罢兵议和。
+ * 发起国王都城顶起和鸽气泡，默认 24 个月（720 日，PlotAsset.time_needed_months = 24）期满罢兵议和。
  */
 export function createStopWarPlot(world, war, initiatorK, opts = {}) {
   if (!war || !war.active || !initiatorK || !initiatorK.alive) return null;
@@ -360,9 +360,8 @@ export function createStopWarPlot(world, war, initiatorK, opts = {}) {
   if (!cap || !cap.alive) return null;
   if (personHasActivePlot(world, king.id)) return null;
   const supporters = [king.id];
-  if (otherKing && otherKing.alive && !personHasActivePlot(world, otherKing.id)) supporters.push(otherKing.id);
   const id = world.nextId('plot');
-  const months = opts.months ?? 12;
+  const months = opts.months ?? PLAN_PLOT_MONTHS;
   const plot = {
     id,
     type: 'stop_war',
@@ -374,14 +373,14 @@ export function createStopWarPlot(world, war, initiatorK, opts = {}) {
     targetKingdomId: otherK.id,
     targetPersonId: otherKing?.id ?? null,
     targetWarId: war.id,
-    keepOccupied: opts.keepOccupied,
+    keepOccupied: opts.keepOccupied ?? true,
     supporters,
     leaderPersonId: king.id,
     createdDay: world.dayIndex,
     createdYear: world.year,
     createdMonth: world.month,
     progressMaxDays: months * 30,
-    cost: 0,
+    cost: opts.cost ?? 100,
     power: plotPower(king),
     byGod: false,
   };
@@ -389,7 +388,7 @@ export function createStopWarPlot(world, war, initiatorK, opts = {}) {
   logEvent(world, {
     type: 'peace',
     title: '密议息兵',
-    text: `${initiatorK.name}与${otherK.name}疲于征战（${war.name}），遣使暗通和议。`,
+    text: `${initiatorK.name}遣使赴${otherK.name}暗通和议（${war.name}），约${months}月后罢兵。`,
     refs: { plotId: id, warId: war.id, kingdomId: initiatorK.id, targetKingdomId: otherK.id, cityId: cap.id, personId: king.id },
     importance: 1,
   });
@@ -549,22 +548,7 @@ export function updateDiplomacy(world) {
       }
     }
   }
-
-  // 3) 旷日持久战事：疲惫国王密议息兵（约 12 个月后正式和谈）
-  for (const war of world.wars || []) {
-    if (!war.active) continue;
-    const months = Math.max(0, (world.dayIndex - (war.startDay || 0)) / 30);
-    if (months < 9) continue;
-    if ((world.plots || []).some((p) => p.state === 'active' && p.type === 'stop_war' && p.targetWarId === war.id)) continue;
-    const score = war.score || 0;
-    const weary = Math.abs(score) < 20 ? 0.18 : (score >= 28 || score <= -15) ? 0.24 : 0.08;
-    if (!world.rng.chance(weary)) continue;
-    const kaId = score >= 0 ? (war.mainDefenderId ?? war.defenders?.[0]) : (war.mainAttackerId ?? war.attackers?.[0]);
-    const ka = (kaId != null ? world.getKingdom(kaId) : null) || world.getKingdom(war.attackers?.[0]);
-    if (ka && ka.alive) {
-      createStopWarPlot(world, war, ka, { keepOccupied: score >= 22 });
-    }
-  }
+  // 息兵议和（stop_war）已完全移交 plots.js 按原版 WorldBox ClanManager.tryPlotStopWar 逻辑执行
 }
 
 function hasTech(k, techId) {

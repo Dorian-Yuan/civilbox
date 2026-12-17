@@ -58,7 +58,7 @@ export class World {
       chronicle: [],
       history: { wars: [], battles: [], kingdoms: [], cities: [], clans: [], persons: [] },
       settings: { autosave: true },
-      raceLaws: { fertility: 1, growth: 1, research: 1, aggression: 1, expansion: 1, talentRate: 1, lifespan: 1 },
+      raceLaws: { fertility: 1, growth: 1, research: 1, aggression: 1, expansion: 1, talentRate: 1, lifespan: 1, peaceCession: 0.25 },
       nextIds: {
         kingdom: 1, city: 1, clan: 1, person: 1, army: 1, war: 1,
         alliance: 1, route: 1, event: 1, battle: 1, plot: 1, band: 1, building: 1,

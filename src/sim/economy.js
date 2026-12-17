@@ -85,6 +85,35 @@ export function cityHasTech(kingdom, techId) {
   return !!kingdom && (kingdom.techs || []).includes(techId);
 }
 
+const MAX_CITIES_BASE = { tribe: 0, city: 1, kingdom: 3, empire: 6 };
+
+/**
+ * 国王政务对可掌控城市上限的加成（对应 WorldBox ActorBase: S.cities += (int)stewardship / 6 + 1）：
+ * 政务 0..100 映射为 0..5 城，常主（40~59）+2，昏主（<20）+0，明君（60~79）+3，大才（80+）+4~5。
+ */
+export function kingCityLimitBonus(king) {
+  if (!king || !king.alive) return 0;
+  const zheng = clamp(king.attr?.zheng ?? 40, 0, 100);
+  return Math.floor(zheng / 20);
+}
+
+/**
+ * 当前国王可掌控的城市上限（复刻 WorldBox Kingdom.getMaxCities()）：
+ * 阶段基础（0/1/3/6）+ 国王政务加成（0~5，常主 +2 对应 2/3/5/8）+ 科技加成（律法/科举/行省制），保底 1 城。
+ * 未传入 world 时按常主（+2）估算，兼容单参调用。
+ */
+export function maxCitiesFor(kingdom, world = null) {
+  if (!kingdom) return 1;
+  const base = MAX_CITIES_BASE[kingdom.stage] ?? 0;
+  const techBonus = kingdomTechEffects(kingdom).maxCitiesAdd || 0;
+  let kingBonus = 2;
+  if (world && typeof world.getPerson === 'function') {
+    const king = kingdom.rulerId ? world.getPerson(kingdom.rulerId) : null;
+    kingBonus = kingCityLimitBonus(king);
+  }
+  return Math.max(1, base + kingBonus + techBonus);
+}
+
 /** 城市月收入估算（不含贸易），供 UI/预算展示 */
 export function calcCityMonthly(world, city) {
   const kingdom = world.getKingdom(city.kingdomId);

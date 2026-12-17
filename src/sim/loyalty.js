@@ -2,12 +2,10 @@
 // 忠诚度为带符号整数（>= 0 忠顺，< 0 人心思变并可触发叛乱密谋），同时保留逐条加减明细 city.loyaltyBreakdown 供城政面板展示。
 import { clamp } from '../core/util.js';
 import { forNeighbors4 } from '../world/map_ops.js';
-import { kingdomTechEffects } from './economy.js';
+import { maxCitiesFor } from './economy.js';
 import { areOnSameLandmass } from './city_sites.js';
 
 export const UNHAPPY_LOYALTY_THRESHOLD = 0; // 原版 City.isHappy(): getLoyalty() >= 0
-
-const MAX_CITIES_BASE = { tribe: 2, city: 3, kingdom: 5, empire: 8 };
 
 const LORD_TRAIT_LOYALTY = {
   ambitious: -25,
@@ -28,13 +26,6 @@ const OPPOSITE_TRAITS = [
   ['pious', 'greedy'],
   ['diligent', 'mediocre'],
 ];
-
-function maxCitiesOf(kingdom) {
-  if (!kingdom) return 2;
-  const base = MAX_CITIES_BASE[kingdom.stage] || 2;
-  const bonus = kingdomTechEffects(kingdom).maxCitiesAdd || 0;
-  return base + bonus;
-}
 
 function citiesShareBorder(world, a, b) {
   if (!a || !b || !a.tiles?.length || !b.tiles?.length) return false;
@@ -175,7 +166,7 @@ export function calculateCityLoyalty(world, city, ctx = null) {
 
   // 12. cities（超城数上限惩罚：每超 1 城 -25）
   if (!isCap) {
-    const maxC = maxCitiesOf(k);
+    const maxC = maxCitiesFor(k, world);
     if ((k.cities?.length || 0) > maxC) {
       add('cities', `超城数上限（${k.cities.length}/${maxC}）`, (maxC - k.cities.length) * 25);
     }

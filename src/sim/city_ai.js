@@ -7,19 +7,11 @@ import { findPath } from '../world/pathfinding.js';
 import { isWalkableAt, forNeighbors4, forNeighbors8 } from '../world/map_ops.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
-import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal, cityMaxHouses, cityZoneRange } from './economy.js';
+import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal, cityMaxHouses, cityZoneRange, maxCitiesFor, kingCityLimitBonus } from './economy.js';
 import { computeGoodCitySites, findColonySiteForCity, areOnSameLandmass } from './city_sites.js';
 import { updateCityLoyalty, calculateCityLoyalty } from './loyalty.js';
 
-export { cityHousingTotal, cityMaxHouses, cityZoneRange, updateCityLoyalty, calculateCityLoyalty };
-
-const MAX_CITIES = { tribe: 2, city: 3, kingdom: 5, empire: 8 };
-
-export function maxCitiesFor(kingdom) {
-  const base = MAX_CITIES[kingdom.stage] || 2;
-  const bonus = kingdom ? (kingdomTechEffects(kingdom).maxCitiesAdd || 0) : 0;
-  return base + bonus;
-}
+export { cityHousingTotal, cityMaxHouses, cityZoneRange, maxCitiesFor, kingCityLimitBonus, updateCityLoyalty, calculateCityLoyalty };
 
 /**
  * 月度边界扩张（完全复刻 WorldBox CityBehBorderGrowth + CityZoneGrowth）：
@@ -188,8 +180,8 @@ export function tryColonize(world, city, sites = null) {
     }
   }
 
-  // 2) 新建城市：受国家城数上限与原版选址规则约束
-  if (citiesOfKingdom(world, kingdom).length >= maxCitiesFor(kingdom)) return null;
+  // 2) 新建城市：受当前国王掌控城数上限与原版选址规则约束
+  if (citiesOfKingdom(world, kingdom).length >= maxCitiesFor(kingdom, world)) return null;
   const site = findColonySiteForCity(world, city, sites, kingdom);
   if (!site) return null;
   const movers = pickSettlers(world, city, 7);
