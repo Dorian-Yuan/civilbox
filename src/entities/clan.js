@@ -75,6 +75,7 @@ export function foundClan(world, founder, city, opts = {}) {
   world.clanById.set(id, clan);
   founder.clanId = id;
   founder.notable = true;
+  founder.prestige = Math.max(0, Math.round((founder.prestige || 0) + 20));
   // 参考原版家族建立：族长同姓子嗣随父/母入族，形成血缘家族
   let kin = 0;
   for (const p of world.people) {

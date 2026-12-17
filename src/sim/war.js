@@ -5,6 +5,7 @@ import { pairKey, clamp } from '../core/util.js';
 import { transferCity, findBuildingTile } from '../entities/city.js';
 import { finalizeKingdomEnd, checkKingdomAlive } from './succession.js';
 import { disbandArmy } from './battle.js';
+import { addPersonPrestige } from './prestige.js';
 import { cancelBuildProject } from './building_ai.js';
 
 export function hasTruce(world, a, b) {
@@ -207,6 +208,10 @@ export function captureCity(world, army, city, opts = {}) {
   }
   transferCity(world, city, capturedBy, { cause: opts.cause || '被占领' });
   capturedBy.lastConquestYear = world.year;
+  const capKing = capturedBy.rulerId ? world.getPerson(capturedBy.rulerId) : null;
+  if (capKing && capKing.alive) addPersonPrestige(capKing, wasCapital ? 60 : 30);
+  const capGen = army?.leaderId ? world.getPerson(army.leaderId) : null;
+  if (capGen && capGen.alive) addPersonPrestige(capGen, wasCapital ? 70 : 35);
   city.morale = clamp((city.morale || 50) - 18, 0, 100);
   city.prosperity = clamp((city.prosperity || 50) - 12, 0, 100);
   city.captureTicks = 0;

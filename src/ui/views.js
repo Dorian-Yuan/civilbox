@@ -1543,7 +1543,7 @@ function renderPersonSheet(app, sheet) {
       <div class="stat"><div class="stat-value">${p.alive ? p.age : (p.deathYear - p.birthYear)}</div><div class="stat-label">${p.alive ? '年龄' : '享年'}</div></div>
       <div class="stat"><div class="stat-value">${p.alive ? '在世' : (p.deathYear || '?') + '年'}</div><div class="stat-label">${p.alive ? '状态' : '谢世'}</div></div>
       <div class="stat"><div class="stat-value">${p.gender === 'm' ? '男' : '女'}</div><div class="stat-label">性别</div></div>
-      <div class="stat"><div class="stat-value">${p.prestige || 0}</div><div class="stat-label">声望</div></div>
+      <div class="stat"><div class="stat-value">${num(p.prestige || 0)}</div><div class="stat-label">声望</div></div>
     </div>
     ${!p.alive ? `<div class="hint-line" style="margin-top:10px">${icon('hourglass')}${esc(p.cause || '逝世')}${kingRec ? ` · 谥【${kingRec.rec.title}】` : ''}</div>` : ''}
     <div class="section">

@@ -212,7 +212,7 @@ export function notables(world, filter = 'all') {
       sub: [city?.name, kingdom?.name, p.clanId ? world.getClan(p.clanId)?.name : null].filter(Boolean).join(' · '),
     });
   }
-  list.sort((a, b) => (ROLE_ORDER[a.role] ?? 9) - (ROLE_ORDER[b.role] ?? 9) || b.age - a.age);
+  list.sort((a, b) => (ROLE_ORDER[a.role] ?? 9) - (ROLE_ORDER[b.role] ?? 9) || (b.person.prestige || 0) - (a.person.prestige || 0) || b.age - a.age);
   return list;
 }
 
