@@ -77,6 +77,7 @@ export function updateCityTerritory(world) {
             if (o === -1 || o === city.id) return;
             const oc = world.getCity(o);
             if (!oc || !oc.alive || oc.kingdomId !== city.kingdomId) return;
+            if (j === oc.center || map.building[j] !== -1) return;
             if (oc.tiles.length < 72 || oc.tiles.length < city.tiles.length + 32) return;
             if (!donorPick || oc.tiles.length > donorPick.score) donorPick = { score: oc.tiles.length, tile: j };
           });

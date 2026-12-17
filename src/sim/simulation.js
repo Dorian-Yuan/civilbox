@@ -4,6 +4,7 @@ import { updateEconomy, updateKingdomEconomy } from './economy.js';
 import { updateDemography, updateAging } from './demography.js';
 import { updateCityConstruction } from './building_ai.js';
 import { updateCityTerritory, updateCityAI, updateCityLoyalty } from './city_ai.js';
+import { updateWartimeBorderPush, stepArmyBorderPush } from './border_war.js';
 import { updateResearch } from './research.js';
 import { updateTrade } from './trade.js';
 import { updateDiplomacy } from './diplomacy.js';
@@ -38,6 +39,9 @@ export function runDay(world, opts = {}) {
   // 日级系统
   stepBands(world, 1);
   stepArmiesDaily(world);
+  if (world.dayIndex % 4 === 0 && (world.wars || []).some((w) => w.active)) {
+    stepArmyBorderPush(world);
+  }
   stepPlotsDaily(world);
   if (!opts.skipBattles) updateBattles(world, opts.battleDt ?? 0.2);
   if (newMonth) runMonthly(world);
@@ -55,6 +59,7 @@ export function runMonthly(world) {
     if (city.alive) updateCityConstruction(world, city);
   }
   updateCityTerritory(world);
+  updateWartimeBorderPush(world);
   updateCityLoyalty(world);
   updateCityAI(world);
   updateResearch(world);

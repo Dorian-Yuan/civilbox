@@ -70,6 +70,9 @@ export function claimTile(world, city, i, opts = {}) {
         prev.tiles.pop();
         prev.territoryCount = prev.tiles.length;
       }
+      if (prev.buildProject && prev.buildProject.tile === i) {
+        prev.buildProject = null;
+      }
     }
   }
   map.owner[i] = city.id;
@@ -213,24 +216,165 @@ export function cityRemoveBuilding(world, city, b) {
   if (b.tile != null && map.building[b.tile] === b.id) map.building[b.tile] = -1;
 }
 
+/**
+ * 城邦分区建筑选址（参考 WorldBox CityBehBuild 分区与间距）：
+ * - 民居（house）：分散铺展于全城各街区（2~85% 城径），保持院落间距并借道路成片，不再挤死在城心；
+ * - 农庄（farm）：优先落于外围开阔肥田（45%~94% 城径），适度成片形成农田区；
+ * - 伐木场/采石场/矿场：就近贴合林地/山丘资源富集处；
+ * - 瞭望塔/城墙：优先布防于外环与城疆边境，且塔间保持纵深间隔；
+ * - 市政/商业建筑（集市/粮仓/学堂/神庙/医馆/兵营/铁匠铺）：环绕中内环错落排布，保留间距不叠压。
+ */
 export function findBuildingTile(world, city, type) {
   const def = BUILDING_BY_ID[type];
   if (!def) return -1;
   const map = world.map;
+  const W = map.width;
   const used = new Set(city.buildings.map((b) => b.tile));
-  const cx = city.center % map.width;
-  const cy = Math.floor(city.center / map.width);
-  const candidates = city.tiles.filter((i) => !used.has(i) && map.owner[i] === city.id && map.building[i] === -1);
-  candidates.sort((a, b) => {
-    const da = Math.hypot((a % map.width) - cx, Math.floor(a / map.width) - cy);
-    const db = Math.hypot((b % map.width) - cx, Math.floor(b / map.width) - cy);
-    return da - db;
-  });
-  for (const i of candidates) {
+  const cx = city.center % W;
+  const cy = Math.floor(city.center / W);
+
+  const suitable = [];
+  let maxDist = 2;
+  for (let idx = 0; idx < city.tiles.length; idx++) {
+    const i = city.tiles[idx];
+    if (used.has(i) || map.owner[i] !== city.id || map.building[i] !== -1) continue;
+    const tx = i % W;
+    const ty = Math.floor(i / W);
+    const d = Math.hypot(tx - cx, ty - cy);
+    if (d > maxDist) maxDist = d;
     if (!tileSuitableFor(world, city, i, def)) continue;
-    return i;
+    suitable.push({ i, x: tx, y: ty, d });
   }
-  return -1;
+  if (!suitable.length) return -1;
+
+  // 确定性空间哈希：不消耗全局 world.rng，既避免干扰宏观演进随机序列，又保证同种子复现
+  const blds = city.buildings || [];
+  let typeSalt = 0;
+  for (let c = 0; c < type.length; c++) typeSalt = ((typeSalt * 31) + type.charCodeAt(c)) | 0;
+  const seedBase = ((world.seed || 1) ^ Math.imul(city.id | 0, 0x9e3779b1) ^ Math.imul(blds.length + 1, 0x85ebca6b) ^ typeSalt) | 0;
+  const tileNoise = (tileIdx) => {
+    let h = (seedBase ^ Math.imul((tileIdx + 1) | 0, 0xc2b2ae35)) >>> 0;
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x7feb352d) >>> 0;
+    h ^= h >>> 15;
+    h = Math.imul(h, 0x846ca68b) >>> 0;
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  };
+
+  // 若待选格很多，按全城均匀步长 + 确定性偏移抽样 120 格，覆盖全环各象限且兼顾性能
+  let pool = suitable;
+  if (pool.length > 120) {
+    pool = [];
+    const stride = suitable.length / 120;
+    for (let k = 0; k < 120; k++) {
+      const base = Math.floor(k * stride);
+      const span = Math.max(1, Math.floor((k + 1) * stride) - base);
+      const pick = base + Math.floor(tileNoise(k * 97 + base) * span);
+      pool.push(suitable[Math.min(suitable.length - 1, pick)]);
+    }
+  }
+
+  const minSpace = type === 'watchtower' ? 3.2 : (type === 'farm' || type === 'lumber' || type === 'quarry' || type === 'mine') ? 2.5 : 2.1;
+
+  const evalTile = (cand) => {
+    let nearestAny = 99;
+    let nearestSame = 99;
+    let closeCount = 0;
+    for (let bi = 0; bi < blds.length; bi++) {
+      const b = blds[bi];
+      const bd = Math.hypot(cand.x - b.x, cand.y - b.y);
+      if (bd < nearestAny) nearestAny = bd;
+      if (b.type === type && bd < nearestSame) nearestSame = bd;
+      if (bd <= 2.3) closeCount++;
+    }
+    let isBorder = false;
+    forNeighbors4(map, cand.i, (nj) => {
+      if (map.owner[nj] !== city.id) isBorder = true;
+    });
+    const rel = cand.d / Math.max(3, maxDist);
+    let score = tileNoise(cand.i) * 5.2;
+
+    // 通用防扎堆：与任何已有建筑保持呼吸间距
+    if (nearestAny < 1.5) score -= 18;
+    else if (nearestAny < minSpace) score -= 7.5;
+    else score += 5.5;
+    score -= closeCount * 3.2;
+
+    if (type === 'house') {
+      // 民居铺展全城（中内环至外环均宜居），避免贴死城心又保持与既有街区可连通
+      if (cand.d < 1.8) score -= 8;
+      if (rel >= 0.22 && rel <= 0.88) score += 5.0;
+      else if (rel > 0.88) score += 1.5;
+      if (nearestAny >= 2.1 && nearestAny <= 4.6) score += 4.2;
+      else if (nearestAny > 6.5) score -= 1.8;
+    } else if (type === 'farm') {
+      // 农庄优先外围开阔平原，远离拥挤城心，适度成片形成农田带
+      if (cand.d < 3.0 && maxDist >= 5) score -= 10;
+      if (rel >= 0.45 && rel <= 0.95) score += 7.5;
+      if (nearestAny >= 2.6) score += 4.5;
+      if (nearestSame >= 2.2 && nearestSame <= 5.0) score += 4.0;
+    } else if (type === 'watchtower' || type === 'walls') {
+      // 瞭望塔与城墙布防外围边境，塔间拉开纵深
+      if (rel >= 0.6) score += 9.0;
+      if (isBorder) score += 8.0;
+      if (nearestSame >= 6.0) score += 6.0;
+      else if (nearestSame < 4.0) score -= 12.0;
+    } else if (type === 'lumber') {
+      score += countNearbyTrees(map, cand.i, 2) * 1.4;
+      if (rel >= 0.35) score += 3.0;
+    } else if (type === 'quarry' || type === 'mine') {
+      score += countNearbyHills(map, cand.i, 2) * 1.6;
+      if (rel >= 0.35) score += 3.0;
+    } else if (type === 'dock') {
+      if (nearestSame >= 5.0) score += 5.0;
+    } else {
+      // 集市/粮仓/学堂/神庙/医馆/兵营/铁匠铺：错落分布在中内环，不堆叠于城心一格
+      if (cand.d < 1.8) score -= 6;
+      if (rel >= 0.18 && rel <= 0.68) score += 5.5;
+      if (nearestSame >= 4.5) score += 3.5;
+    }
+    return score;
+  };
+
+  let best = -1;
+  let bestScore = -Infinity;
+  for (let idx = 0; idx < pool.length; idx++) {
+    const sc = evalTile(pool[idx]);
+    if (sc > bestScore) { bestScore = sc; best = pool[idx].i; }
+  }
+  return best;
+}
+
+function countNearbyTrees(map, i, r) {
+  const x = i % map.width;
+  const y = Math.floor(i / map.width);
+  let n = 0;
+  for (let dy = -r; dy <= r; dy++) {
+    for (let dx = -r; dx <= r; dx++) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= map.width || ny >= map.height) continue;
+      if (map.trees[ny * map.width + nx] > 0) n++;
+    }
+  }
+  return n;
+}
+
+function countNearbyHills(map, i, r) {
+  const x = i % map.width;
+  const y = Math.floor(i / map.width);
+  let n = 0;
+  for (let dy = -r; dy <= r; dy++) {
+    for (let dx = -r; dx <= r; dx++) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= map.width || ny >= map.height) continue;
+      const m = map.main[ny * map.width + nx];
+      if (m === 6 || m === 7) n++;
+    }
+  }
+  return n;
 }
 
 export function tileSuitableFor(world, city, i, def) {
