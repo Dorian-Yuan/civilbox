@@ -2,6 +2,19 @@
 
 本项目遵循 `A.B.C` 版本：C 修复/优化/微调 +1，B 较大功能或 UI 升级 +1，A 重大重构 +1。
 
+## v0.17.0（2026-12-17）国家城数上限显示、原版求和算法复刻与 GodBox 25% 和谈割地
+
+- **国家面板城市 `n/m` 与超限标红（`src/sim/economy.js` / `src/sim/city_ai.js` / `src/sim/loyalty.js` / `src/ui/views.js` / `styles/components.css` / `styles/pixel.css`）**：
+  - 统一 `maxCitiesFor(kingdom, world)` 对齐 WorldBox `Kingdom.getMaxCities()`：结合阶段基础 + 当前国王政务加成（`kingCityLimitBonus`：政务 0~100 映射 +0~+5 城，无王 +0）+ 科技加成（律法/科举/行省制）；
+  - 点击国家后，概览统计卡与「治下城市」标题栏均显示 `n/m`（当前城市 / 当前国王可掌控上限），当 `n > m` 时引用 `--c-danger` 令牌自动变为红色警示，并同步驱动城池超限忠诚度惩罚。
+- **完全复刻 WorldBox 0.22.9 原版求和（停战议和）算法（`src/sim/war.js` / `src/sim/plots.js` / `src/sim/diplomacy.js`）**：
+  - 移除此前导致战争过快结束的人为 42 月超时强制停火、12/24 月早期战分随机停火以及 9 月快速发起息兵的捷径；
+  - `updateWars` 对齐原版 `WarManager.update` + `War.isActive()`：仅一方覆灭或主战国失城灭亡时自动终战；
+  - 双方尚存时的议和完全经由 `ClanManager.tryPlotStopWar` + `PlotsLibrary.stop_war` 规则达成：须满足战事允许息兵（非驱虎吞狼）、**战龄超过 10 年**（`minimum_age_before_war_stop = 10`）、当前无正在进行的城池占领或野战/入境征军、己方阵营现存总兵力 **≥ 敌方 × 2**、发起国王年满 18 岁且消耗 **100 影响力**，并经历 **24 个月（720 日）** 谋划期；议和后默认保留各自所占城池并缔结 **5 年** 停战期（`minimum_years_between_wars = 5`）。
+- **新增败者和谈割让城池机制，默认 25% 概率（`src/sim/war.js` / `src/world/world.js` / `src/controls/godbox.js` / `src/ui/app.js`）**：
+  - 复刻 GodBox mod `PeaceLandCession` 逻辑：非灭国战争结束时，按 `敌方阵亡×2 + 己方现存兵力 + 城数×10` 判定胜败方；
+  - 严格保底留存 1 座城池且首都豁免割地；依 **25%** 概率（可在神盒种族法则「和谈割地」中 0%~100% 调节）选取败方距战胜国首都最近的非首都边境城池割让予战胜国，原城主自动下野，并写入史记「和谈割地」与战报「城池得失」。
+
 ## v0.16.0（2026-12-17）城邦建筑分区铺展与战时疆界互相倾轧
 
 - **城邦建筑分区铺展，彻底解决扎堆城心（`src/entities/city.js` / `src/render/renderer.js`）**：

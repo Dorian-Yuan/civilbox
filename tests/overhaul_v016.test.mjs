@@ -16,8 +16,9 @@ import { APP_VERSION } from '../src/core/version.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('v0.16.x 版本号与 package.json / sw.js 同步维护', () => {
-  assert.ok(/^0\.16\.\d+$/.test(APP_VERSION));
+test('v0.16+ 版本号与 package.json / sw.js 同步维护', () => {
+  const [maj, min] = APP_VERSION.split('.').map(Number);
+  assert.ok(maj > 0 || min >= 16, `版本应 >= 0.16，实际 ${APP_VERSION}`);
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(pkg.version, APP_VERSION);
   const sw = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');

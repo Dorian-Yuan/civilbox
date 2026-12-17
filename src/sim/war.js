@@ -1,12 +1,17 @@
-// 战争：宣战、占领城市、战争分数、停战议和、割地
+// 战争：宣战、占领城市、战争分数、WorldBox 原版停战议和与 GodBox 和谈割地
 import { genWarName } from '../data/naming.js';
 import { logEvent } from './events.js';
 import { pairKey, clamp } from '../core/util.js';
-import { transferCity, findBuildingTile } from '../entities/city.js';
+import { transferCity, findBuildingTile, citiesOfKingdom } from '../entities/city.js';
 import { finalizeKingdomEnd, checkKingdomAlive } from './succession.js';
 import { disbandArmy } from './battle.js';
 import { addPersonPrestige } from './prestige.js';
 import { cancelBuildProject } from './building_ai.js';
+
+// 原版 WorldBox SimGlobalAsset & GodBox PeaceLandCession 常量
+export const WAR_STOP_MIN_AGE_YEARS = 10; // SimGlobals.m.minimum_age_before_war_stop
+export const WAR_TRUCE_YEARS = 5; // SimGlobals.m.minimum_years_between_wars
+export const DEFAULT_PEACE_LAND_CESSION_CHANCE = 0.25; // GodBox 和谈割地默认 25%
 
 export function hasTruce(world, a, b) {
   if (a === b) return false;
@@ -14,9 +19,108 @@ export function hasTruce(world, a, b) {
   return end > world.dayIndex;
 }
 
-export function setTruce(world, a, b, years = 2) {
+export function setTruce(world, a, b, years = WAR_TRUCE_YEARS) {
   if (!world.truces) world.truces = {};
   world.truces[pairKey(a, b)] = world.dayIndex + 360 * years;
+}
+
+/** 原版 WarTypeLibrary.can_end_with_plot：驱虎吞狼（whisper）不可靠 AI 密议息兵结束 */
+export function warCanEndWithPlot(war) {
+  if (!war) return false;
+  return war.type !== 'whisper';
+}
+
+/** 原版 Kingdom.getArmy()：统计王国所有在世可战兵员（城防驻军 + 野战征军） */
+export function kingdomWarriorsCount(world, kingdomId) {
+  let n = 0;
+  for (const a of world.armies || []) {
+    if (!a.alive || a.kingdomId !== kingdomId) continue;
+    for (const u of a.units || []) {
+      const p = world.getPerson(u.pid);
+      if (p && p.alive) n++;
+    }
+  }
+  return n;
+}
+
+/** 原版 War.countAttackersWarriors() */
+export function warAttackersWarriors(world, war) {
+  let n = 0;
+  for (const id of war?.attackers || []) {
+    const k = world.getKingdom(id);
+    if (k && k.alive) n += kingdomWarriorsCount(world, id);
+  }
+  return n;
+}
+
+/** 原版 War.countDefendersWarriors() */
+export function warDefendersWarriors(world, war) {
+  let n = 0;
+  for (const id of war?.defenders || []) {
+    const k = world.getKingdom(id);
+    if (k && k.alive) n += kingdomWarriorsCount(world, id);
+  }
+  return n;
+}
+
+/** 原版 DiplomacyHelpers.isThereActiveCityConquest(main_attacker, main_defender) */
+export function isThereActiveCityConquest(world, kA, kB) {
+  if (!kA || !kB) return false;
+  for (const cid of kA.cities || []) {
+    const c = world.getCity(cid);
+    if (c && c.alive && (c.captureTicks || 0) > 0 && c.beingCapturedBy === kB.id) return true;
+  }
+  for (const cid of kB.cities || []) {
+    const c = world.getCity(cid);
+    if (c && c.alive && (c.captureTicks || 0) > 0 && c.beingCapturedBy === kA.id) return true;
+  }
+  return false;
+}
+
+/**
+ * 原版 DiplomacyHelpers.isThereFightBetween(main_attacker, main_defender)：
+ * 若两主战国间存在进行中的战役，或任一方征军正位于敌国城域领土内，则视为战事胶着不可求和。
+ */
+export function isThereFightBetween(world, kA, kB) {
+  if (!kA || !kB) return false;
+  for (const b of world.battles || []) {
+    if (!b || !b.active) continue;
+    const ka = b.sides?.[0]?.kingdomId;
+    const kb = b.sides?.[1]?.kingdomId;
+    if ((ka === kA.id && kb === kB.id) || (ka === kB.id && kb === kA.id)) return true;
+  }
+  const map = world.map;
+  if (!map?.owner) return false;
+  for (const a of world.armies || []) {
+    if (!a.alive || a.kind !== 'field' || a.state === 'routing' || !(a.units?.length > 0)) continue;
+    if (a.kingdomId !== kA.id && a.kingdomId !== kB.id) continue;
+    const tx = Math.floor(a.x);
+    const ty = Math.floor(a.y);
+    if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) continue;
+    const ownerCityId = map.owner[ty * map.width + tx];
+    if (ownerCityId === -1) continue;
+    const oc = world.getCity(ownerCityId);
+    if (!oc || !oc.alive) continue;
+    if (a.kingdomId === kA.id && oc.kingdomId === kB.id) return true;
+    if (a.kingdomId === kB.id && oc.kingdomId === kA.id) return true;
+  }
+  return false;
+}
+
+/** 原版 War.isActive()：仅检查参战方存续（无人工时间截断、无战分自动求和） */
+export function isWarNaturallyActive(world, war) {
+  if (!war || !war.active) return false;
+  const mainA = world.getKingdom(war.mainAttackerId ?? war.attackers?.[0]);
+  const mainD = world.getKingdom(war.mainDefenderId ?? war.defenders?.[0]);
+  if (!mainA || !mainA.alive || !mainD || !mainD.alive) return false;
+  const ageYears = Math.max(0, (world.dayIndex - (war.startDay || 0)) / 360);
+  if (ageYears > 10) {
+    if (citiesOfKingdom(world, mainA).length === 0) return false;
+    if (citiesOfKingdom(world, mainD).length === 0) return false;
+  }
+  const aliveA = (war.attackers || []).some((id) => world.getKingdom(id)?.alive);
+  const aliveD = (war.defenders || []).some((id) => world.getKingdom(id)?.alive);
+  return aliveA && aliveD;
 }
 
 export function getActiveWarBetween(world, a, b) {
@@ -292,21 +396,146 @@ export function cedeCity(world, city, toKingdom, opts = {}) {
   return true;
 }
 
-/** 停战议和（一方已覆灭时转为灭国结算，不记议和） */
+/**
+ * 战败方和谈割地（复刻 GodBox PeaceLandCession.endWar_Prefix）：
+ * 1) 依双方阵亡（×2）+ 现存兵力 + 城数×10 判定胜败方；
+ * 2) 严格保底：败方仅余 ≤1 座城池绝不割地，首都豁免割地；
+ * 3) 依概率（默认 25%，可由 raceLaws.peaceCession 或 opts.landCessionChance 调整）触发；
+ * 4) 选败方距战胜国首都最近的非首都城池割让，原城主自动下野。
+ */
+export function tryPeaceLandCession(world, war, opts = {}) {
+  if (!war) return null;
+  const kA = world.getKingdom(war.mainAttackerId ?? war.attackers?.[0]);
+  const kB = world.getKingdom(war.mainDefenderId ?? war.defenders?.[0]);
+  if (!kA || !kB || !kA.alive || !kB.alive || kA.id === kB.id) return null;
+
+  const chance = opts.landCessionChance != null
+    ? Number(opts.landCessionChance)
+    : (world.raceLaws?.peaceCession ?? DEFAULT_PEACE_LAND_CESSION_CHANCE);
+  if (!(chance > 0)) return null;
+
+  let deadAttackers = 0;
+  for (const id of war.attackers || []) deadAttackers += war.casualties?.[id] || 0;
+  let deadDefenders = 0;
+  for (const id of war.defenders || []) deadDefenders += war.casualties?.[id] || 0;
+
+  const citiesA = citiesOfKingdom(world, kA);
+  const citiesB = citiesOfKingdom(world, kB);
+  const scoreA = (deadDefenders * 2) + kingdomWarriorsCount(world, kA.id) + (citiesA.length * 10);
+  const scoreB = (deadAttackers * 2) + kingdomWarriorsCount(world, kB.id) + (citiesB.length * 10);
+
+  const winner = scoreA >= scoreB ? kA : kB;
+  const loser = scoreA >= scoreB ? kB : kA;
+  const loserCities = winner === kA ? citiesB : citiesA;
+  const winnerCities = winner === kA ? citiesA : citiesB;
+
+  // 严格保底原则：败方仅有 1 座城市时绝不割地
+  if (loserCities.length <= 1) return null;
+  if (!world.rng.chance(clamp(chance, 0, 1))) return null;
+
+  const map = world.map;
+  const W = map?.width || 1;
+  const tileDist = (t1, t2) => Math.hypot((t1 % W) - (t2 % W), Math.floor(t1 / W) - Math.floor(t2 / W));
+  const winCap = winner.capitalCityId ? world.getCity(winner.capitalCityId) : null;
+  const hasWinCap = !!(winCap && winCap.alive);
+
+  let bestCity = null;
+  let minDistance = Infinity;
+  for (const c of loserCities) {
+    if (!c || !c.alive || c.id === loser.capitalCityId) continue;
+    let d = Infinity;
+    if (hasWinCap) {
+      d = tileDist(c.center, winCap.center);
+    } else {
+      for (const wc of winnerCities) {
+        if (!wc || !wc.alive) continue;
+        const cd = tileDist(c.center, wc.center);
+        if (cd < d) d = cd;
+      }
+    }
+    if (d < minDistance) {
+      minDistance = d;
+      bestCity = c;
+    }
+  }
+  if (!bestCity || !bestCity.alive) return null;
+
+  if (bestCity.buildProject) cancelBuildProject(world, bestCity);
+  for (const a of world.armies.slice()) {
+    if (a.alive && a.kind === 'garrison' && a.homeCityId === bestCity.id && !a.battleId) {
+      disbandArmy(world, a);
+    }
+  }
+  const oldLord = bestCity.lordId ? world.getPerson(bestCity.lordId) : null;
+  const deposedLordName = oldLord && oldLord.alive ? oldLord.name : null;
+  // 1. 原城主自动下野；2. 割让移交给战胜国
+  transferCity(world, bestCity, winner, { cause: '和谈割地', replaceLord: true });
+  bestCity.captureTicks = 0;
+  bestCity.beingCapturedBy = null;
+  bestCity.captureInfo = null;
+  winner.lastConquestYear = world.year;
+  if (loser.reign) loser.reign.citiesLost = (loser.reign.citiesLost || 0) + 1;
+  if (winner.reign) winner.reign.citiesGained = (winner.reign.citiesGained || 0) + 1;
+
+  const rec = {
+    cityId: bestCity.id,
+    cityName: bestCity.name,
+    fromKingdomId: loser.id,
+    toKingdomId: winner.id,
+    deposedLordId: oldLord?.id ?? null,
+    deposedLordName,
+    year: world.year,
+  };
+  war.cededCity = rec;
+  if (!Array.isArray(war.occupied)) war.occupied = [];
+  war.occupied.push({
+    cityId: bestCity.id,
+    originalKingdomId: loser.id,
+    byKingdomId: winner.id,
+    capturingKingdomId: winner.id,
+    year: world.year,
+    ceded: true,
+    peaceCession: true,
+    wasCapital: false,
+  });
+
+  if (!opts.silent) {
+    logEvent(world, {
+      type: 'war',
+      title: '和谈割地',
+      text: `${loser.name}于和谈中向战胜国${winner.name}割让距其都城最近之城${bestCity.name}${deposedLordName ? `，原城主${deposedLordName}自动下野` : ''}。`,
+      refs: { cityId: bestCity.id, kingdomId: winner.id, warId: war.id },
+      importance: 2,
+    });
+  }
+  world.emit('cityCaptured', {
+    cityId: bestCity.id,
+    byKingdomId: winner.id,
+    fromKingdomId: loser.id,
+    capturingKingdomId: winner.id,
+    peaceCession: true,
+  });
+  return rec;
+}
+
+/** 停战议和（一方已覆灭时转为灭国结算，不记议和；默认按原版保留所占城池，并触发 GodBox 和谈割地判定） */
 export function makePeace(world, war, opts = {}) {
   if (!war || !war.active) return;
   const score = war.score || 0;
-  // 一方阵营已无存活国家：此战随灭国而止，所占领土归胜者，不再书写「罢兵言和」
+  // 一方阵营或主战国已覆灭：此战随灭国而止，所占领土归胜者，不再书写「罢兵言和」
   const aliveAttackers = war.attackers.filter((id) => world.getKingdom(id)?.alive);
   const aliveDefenders = war.defenders.filter((id) => world.getKingdom(id)?.alive);
-  const annihilation = aliveAttackers.length === 0 || aliveDefenders.length === 0;
-  const keepOccupied = annihilation ? true : (opts.keepOccupied ?? (score >= 22));
+  const mainAAlive = !!world.getKingdom(war.mainAttackerId ?? war.attackers?.[0])?.alive;
+  const mainDAlive = !!world.getKingdom(war.mainDefenderId ?? war.defenders?.[0])?.alive;
+  const annihilation = opts.annihilation ?? (aliveAttackers.length === 0 || aliveDefenders.length === 0 || !mainAAlive || !mainDAlive);
+  // 原版 WorldBox WarManager.endWar 停战不退还已攻占城池；仅显式传 keepOccupied: false 时按旧界归还
+  const keepOccupied = annihilation ? true : (opts.keepOccupied ?? true);
   const attackerWon = annihilation
-    ? aliveAttackers.length > 0 && aliveDefenders.length === 0
-    : (keepOccupied || score >= 22);
+    ? (mainAAlive && !mainDAlive) || (aliveAttackers.length > 0 && aliveDefenders.length === 0)
+    : (score > 0 || (keepOccupied && score >= 0));
   const defenderWon = annihilation
-    ? aliveDefenders.length > 0 && aliveAttackers.length === 0
-    : (score <= -18 && !keepOccupied);
+    ? (mainDAlive && !mainAAlive) || (aliveDefenders.length > 0 && aliveAttackers.length === 0)
+    : (score < 0);
   let returned = 0;
   // 同一城可能数度易手：战前归属取本战首次被占记录，当前归属取最后一次记录
   const prewarOwner = new Map();
@@ -344,15 +573,22 @@ export function makePeace(world, war, opts = {}) {
       }
     }
   }
+  // GodBox 和谈割地：仅非灭国且非「罢兵还地」时按概率（默认 25%）令败方割让距胜方都城最近非都城池
+  const allowCession = !annihilation && opts.allowLandCession !== false && (opts.keepOccupied !== false || opts.landCessionChance != null);
+  const cededCity = allowCession ? tryPeaceLandCession(world, war, opts) : null;
+
   war.endTotals = snapshotWarSides(world, war);
   war.active = false;
   war.endYear = world.year;
   war.endMonth = world.month;
-  const annihilationSummary = aliveDefenders.length === 0 && aliveAttackers.length > 0
+  const annihilationSummary = !mainDAlive && mainAAlive
     ? '守方覆灭，城归攻方'
-    : aliveAttackers.length === 0 && aliveDefenders.length > 0
+    : !mainAAlive && mainDAlive
       ? '攻方覆灭，守方得存'
       : '两败俱伤，战事遂止';
+  const basePeaceSummary = keepOccupied
+    ? (cededCity ? `各守其地，${world.getKingdom(cededCity.fromKingdomId)?.name || '败方'}割让${cededCity.cityName}` : '罢兵休战，各守既得城池')
+    : (defenderWon ? '守方转败为胜，失地尽复' : '双方各还所掠，恢复旧界');
   war.result = {
     keepOccupied,
     attackerWon,
@@ -360,17 +596,14 @@ export function makePeace(world, war, opts = {}) {
     returned,
     score,
     annihilation,
-    summary: annihilation
-      ? annihilationSummary
-      : keepOccupied
-        ? '战胜者保有所占城池'
-        : defenderWon ? '守方转败为胜，失地尽复' : '双方各还所掠，恢复旧界',
+    cededCity,
+    summary: annihilation ? annihilationSummary : basePeaceSummary,
   };
-  // 休战期（灭国结算时已无对手，不设休战）
+  // 休战期（原版 SimGlobals.m.minimum_years_between_wars = 5 年）
   if (!annihilation) {
     for (const a of war.attackers) {
       for (const d of war.defenders) {
-        setTruce(world, a, d, opts.truceYears ?? 2);
+        setTruce(world, a, d, opts.truceYears ?? WAR_TRUCE_YEARS);
         world.relations[pairKey(a, d)] = Math.min(world.relations[pairKey(a, d)] ?? 0, -22);
       }
     }
@@ -401,36 +634,16 @@ export function makePeace(world, war, opts = {}) {
   world.emit('warEnd', war);
 }
 
-/** 月度战争推进：超时/一方无力再战 → 议和；一方覆灭 → 灭国结算 */
+/**
+ * 月度战争推进（完全复刻 WorldBox WarManager.update + War.isActive）：
+ * 取消人为 42 月超时与早期随机停战，仅当一方覆灭/主战国无城可守时自然终战；
+ * 双方尚存时的停战一律经由 plots.js 的原版 stop_war 谋划（战龄 > 10 年、无围城交战、2 倍兵力优势、24 月谋划期）达成。
+ */
 export function updateWars(world) {
   for (const war of world.wars) {
     if (!war.active) continue;
-    const aliveA = war.attackers.some((id) => world.getKingdom(id)?.alive);
-    const aliveD = war.defenders.some((id) => world.getKingdom(id)?.alive);
-    if (!aliveA || !aliveD) {
-      makePeace(world, war, { keepOccupied: true, silent: true });
-      continue;
-    }
-    const months = Math.max(0, (world.dayIndex - war.startDay) / 30);
-    const score = war.score || 0;
-    const hasPeacePlot = (world.plots || []).some((p) => p.state === 'active' && p.type === 'stop_war' && p.targetWarId === war.id);
-    if (months >= 42) {
-      makePeace(world, war, { keepOccupied: score >= 22 });
-      continue;
-    }
-    if (hasPeacePlot) continue;
-    if (months >= 12) {
-      if (score >= 42 && world.rng.chance(0.22 + Math.min(0.3, months / 120))) {
-        makePeace(world, war, { keepOccupied: true });
-        continue;
-      }
-      if (score <= -30 && world.rng.chance(0.18)) {
-        makePeace(world, war, { keepOccupied: false });
-        continue;
-      }
-      if (Math.abs(score) < 20 && months >= 24 && world.rng.chance(0.14)) {
-        makePeace(world, war, { keepOccupied: false });
-      }
+    if (!isWarNaturallyActive(world, war)) {
+      makePeace(world, war, { keepOccupied: true, silent: true, annihilation: true });
     }
   }
 }

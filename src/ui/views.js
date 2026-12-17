@@ -17,7 +17,7 @@ import {
 } from '../history/shiji.js';
 import { kingdomPop, kingdomArea } from '../entities/kingdom.js';
 import { getClanMaxMembers } from '../entities/clan.js';
-import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal, cityMaxHouses, cityZoneRange } from '../sim/economy.js';
+import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal, cityMaxHouses, cityZoneRange, maxCitiesFor } from '../sim/economy.js';
 import { calculateCityLoyalty } from '../sim/loyalty.js';
 import { techPointsForKingdom } from '../sim/research.js';
 import { autoTargetCount, desiredBuildingCount, upgradeMode, maxAllowedLevel, nextLevelRequirementText, buildingUpgradeCost } from '../sim/building_ai.js';
@@ -590,12 +590,16 @@ function godBtn(tool, label, iconName, opts = '') {
 function renderGodboxTab(app) {
   const w = app.world;
   const race = w.raceLaws || {};
-  const lawRows = RACE_LAW_META.map((m) => `
+  const lawRows = RACE_LAW_META.map((m) => {
+    const cur = race[m.key] ?? m.defaultVal ?? 1;
+    const text = m.pct ? `${Math.round(cur * 100)}%` : cur.toFixed(m.step < 0.1 ? 2 : 1);
+    return `
     <div class="law-row">
       <span class="law-name">${m.name}</span>
-      <input type="range" min="${m.min}" max="${m.max}" step="${m.step}" value="${race[m.key] ?? 1}" data-law="${m.key}" aria-label="${m.name}" />
-      <span class="law-value" id="law-val-${m.key}">${(race[m.key] ?? 1).toFixed(m.step < 0.1 ? 2 : 1)}</span>
-    </div>`).join('');
+      <input type="range" min="${m.min}" max="${m.max}" step="${m.step}" value="${cur}" data-law="${m.key}" aria-label="${m.name}" />
+      <span class="law-value" id="law-val-${m.key}">${text}</span>
+    </div>`;
+  }).join('');
   const body = `
     <div class="hint-line">${icon('sparkle')}神盒只作用于国家、城市、家族、文明与显赫者；普通人的命运交给世界自行演化。</div>
 
@@ -828,6 +832,8 @@ function renderKingdomSheet(app, sheet) {
   if (tab === 'overview') {
     const pop = kingdomPop(w, k);
     const cities = k.cities.map((id) => w.getCity(id)).filter((c) => c && c.alive);
+    const maxCities = maxCitiesFor(k, w);
+    const overCityLimit = cities.length > maxCities;
     const eff = kingdomTechEffects(k);
     const mods = [];
     if (eff.foodMul) mods.push(`粮食 ${signed(eff.foodMul * 100, 0)}%`);
@@ -886,7 +892,7 @@ function renderKingdomSheet(app, sheet) {
     body = `
       <div class="stat-grid cols-4">
         <div class="stat"><div class="stat-value">${formatPop(pop)}</div><div class="stat-label">人口</div></div>
-        <div class="stat"><div class="stat-value">${cities.length}</div><div class="stat-label">城市</div></div>
+        <div class="stat"><div class="stat-value${overCityLimit ? ' is-danger' : ''}">${cities.length}/${maxCities}</div><div class="stat-label">城市</div></div>
         <div class="stat"><div class="stat-value">${num(k.treasury || 0)}</div><div class="stat-label">国库（金）</div></div>
         <div class="stat"><div class="stat-value">${(k.techs || []).length}</div><div class="stat-label">科技</div></div>
         <div class="stat"><div class="stat-value">${num(kingdomArea(w, k))}</div><div class="stat-label">领土格</div></div>
@@ -898,7 +904,7 @@ function renderKingdomSheet(app, sheet) {
       ${mods.length ? `<div class="section"><div class="section-title">国策加成</div><div class="action-row" style="margin-top:0">${mods.map((m) => `<span class="badge badge-good">${esc(m)}</span>`).join('')}</div></div>` : ''}
       ${plotsHtml}
       <div class="section">
-        <div class="section-title">治下城市<span class="aside">${cities.length} 城</span></div>
+        <div class="section-title">治下城市<span class="aside${overCityLimit ? ' is-danger' : ''}">${cities.length}/${maxCities} 城</span></div>
         <div class="card card-soft" style="padding:4px 14px"><div class="row-list">
           ${cities.length ? cities.map((c) => {
             const lord = c.lordId ? w.getPerson(c.lordId) : null;

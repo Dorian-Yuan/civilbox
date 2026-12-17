@@ -5,22 +5,30 @@ import { createKingdom, STAGE_FLOW, getAllianceOf, getRelation } from '../entiti
 import { transferCity, citiesOfKingdom } from '../entities/city.js';
 import { foundClan, makeRoyalClan } from '../entities/clan.js';
 import { installRuler, chooseLord, assignLord, markKingdomEnded } from './succession.js';
-import { declareWar, makePeace, warsOf, hasTruce, isAtWarPair } from './war.js';
-import { formAlliance, joinAlliance } from './diplomacy.js';
+import {
+  declareWar, makePeace, warsOf, hasTruce, isAtWarPair,
+  WAR_STOP_MIN_AGE_YEARS, warCanEndWithPlot, warAttackersWarriors, warDefendersWarriors,
+  isThereActiveCityConquest, isThereFightBetween,
+} from './war.js';
+import { formAlliance, joinAlliance, createStopWarPlot } from './diplomacy.js';
 import { logEvent } from './events.js';
 import { clamp, pairKey } from '../core/util.js';
 import { splitInheritTechs } from './research.js';
 import { maxCitiesFor } from './city_ai.js';
 import { forNeighbors4 } from '../world/map_ops.js';
 import {
-  PLAN_PLOT_MONTHS, PLAN_PLOT_DAYS, plotPower, ensurePlots, registerPlot, removePlot,
+  PLAN_PLOT_MONTHS, PLAN_PLOT_DAYS, plotPower, ensurePlots, registerPlot, removePlot, personHasActivePlot,
   plotAnchorCityIds, plotIconName, plotAccentColor, plotTitle, plotProgress, plotMonthsLeft,
 } from './plot_shared.js';
 
-// 原版 PlotsLibrary.rebellion / PlotAsset / SimGlobalAsset 常量
+// 原版 PlotsLibrary / PlotAsset / SimGlobalAsset 常量
 export const REBELLION_PLOT_MONTHS = 24;
 export const REBELLION_PLOT_DAYS = REBELLION_PLOT_MONTHS * 30; // 原版 time_needed_months = 24
 export const REBELLION_PLOT_COST = 500; // 原版 cost = 500 影响力
+export const STOP_WAR_PLOT_MONTHS = PLAN_PLOT_MONTHS; // 原版 PlotAsset 默认 time_needed_months = 24
+export const STOP_WAR_PLOT_DAYS = PLAN_PLOT_DAYS;
+export const STOP_WAR_PLOT_COST = 100; // 原版 PlotAsset 默认 cost = 100 影响力
+export const STOP_WAR_WARRIOR_RATIO = 2; // 原版 ClanManager.tryPlotStopWar: 己方兵力 >= 敌方 * 2
 export const REBELLION_MIN_AGE_YEARS = 15; // rebellions_min_age
 export const REBELLION_MIN_WARRIORS = 10; // rebellions_min_warriors
 export const REBELLION_UNHAPPY_MOD = 0.1; // rebellions_unhappy_mod
@@ -55,18 +63,23 @@ export function cityArmyOf(world, city) {
   return n;
 }
 
-/** 原版 ClanManager.updatePointsGain：只有家族成员积累影响力（基础 1 + 外交/4，国王 +4，城主 +2） */
+/** 原版 ClanManager.updatePointsGain：家族成员与在位君主积累影响力（基础 1 + 魅力/4，国王 +4，城主 +2） */
 export function accrueInfluence(world) {
+  const seen = new Set();
+  const grant = (p) => {
+    if (!p || !p.alive || seen.has(p.id)) return;
+    seen.add(p.id);
+    let gain = 1 + Math.floor((p.attr?.mei ?? 40) / 4);
+    if (p.role === 'king') gain += 4;
+    if (p.role === 'lord') gain += 2;
+    p.influence = Math.min(INFLUENCE_MAX, (p.influence ?? 0) + gain);
+  };
   for (const clan of world.clans || []) {
     if (!clan.alive) continue;
-    for (const pid of clan.members || []) {
-      const p = world.getPerson(pid);
-      if (!p || !p.alive) continue;
-      let gain = 1 + Math.floor((p.attr?.mei ?? 40) / 4);
-      if (p.role === 'king') gain += 4;
-      if (p.role === 'lord') gain += 2;
-      p.influence = Math.min(INFLUENCE_MAX, (p.influence ?? 0) + gain);
-    }
+    for (const pid of clan.members || []) grant(world.getPerson(pid));
+  }
+  for (const k of world.kingdoms || []) {
+    if (k.alive && k.rulerId) grant(world.getPerson(k.rulerId));
   }
 }
 
@@ -98,8 +111,8 @@ export function canLaunchRebellion(world, k, city, lord) {
     const mainDef = w.mainDefenderId ?? w.defenders?.[0];
     if (mainDef === k.id) return false;
   }
-  // 小国（≤6 城）须已超出本国城数上限，方可裂土
-  if (k.cities.length <= 6 && k.cities.length <= maxCitiesFor(k)) return false;
+  // 小国（≤6 城）须已超出本国当前国王可掌控的城数上限，方可裂土
+  if (k.cities.length <= 6 && k.cities.length <= maxCitiesFor(k, world)) return false;
   // 同一国家同时只容一起自立密谋
   for (const p of world.plots || []) {
     if (p.state === 'active' && p.type === 'rebellion' && p.initiatorKingdomId === k.id) return false;
@@ -323,9 +336,93 @@ function launchStopWarPlot(world, plot) {
   }
   const war = world.getWar ? world.getWar(plot.targetWarId) : (world.wars || []).find((w) => w.id === plot.targetWarId);
   const anchorCityIds = plotAnchorCityIds(world, plot);
-  const keep = plot.keepOccupied ?? ((war.score || 0) >= 22);
+  // 原版 PlotsLibrary.stop_war.action：直接调用 endWar（保留各自已占领城池，同时触发 GodBox 和谈割地判定）
+  const keep = plot.keepOccupied ?? true;
   makePeace(world, war, { keepOccupied: keep });
   return finishPlot(world, plot, 'finished', { war }, anchorCityIds);
+}
+
+function isPersonInActiveBattle(world, person) {
+  if (!person || !person.alive || !person.armyId) return false;
+  const army = world.armyById?.get(person.armyId) || (world.armies || []).find((a) => a.id === person.armyId);
+  return !!(army && army.alive && army.battleId);
+}
+
+/**
+ * 原版 WorldBox ClanManager.tryPlotStopWar + PlotsLibrary.stop_war 判定：
+ * 1) 发起者须为在位国王、年满 18 岁、未在战斗中、无其他进行中谋划、影响力 >= 100；
+ * 2) 战事允许密议息兵（can_end_with_plot）且持续超过 10 年（minimum_age_before_war_stop = 10）；
+ * 3) 主战双方当前无正在占领的城池（isThereActiveCityConquest）且无交锋/入境征军（isThereFightBetween）；
+ * 4) 己方阵营现存总兵力 >= 敌方阵营总兵力 × 2（绝对优势方或双方皆枯竭至 0 兵方可发起求和）。
+ */
+export function canStartStopWarPlot(world, war, kingdom, king) {
+  if (!war || !war.active || !kingdom || !kingdom.alive || !king || !king.alive) return false;
+  if (kingdom.rulerId !== king.id || king.role !== 'king') return false;
+  if ((king.age ?? 0) <= 18) return false;
+  if (isPersonInActiveBattle(world, king)) return false;
+  if (personHasActivePlot(world, king.id)) return false;
+  if ((king.influence ?? 0) < STOP_WAR_PLOT_COST) return false;
+  if (!warCanEndWithPlot(war)) return false;
+
+  const isAtt = war.attackers.includes(kingdom.id);
+  const isDef = war.defenders.includes(kingdom.id);
+  if (!isAtt && !isDef) return false;
+
+  // 原版：current.getAge() <= SimGlobals.m.minimum_age_before_war_stop (10 年)
+  const ageYears = Math.floor(Math.max(0, (world.dayIndex - (war.startDay ?? 0)) / 360));
+  if (ageYears <= WAR_STOP_MIN_AGE_YEARS) return false;
+
+  const mainA = world.getKingdom(war.mainAttackerId ?? war.attackers?.[0]);
+  const mainD = world.getKingdom(war.mainDefenderId ?? war.defenders?.[0]);
+  if (!mainA || !mainA.alive || !mainD || !mainD.alive) return false;
+
+  if (isThereActiveCityConquest(world, mainA, mainD)) return false;
+  if (isThereFightBetween(world, mainA, mainD)) return false;
+
+  const attW = warAttackersWarriors(world, war);
+  const defW = warDefendersWarriors(world, war);
+  if (isAtt) {
+    if (attW < defW * STOP_WAR_WARRIOR_RATIO) return false;
+  } else if (defW < attW * STOP_WAR_WARRIOR_RATIO) {
+    return false;
+  }
+  return true;
+}
+
+/** 原版 ClanManager.tryPlotStopWar：检查该国王是否可对某场战事发起或加入 stop_war 谋划 */
+export function tryPlotStopWar(world, king) {
+  if (!king || !king.alive || king.role !== 'king') return null;
+  const kingdom = world.getKingdom(king.kingdomId);
+  if (!kingdom || !kingdom.alive || kingdom.rulerId !== king.id) return null;
+  const myWars = warsOf(world, kingdom.id);
+  if (!myWars.length) return null;
+
+  let chosenWar = null;
+  for (const war of myWars) {
+    if (canStartStopWarPlot(world, war, kingdom, king)) {
+      chosenWar = war;
+      break;
+    }
+  }
+  if (!chosenWar) return null;
+
+  // 若该战事已有进行中的 stop_war 谋划，直接作为支持者加入（原版 ClanManager.cs:304-311）
+  const existing = (world.plots || []).find((p) => p.state === 'active' && p.type === 'stop_war' && p.targetWarId === chosenWar.id);
+  if (existing) {
+    if (!Array.isArray(existing.supporters)) existing.supporters = [];
+    if (!existing.supporters.includes(king.id)) existing.supporters.push(king.id);
+    return existing;
+  }
+
+  const plot = createStopWarPlot(world, chosenWar, kingdom, {
+    months: STOP_WAR_PLOT_MONTHS,
+    cost: STOP_WAR_PLOT_COST,
+    keepOccupied: true,
+  });
+  if (plot) {
+    king.influence = Math.max(0, (king.influence ?? 0) - STOP_WAR_PLOT_COST);
+  }
+  return plot;
 }
 
 /** 谋划期满：按谋划类型执行（宣战 / 缔结同盟 / 加入同盟 / 举旗独立 / 议和息兵） */
@@ -355,10 +452,18 @@ export function stepPlotsDaily(world) {
   }
 }
 
-/** 每月：家族成员积累影响力，并检查是否有城主可发起新的自立密谋（原版 ClanManager.checkClanMembers） */
+/** 每月：积累影响力，并按原版 ClanManager.checkClanMembers 检查国王息兵谋划（stop_war）与城主自立密谋（rebellion） */
 export function updatePlots(world) {
   ensurePlots(world);
   accrueInfluence(world);
+  // 1) 原版 ClanManager.checkActionKing -> tryPlotStopWar
+  for (const k of world.kingdoms) {
+    if (!k.alive || !k.rulerId) continue;
+    const king = world.getPerson(k.rulerId);
+    if (!king || !king.alive || king.role !== 'king') continue;
+    tryPlotStopWar(world, king);
+  }
+  // 2) 原版 ClanManager.checkActionLeader -> tryPlotRebellion
   const plottingKingdoms = new Set();
   for (const p of world.plots) {
     if (p.state === 'active' && p.type === 'rebellion') plottingKingdoms.add(p.initiatorKingdomId);
@@ -501,7 +606,7 @@ export function startRebellion(world, city, opts = {}) {
     joined++;
   }
   // 原版：邻接旧城响应——至多旧国余下城数 1/3 或新国余量，逐座拉拢（不含旧国都城）
-  let maxJoin = maxCitiesFor(newK) - newK.cities.length;
+  let maxJoin = maxCitiesFor(newK, world) - newK.cities.length;
   if (maxJoin < 0) maxJoin = 0;
   const remainOld = citiesOfKingdom(world, oldK).length;
   const capThird = Math.floor(remainOld / 3);

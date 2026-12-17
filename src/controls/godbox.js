@@ -455,6 +455,7 @@ const RACE_LAW_RANGE = {
   expansion: [0.3, 2.5],
   talentRate: [0.3, 2.5],
   lifespan: [0.7, 1.5],
+  peaceCession: [0, 1],
 };
 
 export const RACE_LAW_META = [
@@ -465,6 +466,7 @@ export const RACE_LAW_META = [
   { key: 'expansion', name: '扩张倾向', min: 0.3, max: 2.5, step: 0.1 },
   { key: 'talentRate', name: '天赋概率', min: 0.3, max: 2.5, step: 0.1 },
   { key: 'lifespan', name: '寿命', min: 0.7, max: 1.5, step: 0.05 },
+  { key: 'peaceCession', name: '和谈割地', min: 0, max: 1, step: 0.05, defaultVal: 0.25, pct: true },
 ];
 
 export function godSetRaceLaw(world, key, value) {
@@ -477,7 +479,7 @@ export function godSetRaceLaw(world, key, value) {
 }
 
 export function godResetRaceLaws(world) {
-  world.raceLaws = { fertility: 1, growth: 1, research: 1, aggression: 1, expansion: 1, talentRate: 1, lifespan: 1 };
+  world.raceLaws = { fertility: 1, growth: 1, research: 1, aggression: 1, expansion: 1, talentRate: 1, lifespan: 1, peaceCession: 0.25 };
   world.emit('raceLaw', {});
   return true;
 }

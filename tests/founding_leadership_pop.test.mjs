@@ -49,7 +49,7 @@ test('建城选址：完整平地行政格、无丘陵、岛屿>=300格、占用
 });
 
 test('建城时机：无战事、立城满5年、人口>30 且城数未达上限方可殖民', () => {
-  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 2, years: 30 });
+  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 2, years: 36 });
   const city = w.cities.find((c) => c.alive && c.pop > 30);
   assert.ok(city, '应有成年城市');
   const k = w.getKingdom(city.kingdomId);
@@ -74,7 +74,7 @@ test('建城时机：无战事、立城满5年、人口>30 且城数未达上限
   assert.equal(tryColonize(w, city, computeGoodCitySites(w)), null, '人口<=30不应建城');
   city.pop = pop0;
   // 满足全部条件 → 建城；新邑初仅带最多 7 户移民（原版 settler 上限 7）
-  k.stage = 'kingdom'; // 提高城数上限，使本城可再拓新邑
+  k.stage = 'empire'; // 提高城数上限，使本城可再拓新邑
   // 同国另一城已成年且人口充足，不再是需要移民迁入的新邑
   for (const c of w.cities.filter((x) => x.alive && x.kingdomId === k.id && x.id !== city.id)) {
     c.foundedYear = w.year - 6;

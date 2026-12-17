@@ -75,8 +75,8 @@ test('原版忠诚度体系（LoyaltyLibrary 全条目 + 带符号 0 阈值 + �
   assert.equal(babyKingRes.total, adultKingRes.total - 50);
   king.age = 35;
 
-  // 3) 超城数上限惩罚：每超 1 城 -25
-  const maxC = maxCitiesFor(k);
+  // 3) 超城数上限惩罚：每超 1 城 -25（按当前国王城数上限计算）
+  const maxC = maxCitiesFor(k, w);
   const origCities = k.cities.slice();
   const baseCitiesRes = calculateCityLoyalty(w, sub);
   while (k.cities.length <= maxC + 1) k.cities.push(sub.id);

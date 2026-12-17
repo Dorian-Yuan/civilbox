@@ -129,6 +129,9 @@ h1, h2, h3, h4, strong, b { font-weight: var(--fw-regular); }
 .stat-value, .stat-grid.cols-4 .stat-value {
   font-size: var(--fs-xl); line-height: 1.1; color: var(--c-ink); font-weight: var(--fw-regular);
 }
+.stat-value.is-danger, .stat-grid.cols-4 .stat-value.is-danger, .section-title .aside.is-danger {
+  color: var(--c-danger);
+}
 .stat-label { color: var(--c-ink-2); }
 .hero-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .hero-stat {

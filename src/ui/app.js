@@ -1933,7 +1933,7 @@ export class App {
       const val = Number(t.value);
       G.godSetRaceLaw(this.world, key, val);
       const lab = document.getElementById(`law-val-${key}`);
-      if (lab) lab.textContent = val.toFixed(val % 1 === 0 ? 1 : 2);
+      if (lab) lab.textContent = key === 'peaceCession' ? `${Math.round(val * 100)}%` : val.toFixed(val % 1 === 0 ? 1 : 2);
       return;
     }
     if (t.dataset.role === 'people-search') {
