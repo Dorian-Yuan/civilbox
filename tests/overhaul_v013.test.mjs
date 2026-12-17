@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { makeTestWorld } from './helpers.mjs';
 import { World } from '../src/world/world.js';
 import { setRelation, getAllianceOf } from '../src/entities/kingdom.js';
@@ -10,7 +13,10 @@ import { stepPlotsDaily, plotIconName, plotTitle } from '../src/sim/plots.js';
 import { capturedTileSlice } from '../src/render/renderer.js';
 import { evaluatePosthumous } from '../src/history/posthumous.js';
 import { PIXEL_ICONS, icon } from '../src/ui/icons.js';
+import { renderStart } from '../src/ui/views.js';
 import { APP_VERSION } from '../src/core/version.js';
+
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 test('v0.13.x 版本号已同步维护', () => {
   assert.ok(/^0\.13\.\d+$/.test(APP_VERSION));
@@ -107,4 +113,28 @@ test('全部像素图标为严谨 16x16 点阵并支持多色 SVG 与关键地�
     assert.ok(svg.includes('viewBox="0 0 16 16"'));
     assert.ok(svg.includes('#e4b236') || svg.includes('#cf483b') || svg.includes('#4ca662'), `${req} 应包含多色像素层`);
   }
+});
+
+test('开局页 1:1 保持 v0.11.0 结构，且全部 PWA 像素图标尺寸与矢量同源合法', () => {
+  const html = renderStart({ creation: { templateId: 'continent', sizeId: 'standard', seed: '12345' } });
+  assert.ok(html.includes(`<span class="version-tag start-version">v${APP_VERSION}</span>`));
+  assert.ok(html.includes('data-action="start-generate"') && html.includes('生成世界'));
+  assert.ok(html.includes('data-action="start-open-saves"') && html.includes('读取已有存档'));
+  assert.ok(!html.includes('start-actions'));
+
+  const expectedPngs = [
+    ['assets/icons/icon-512.png', 512, 512],
+    ['assets/icons/icon-192.png', 192, 192],
+    ['assets/icons/maskable-512.png', 512, 512],
+    ['assets/icons/apple-touch-icon.png', 180, 180],
+    ['assets/icons/icon-32.png', 32, 32],
+  ];
+  for (const [rel, ew, eh] of expectedPngs) {
+    const buf = fs.readFileSync(path.join(ROOT_DIR, rel));
+    assert.equal(buf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', `${rel} 应为合法 PNG`);
+    assert.equal(buf.readUInt32BE(16), ew, `${rel} 宽度应为 ${ew}`);
+    assert.equal(buf.readUInt32BE(20), eh, `${rel} 高度应为 ${eh}`);
+  }
+  const svg = fs.readFileSync(path.join(ROOT_DIR, 'assets/icon.svg'), 'utf8');
+  assert.ok(svg.includes('viewBox="0 0 64 64"') && svg.includes('shape-rendering="crispEdges"'));
 });

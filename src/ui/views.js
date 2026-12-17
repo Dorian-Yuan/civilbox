@@ -67,13 +67,14 @@ export function buildingIcon(type, level = 1, color = '#3F9B6B') {
 }
 
 // ============================================================
-// 起始页（恢复 v0.11.0 居中单栏复古羊皮纸风格 · 免翻动一屏直达）
+// 起始页
 // ============================================================
 export function renderStart(app) {
   const c = app.creation;
   const sizes = MAP_SIZES;
   return `
   <div class="start-wrap">
+    <span class="version-tag start-version">v${APP_VERSION}</span>
     <header class="start-hero">
       <h1 class="start-title">CIVIL<em>BOX</em></h1>
     </header>
@@ -95,12 +96,9 @@ export function renderStart(app) {
         <div class="search-box">${icon('globe')}<input id="seed-input" type="text" inputmode="numeric" value="${esc(c.seed)}" data-role="seed" aria-label="世界种子" /></div>
         <button class="btn btn-ghost" data-action="start-random-seed">随机</button>
       </div>
-      <div class="start-actions">
-        <button class="btn btn-primary btn-lg" data-action="start-generate">${icon('sparkle')}进入创世（亲手撒人）</button>
-        <button class="btn btn-ghost" data-action="start-open-saves" aria-label="读取已有存档" title="读取已有存档">${icon('save')}读档</button>
-      </div>
+      <button class="btn btn-primary btn-lg" data-action="start-generate">${icon('sparkle')}生成世界</button>
+      <button class="btn btn-ghost btn-block" data-action="start-open-saves">${icon('save')}读取已有存档</button>
     </section>
-    <span class="version-tag start-version">v${APP_VERSION}</span>
   </div>`;
 }
 
