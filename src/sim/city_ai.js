@@ -9,8 +9,9 @@ import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
 import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal, cityMaxHouses, cityZoneRange } from './economy.js';
 import { computeGoodCitySites, findColonySiteForCity, areOnSameLandmass } from './city_sites.js';
+import { updateCityLoyalty, calculateCityLoyalty } from './loyalty.js';
 
-export { cityHousingTotal, cityMaxHouses, cityZoneRange };
+export { cityHousingTotal, cityMaxHouses, cityZoneRange, updateCityLoyalty, calculateCityLoyalty };
 
 const MAX_CITIES = { tribe: 2, city: 3, kingdom: 5, empire: 8 };
 
@@ -20,29 +21,32 @@ export function maxCitiesFor(kingdom) {
   return base + bonus;
 }
 
-/** 月度边界扩张（参考 WorldBox CityBehBorderGrowth + CityZoneGrowth：受 zoneRange 科技/建筑/城主政务制约） */
+/**
+ * 月度边界扩张（完全复刻 WorldBox CityBehBorderGrowth + CityZoneGrowth）：
+ * 不再设置人为小面积封顶，只受城疆半径 zoneRange（基础 7 + 石工/律法/郡县制 + 瞭望塔/神庙 + 城主政务）
+ * 与邻城/海洋阻隔约束，科技与建筑解锁后边界会持续向外推进直至填满城疆半径。
+ */
 export function updateCityTerritory(world) {
   const map = world.map;
   const expansionLaw = world.raceLaws?.expansion ?? 1;
   for (const city of world.cities) {
     if (!city.alive) continue;
     const pop = city.pop || 0;
-    if (pop < 8) continue;
+    if (pop < 6) continue;
     const k = world.getKingdom(city.kingdomId);
     if (!k || !k.alive) continue;
     const zoneRange = cityZoneRange(world, city, k);
-    const maxRadius = clamp(zoneRange + 2, 8, 24);
-    // 领土格上限严格随 zoneRange（科技/瞭望塔/神庙/城主政务）与人口增长，从而直接影响 housesMax
-    const target = clamp(Math.round(zoneRange * zoneRange * 0.92 + Math.min(24, Math.sqrt(pop) * 1.5)), 44, 195);
-    if (city.tiles.length >= target) continue;
-    const rate = clamp(0.28 + pop / 450, 0.28, 1.5) * expansionLaw * (city.ai?.expansionBias || 1) * (city.tiles.length < target * 0.55 ? 1.75 : 1);
+    // 原版 CityZoneGrowth 以 zoneRange 为几何半径（无人工格子数截断），满科技+瞭望塔+神庙+政务可达 16~20 格半径
+    const maxRadius = clamp(Math.round(zoneRange * 1.15), 8, 22);
+    // 复刻 CityBehBorderGrowth 增速：初期快（每城 2~3 格/月），城疆变大后平缓扩张（仍持续外推）
+    const rate = clamp(2.6 - city.tiles.length / 220, 0.85, 2.8) * expansionLaw * (city.ai?.expansionBias || 1);
     city._claimAccum = (city._claimAccum || 0) + rate;
-    let claims = Math.min(2, Math.floor(city._claimAccum));
+    let claims = Math.min(3, Math.floor(city._claimAccum));
     if (claims <= 0) continue;
     city._claimAccum -= claims;
     const cx = city.center % map.width;
     const cy = Math.floor(city.center / map.width);
-    for (let step = 0; step < claims && city.tiles.length < target; step++) {
+    for (let step = 0; step < claims; step++) {
       const cand = new Map();
       for (const i of city.tiles) {
         forNeighbors4(map, i, (j) => {
@@ -64,7 +68,8 @@ export function updateCityTerritory(world) {
       }
       if (!cand.size) {
         // 被邻城领土包围：向同国且明显富余的邻城借一块边境之地，避免领土长期畸形偏小
-        if (city.tiles.length >= target * 0.65) break;
+        const idealArea = Math.PI * maxRadius * maxRadius * 0.45;
+        if (city.tiles.length >= idealArea) break;
         let donorPick = null;
         for (const i of city.tiles) {
           forNeighbors4(map, i, (j) => {
@@ -72,7 +77,7 @@ export function updateCityTerritory(world) {
             if (o === -1 || o === city.id) return;
             const oc = world.getCity(o);
             if (!oc || !oc.alive || oc.kingdomId !== city.kingdomId) return;
-            if (oc.tiles.length < 56 || oc.tiles.length < city.tiles.length + 24) return;
+            if (oc.tiles.length < 72 || oc.tiles.length < city.tiles.length + 32) return;
             if (!donorPick || oc.tiles.length > donorPick.score) donorPick = { score: oc.tiles.length, tile: j };
           });
         }
@@ -93,35 +98,7 @@ export function updateCityTerritory(world) {
   }
 }
 
-/** 月度城市忠诚度：受民心、距都城远近、皇族氏族、城主野心、新征服与战乱影响 */
-export function updateCityLoyalty(world) {
-  for (const city of world.cities) {
-    if (!city.alive) continue;
-    const k = world.getKingdom(city.kingdomId);
-    if (!k || !k.alive) continue;
-    const cap = world.getCity(k.capitalCityId);
-    const lord = city.lordId ? world.getPerson(city.lordId) : null;
-    const sameClan = !!(lord?.clanId && k.royalClanId && lord.clanId === k.royalClanId);
-    let loyalty = 55 + ((city.morale ?? 55) - 55) * 0.45 + ((k.stability ?? 55) - 55) * 0.3 + (sameClan ? 18 : -4);
-    if (cap && city.id !== cap.id) {
-      const dist = Math.hypot((city.center % world.map.width) - (cap.center % world.map.width), Math.floor(city.center / world.map.width) - Math.floor(cap.center / world.map.width));
-      loyalty -= Math.min(18, dist * 0.55);
-    } else {
-      loyalty += 15;
-    }
-    if (lord) loyalty -= Math.max(0, lord.attr.ye - 50) * 0.45;
-    else loyalty -= 6;
-    const owners = city.history?.owners || [];
-    if (owners.length > 1) {
-      const yearsSince = world.year - owners[owners.length - 1].fromYear;
-      if (yearsSince < 8) loyalty -= (8 - yearsSince) * 2;
-    }
-    const wars = world.wars.filter((w) => w.active && (w.attackers.includes(k.id) || w.defenders.includes(k.id))).length;
-    loyalty -= wars * 6;
-    if (city.foodShortage > 0) loyalty -= 10;
-    city.loyalty = clamp(Math.round(loyalty), 0, 100);
-  }
-}
+// 忠诚度计算已完整迁至 src/sim/loyalty.js（复刻原版 LoyaltyLibrary + LoyaltyCalculator），此处统一导出 updateCityLoyalty / calculateCityLoyalty。
 
 // ---------------- 原版式建城与迁徙 ----------------
 

@@ -206,6 +206,7 @@ export function captureCity(world, army, city, opts = {}) {
     }
   }
   transferCity(world, city, capturedBy, { cause: opts.cause || '被占领' });
+  capturedBy.lastConquestYear = world.year;
   city.morale = clamp((city.morale || 50) - 18, 0, 100);
   city.prosperity = clamp((city.prosperity || 50) - 12, 0, 100);
   city.captureTicks = 0;
