@@ -10,6 +10,7 @@ import { clamp } from '../core/util.js';
 import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal, cityMaxHouses, cityZoneRange, maxCitiesFor, kingCityLimitBonus } from './economy.js';
 import { computeGoodCitySites, findColonySiteForCity, areOnSameLandmass } from './city_sites.js';
 import { updateCityLoyalty, calculateCityLoyalty } from './loyalty.js';
+import { isInCityCore } from './border_war.js';
 
 export { cityHousingTotal, cityMaxHouses, cityZoneRange, maxCitiesFor, kingCityLimitBonus, updateCityLoyalty, calculateCityLoyalty };
 
@@ -69,7 +70,7 @@ export function updateCityTerritory(world) {
             if (o === -1 || o === city.id) return;
             const oc = world.getCity(o);
             if (!oc || !oc.alive || oc.kingdomId !== city.kingdomId) return;
-            if (j === oc.center || map.building[j] !== -1) return;
+            if (isInCityCore(map, j, oc) || map.building[j] !== -1) return;
             if (oc.tiles.length < 72 || oc.tiles.length < city.tiles.length + 32) return;
             if (!donorPick || oc.tiles.length > donorPick.score) donorPick = { score: oc.tiles.length, tile: j };
           });
