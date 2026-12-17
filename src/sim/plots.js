@@ -25,7 +25,7 @@ export const REBELLION_MIN_AGE_YEARS = 15; // rebellions_min_age
 export const REBELLION_MIN_WARRIORS = 10; // rebellions_min_warriors
 export const REBELLION_UNHAPPY_MOD = 0.1; // rebellions_unhappy_mod
 export const INFLUENCE_MAX = 10000; // max_influence
-export const UNHAPPY_LOYALTY_THRESHOLD = 48; // 本作忠诚度 0~100 下的「人心思变」阈值
+export const UNHAPPY_LOYALTY_THRESHOLD = 0; // 原版 City.isHappy()：忠诚度 >= 0 忠顺，< 0 人心思变
 
 export function sameRoyalClan(world, a, b) {
   if (!a || !b) return false;
@@ -36,7 +36,7 @@ export function sameRoyalClan(world, a, b) {
 }
 
 export function isCityHappy(city) {
-  const loyalty = city?.loyalty != null ? city.loyalty : 60;
+  const loyalty = city?.loyalty != null ? city.loyalty : 20;
   return loyalty >= UNHAPPY_LOYALTY_THRESHOLD;
 }
 

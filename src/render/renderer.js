@@ -167,6 +167,30 @@ export function modeColorOfCity(world, city, mode) {
   return k.color;
 }
 
+/** 确定性稳定排序：杜绝人口 ±1 波动导致相邻国名/城名每帧互换优先级而闪烁 */
+export function stableLabelSort(a, b) {
+  const selDiff = (b.isSel ? 1 : 0) - (a.isSel ? 1 : 0);
+  if (selDiff !== 0) return selDiff;
+  const capDiff = (b.isCap ? 1 : 0) - (a.isCap ? 1 : 0);
+  if (capDiff !== 0) return capDiff;
+  const kidDiff = (a.k?.id ?? 0) - (b.k?.id ?? 0);
+  if (kidDiff !== 0) return kidDiff;
+  return (a.city?.id ?? 0) - (b.city?.id ?? 0);
+}
+
+/** 战时视图分层策略：远景轻量化（不挡视野），近景/选中/战争视图再展开详情 */
+export function warDisplayProfile(scale, mode = 'political', isSelected = false) {
+  const battleStyle = (isSelected || scale >= 4.8) ? 'full' : 'compact';
+  let armyLabelStyle = 'none';
+  if (isSelected || scale >= 4.8 || (mode === 'war' && scale >= 3.2)) armyLabelStyle = 'full';
+  else if (scale >= 2.2) armyLabelStyle = 'pill';
+  return {
+    battleStyle,
+    armyLabelStyle,
+    showMinorPlotsInWar: scale >= 3.8 || mode === 'war',
+  };
+}
+
 export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
@@ -179,6 +203,8 @@ export class Renderer {
     this.landRouteCache = new WeakMap();
     this.plotGhosts = [];
     this.vfx = [];
+    this._labelCamKey = '';
+    this._labelSlotCache = new Map();
     this._worldUnsub = null;
     this.resize();
   }
@@ -206,6 +232,8 @@ export class Renderer {
       try { this._worldUnsub(); } catch (e) { /* ignore */ }
     }
     this.plotGhosts = [];
+    this._labelCamKey = '';
+    this._labelSlotCache = new Map();
     this._worldUnsub = world.on((type, payload) => {
       if (type === 'plotEnded' && payload?.plot) {
         const ids = Array.isArray(payload.cityIds) ? payload.cityIds : plotAnchorCityIds(world, payload.plot);
@@ -456,16 +484,16 @@ export class Renderer {
         const dy = syOf(Math.floor(cd.center / mw) + 0.5);
         const mx = (ax + dx) / 2;
         const my = (ay + dy) / 2 - Math.min(48, Math.hypot(dx - ax, dy - ay) * 0.18);
-        ctx.strokeStyle = 'rgba(20,10,6,0.55)';
-        ctx.lineWidth = 4;
+        ctx.strokeStyle = 'rgba(20,10,6,0.38)';
+        ctx.lineWidth = 3.2;
         ctx.setLineDash([7, 5]);
         ctx.lineDashOffset = -(timeMs / 45);
         ctx.beginPath();
         ctx.moveTo(ax, ay);
         ctx.quadraticCurveTo(mx, my, dx, dy);
         ctx.stroke();
-        ctx.strokeStyle = '#e54d3b';
-        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = 'rgba(229,77,59,0.74)';
+        ctx.lineWidth = 1.8;
         ctx.beginPath();
         ctx.moveTo(ax, ay);
         ctx.quadraticCurveTo(mx, my, dx, dy);
@@ -475,11 +503,11 @@ export class Renderer {
         const cx = (ax + dx) * 0.25 + mx * 0.5;
         const cy = (ay + dy) * 0.25 + my * 0.5;
         ctx.fillStyle = '#2d1c10';
-        ctx.fillRect(Math.round(cx - 10), Math.round(cy - 10), 20, 20);
-        ctx.fillStyle = '#a43129';
         ctx.fillRect(Math.round(cx - 8), Math.round(cy - 8), 16, 16);
-        drawPixelIcon(ctx, 'sword', cx, cy, 1, 'multi', null);
-        this.labelHits.push({ x: cx - 11, y: cy - 11, w: 22, h: 22, kind: 'war', id: war.id });
+        ctx.fillStyle = '#a43129';
+        ctx.fillRect(Math.round(cx - 7), Math.round(cy - 7), 14, 14);
+        drawPixelIcon(ctx, 'sword', cx, cy, 0.9, 'multi', null);
+        this.labelHits.push({ x: cx - 10, y: cy - 10, w: 20, h: 20, kind: 'war', id: war.id });
       }
     }
 
@@ -678,55 +706,70 @@ export class Renderer {
       return mx;
     };
 
-    // 标签避让排版：优先保证都城/选中标签，再放城市名与军队标签
+    // 静态标签（国名/城名/家族/同盟）优先固定占位，彻底与战时动态标牌隔离，避免因人口±1或行军/战役导致闪烁跳动
     const safeTop = Math.max(0, uiState.labelTop ?? 0);
     const safeBottom = Math.min(vh, uiState.labelBottom ?? vh);
-    const occupied = [];
+    const selected = uiState.selection || null;
+    const camKey = `${mode}|${Math.round(scale * 10)}|${Math.round(camera.x * 2)}|${Math.round(camera.y * 2)}|${Math.round(safeTop / 4)}|${Math.round(safeBottom / 4)}|${selected?.kind || ''}:${selected?.id || ''}`;
+    if (this._labelCamKey !== camKey) {
+      this._labelCamKey = camKey;
+      this._labelSlotCache.clear();
+    }
+    const staticOccupied = [];
     const overlaps = (a, b) => a.x < b.x + b.w + 4 && a.x + a.w + 4 > b.x && a.y < b.y + b.h + 3 && a.y + a.h + 3 > b.y;
-    const placeBox = (w, h, cx, cy, gap = 12, allowOverlap = false) => {
-      // 若锚点已被顶栏/底部弹窗遮挡，不再把标签硬拽到可视边缘导致层叠错位
+    const placeStaticBox = (cacheKey, w, h, cx, cy, gap = 12, allowOverlap = false) => {
       if (cy < safeTop - 10 || cy > safeBottom + 10 || cx < -24 || cx > vw + 24) return null;
-      const cands = [
-        [0, -(gap + h / 2)], [0, gap + h / 2],
-        [gap + w / 2, 0], [-(gap + w / 2), 0],
-        [w * 0.35 + gap, -(gap + h / 2)], [-(w * 0.35 + gap), -(gap + h / 2)],
-        [w * 0.35 + gap, gap + h / 2], [-(w * 0.35 + gap), gap + h / 2],
-        [0, -(gap + h * 1.5 + 8)], [0, gap + h * 1.5 + 8],
-        [0, -(gap + h * 2.5 + 18)], [0, gap + h * 2.5 + 18],
+      // 碰撞盒宽度按 16px 阶梯量化，数字从 99→100 变化时不改变碰撞结果，杜绝闪烁
+      const qw = Math.max(w, Math.ceil(w / 16) * 16);
+      const slots = [
+        [0, -(gap + h / 2)],
+        [0, gap + h / 2],
       ];
-      for (const [dx, dy] of cands) {
+      const buildRect = (slotIdx) => {
+        const [dx, dy] = slots[slotIdx];
         const x = Math.max(4, Math.min(vw - w - 4, Math.round(cx + dx - w / 2)));
         const y = Math.max(safeTop, Math.min(safeBottom - h, Math.round(cy + dy - h / 2)));
-        if (x < 4 || y < safeTop || x + w > vw - 4 || y + h > safeBottom) continue;
-        const rect = { x, y, w, h };
-        if (!occupied.some((o) => overlaps(rect, o))) { occupied.push(rect); return rect; }
+        if (x < 4 || y < safeTop || x + w > vw - 4 || y + h > safeBottom) return null;
+        return { x, y, w, h, qx: Math.max(4, Math.round(cx + dx - qw / 2)), qw };
+      };
+      const testHit = (r) => staticOccupied.some((o) => overlaps({ x: r.qx, y: r.y, w: r.qw, h: r.h }, o));
+      const cached = this._labelSlotCache.get(cacheKey);
+      if (cached !== undefined) {
+        if (cached === -1) {
+          if (!allowOverlap) return null;
+        } else {
+          const r = buildRect(cached);
+          if (r && (allowOverlap || !testHit(r))) {
+            staticOccupied.push({ x: r.qx, y: r.y, w: r.qw, h: r.h });
+            return { x: r.x, y: r.y, w: r.w, h: r.h };
+          }
+        }
       }
-      if (!allowOverlap) return null;
-      const x = Math.max(4, Math.min(vw - w - 4, Math.round(cx - w / 2)));
-      const y = Math.max(safeTop, Math.min(safeBottom - h, Math.round(cy - gap - h)));
-      const rect = { x, y, w, h };
-      occupied.push(rect);
-      return rect;
+      for (let si = 0; si < slots.length; si++) {
+        const r = buildRect(si);
+        if (!r) continue;
+        if (!testHit(r)) {
+          staticOccupied.push({ x: r.qx, y: r.y, w: r.qw, h: r.h });
+          this._labelSlotCache.set(cacheKey, si);
+          return { x: r.x, y: r.y, w: r.w, h: r.h };
+        }
+      }
+      if (!allowOverlap) {
+        this._labelSlotCache.set(cacheKey, -1);
+        return null;
+      }
+      const r0 = buildRect(0) || { x: Math.max(4, Math.min(vw - w - 4, Math.round(cx - w / 2))), y: Math.max(safeTop, Math.round(cy - gap - h)), w, h, qx: Math.max(4, Math.round(cx - qw / 2)), qw };
+      staticOccupied.push({ x: r0.qx, y: r0.y, w: r0.qw, h: r0.h });
+      this._labelSlotCache.set(cacheKey, 0);
+      return { x: r0.x, y: r0.y, w: r0.w, h: r0.h };
     };
-    const reserve = (x, y, w, h) => { occupied.push({ x: x - w / 2, y: y - h / 2, w, h }); };
-    const battlePanelRect = (cx, cy) => {
-      const pw = clamp(scale * 15, 144, 196);
-      const ph = 52;
+    const battlePanelRect = (cx, cy, compact = false) => {
+      const pw = compact ? 74 : clamp(scale * 11.5, 126, 148);
+      const ph = compact ? 18 : 42;
       const x = clamp(Math.round(cx - pw / 2), 4, Math.max(4, vw - pw - 4));
-      const y = clamp(Math.round(cy - scale * 2.2 - ph - 18), safeTop + 2, Math.max(safeTop + 2, safeBottom - ph - 2));
+      const y = clamp(Math.round(cy - scale * 1.4 - ph - (compact ? 6 : 12)), safeTop + 2, Math.max(safeTop + 2, safeBottom - ph - 2));
       return { x, y, w: pw, h: ph };
     };
-
-    // 预占位：战役面板、战场/征军标记（避免被城市名遮盖）
-    for (const battle of world.battles) {
-      if (!battle.active) continue;
-      const bx = sxOf(battle.centerX);
-      const by = syOf(battle.centerY);
-      if (bx < -80 || by < -80 || bx > vw + 80 || by > vh + 80) continue;
-      reserve(bx, by, 16, 16);
-      const pr = battlePanelRect(bx, by);
-      occupied.push({ x: pr.x - 2, y: pr.y - 2, w: pr.w + 4, h: pr.h + 4 });
-    }
 
     // 国家人口缓存
     const kPopCache = new Map();
@@ -739,7 +782,6 @@ export class Renderer {
     };
 
     // 收集城市信息并绘制标记
-    const selected = uiState.selection || null;
     const cityInfos = [];
     for (const city of world.cities) {
       if (!city.alive) continue;
@@ -774,36 +816,7 @@ export class Renderer {
       cityInfos.push({ city, k, sx, sy, color, isCap, isSel });
     }
 
-    // 谋划气泡：在标签排版前为国王/起事城上方的呼吸气泡预留位置，避免被国名/城名遮挡
-    const plotBubbles = [];
-    const bubbleMetrics = plotBubbleMetrics(scale);
-    const plotCityCount = new Map();
-    for (const plot of world.plots || []) {
-      if (!plot || plot.state !== 'active') continue;
-      for (const cid of plotAnchorCityIds(world, plot)) {
-        const city = world.getCity(cid);
-        if (!city || !city.alive) continue;
-        const sx = sxOf((city.center % world.width) + 0.5);
-        const sy = syOf(Math.floor(city.center / world.width) + 0.5);
-        if (sx < -60 || sy < -60 || sx > vw + 60 || sy > vh + 60) continue;
-        const n = plotCityCount.get(cid) || 0;
-        plotCityCount.set(cid, n + 1);
-        const bx = sx + n * (bubbleMetrics.boxW + 6);
-        const tipY = sy - bubbleMetrics.tipGap;
-        const rect = {
-          x: Math.round(bx - bubbleMetrics.boxW / 2 - 2),
-          y: Math.round(tipY - bubbleMetrics.tailH - bubbleMetrics.boxH - 2),
-          w: bubbleMetrics.boxW + 4,
-          h: bubbleMetrics.boxH + bubbleMetrics.tailH + 4,
-        };
-        occupied.push(rect);
-        plotBubbles.push({ plot, cityId: cid, x: bx, y: sy, rect });
-      }
-    }
-
-    // 国家标签（方案 B · 无底板国名 + 数据小字）：
-    // 首行以羊皮纸柔边衬托国色宋体「国名·都城」与小色块；次行以小人/刀剑图标 + 数字显示人口与现有/最大军队
-    // 不画底板，最大程度保留地图可见性；空间不足时退为仅国名一行，仍放不下则省略，放大后可见
+    // 国家标签（固定锚位、无底板国名 + 人口/军队数据，不塞易变状态文字避免宽窄跳动闪烁）
     const nameFs = scale >= 4.6 ? 19 : 16;
     const subFs = scale >= 4.6 ? 12 : 11;
     const iconPix = 1;
@@ -814,24 +827,17 @@ export class Renderer {
     const capTitleOf = (info) => `${info.k.name}·${info.city.name}`;
     const capSubOf = (info) => {
       const { city, k } = info;
-      // 人口显示为王国总人口（所有治下城市之和），与全国军队数/上限同一口径
       const popTxt = formatPop(kPopOf(k));
       const armyTxt = `${armyNow.get(k.id) || 0}/${armyMaxOf(k)}`;
-      let flagTxt = '';
-      if (besieged.has(city.id)) flagTxt = '围城中';
-      else if (plotByCity.has(city.id)) flagTxt = '密谋中';
-      else if (city.loyalty != null && city.loyalty < 45) flagTxt = '人心思变';
-      return { popTxt, armyTxt, flagTxt };
+      const alertCol = besieged.has(city.id) ? '#c93e32' : (plotByCity.has(city.id) || (city.loyalty != null && city.loyalty < 0)) ? '#d48224' : null;
+      return { popTxt, armyTxt, alertCol };
     };
     const capSubWidth = (m) => {
       ctx.font = `600 ${subFs}px ${TAG_FONT}`;
-      let w = ICON_SZ + 4 + ctx.measureText(m.popTxt).width + 10 + ICON_SZ + 4 + ctx.measureText(m.armyTxt).width;
-      if (m.flagTxt) w += 8 + ctx.measureText(m.flagTxt).width;
-      return w;
+      return ICON_SZ + 4 + ctx.measureText(m.popTxt).width + 10 + ICON_SZ + 4 + ctx.measureText(m.armyTxt).width;
     };
     if (mode === 'political') {
-      const caps = cityInfos.filter((i) => i.isCap)
-        .sort((a, b) => (b.isSel - a.isSel) || (b.k.cities?.length || 0) - (a.k.cities?.length || 0) || (kPopOf(b.k) - kPopOf(a.k)) || (b.city.pop || 0) - (a.city.pop || 0));
+      const caps = cityInfos.filter((i) => i.isCap).sort(stableLabelSort);
       const gap = scale * 0.85 + 9;
       for (const info of caps) {
         const { sx, sy, isSel, color } = info;
@@ -840,19 +846,23 @@ export class Renderer {
         ctx.font = `700 ${nameFs}px ${MAP_FONT}`;
         const tw = ctx.measureText(title).width;
         const h1 = nameFs + 4;
-        const fullW = Math.ceil(Math.max(tw + dotW, capSubWidth(m)));
+        // 为次行数字预留稳定最小宽度，避免 99→100 切换 1/2 行模式导致跳动
+        const fullW = Math.ceil(Math.max(tw + dotW, capSubWidth(m), 94));
         const fullH = h1 + 2 + subH;
-        const rect = placeBox(fullW, fullH, sx, sy, gap, isSel);
+        const rect = placeStaticBox(`cap:${info.k.id}`, fullW, fullH, sx, sy, gap, isSel);
         if (rect) {
           this.labelHits.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h, kind: 'kingdom', id: info.k.id });
           const bx = rect.x;
           const by = rect.y;
-          // 首行：小色块 + 国名·都城（国色 + 羊皮纸柔边，无黑描边）
           const dy = by + Math.round(h1 / 2);
           ctx.fillStyle = 'rgba(20,12,6,0.72)';
           ctx.fillRect(bx - 1, dy - 5, 11, 11);
           ctx.fillStyle = color;
           ctx.fillRect(bx, dy - 4, 9, 9);
+          if (m.alertCol) {
+            ctx.fillStyle = m.alertCol;
+            ctx.fillRect(bx + 6, dy - 6, 5, 5);
+          }
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
           ctx.lineJoin = 'round';
@@ -863,7 +873,6 @@ export class Renderer {
           ctx.strokeText(title, tx, dy);
           ctx.fillStyle = color;
           ctx.fillText(title, tx, dy);
-          // 次行：人口/军队小图标 + 数字（深棕字 + 浅色描边）
           const sy2 = by + h1 + 2 + subH / 2;
           let x0 = bx + 2;
           drawPixelIcon(ctx, 'pop', x0 + ICON_SZ / 2, sy2 - 0.5, iconPix, '#3c2a18', HALO);
@@ -879,21 +888,16 @@ export class Renderer {
           x0 += ICON_SZ + 4;
           ctx.strokeText(m.armyTxt, x0, sy2 + 0.5);
           ctx.fillText(m.armyTxt, x0, sy2 + 0.5);
-          if (m.flagTxt) {
-            x0 += ctx.measureText(m.armyTxt).width + 8;
-            ctx.fillStyle = m.flagTxt === '围城中' ? '#b5453a' : '#a05a1e';
-            ctx.fillText(m.flagTxt, x0, sy2 + 0.5);
-          }
           ctx.textAlign = 'start';
           ctx.textBaseline = 'alphabetic';
           continue;
         }
-        // 空间不足：仅保留一行国名（无数据小字），仍用无底板柔边文字
+        // 空间不足：仅保留一行国名
         const nameOnlyFs = nameFs - 2;
         ctx.font = `700 ${nameOnlyFs}px ${MAP_FONT}`;
         const nw = Math.ceil(ctx.measureText(title).width) + dotW;
         const nh = nameOnlyFs + 6;
-        const rect2 = placeBox(nw, nh, sx, sy, gap, isSel);
+        const rect2 = placeStaticBox(`cap1:${info.k.id}`, nw, nh, sx, sy, gap, isSel);
         if (!rect2) continue;
         this.labelHits.push({ x: rect2.x, y: rect2.y, w: rect2.w, h: rect2.h, kind: 'kingdom', id: info.k.id });
         const bx = rect2.x;
@@ -916,10 +920,10 @@ export class Renderer {
       }
     }
 
-    // 家族视图与同盟视图专有地图标签（家族名 / 同盟旗号），消除此前无文字标识的空白感
+    // 家族视图与同盟视图专有地图标签（同样走固定槽位，杜绝闪烁）
     if (mode === 'clan') {
       const shownClans = new Set();
-      for (const info of cityInfos) {
+      for (const info of cityInfos.slice().sort(stableLabelSort)) {
         const k = info.k;
         const lord = info.city.lordId ? world.getPerson(info.city.lordId) : null;
         const clan = (lord?.clanId ? world.getClan(lord.clanId) : null) || (k.royalClanId ? world.getClan(k.royalClanId) : null);
@@ -928,7 +932,7 @@ export class Renderer {
         const label = `${clan.name} · ${clan.members.length}人`;
         ctx.font = `700 13px ${MAP_FONT}`;
         const tw = ctx.measureText(label).width;
-        const rect = placeBox(Math.ceil(tw) + 18, 20, info.sx, info.sy, scale * 0.8 + 10, info.isSel);
+        const rect = placeStaticBox(`clan:${clan.id}`, Math.ceil(tw) + 18, 20, info.sx, info.sy, scale * 0.8 + 10, info.isSel);
         if (!rect) continue;
         this.labelHits.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h, kind: 'clan', id: clan.id });
         const lx = rect.x + 15;
@@ -960,7 +964,7 @@ export class Renderer {
         const label = `${al.name} (${al.members.length}国)`;
         ctx.font = `700 14px ${MAP_FONT}`;
         const tw = ctx.measureText(label).width;
-        const rect = placeBox(Math.ceil(tw) + 20, 22, ax, ay, scale * 0.85 + 11, false);
+        const rect = placeStaticBox(`al:${al.id}`, Math.ceil(tw) + 20, 22, ax, ay, scale * 0.85 + 11, false);
         if (!rect) continue;
         this.labelHits.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h, kind: 'alliance', id: al.id });
         const ly = rect.y + rect.h / 2;
@@ -977,40 +981,20 @@ export class Renderer {
       }
     }
 
-    // 征军军旗标签（优先于普通城市名，但让位于都城标签）
-    const armyLabels = new Map();
-    for (const army of world.armies) {
-      if (!army.alive || army.kind !== 'field' || army.battleId) continue;
-      const sfx = sxOf(army.x), sfy = syOf(army.y);
-      if (sfx < -50 || sfy < -50 || sfx > vw + 50 || sfy > vh + 50) continue;
-      const k = world.getKingdom(army.kingdomId);
-      const leader = army.leaderId ? world.getPerson(army.leaderId) : null;
-      const isSel = selected && selected.kind === 'army' && selected.id === army.id;
-      const label = `${leader ? leader.name : (k?.name || '') + '征军'} · ${army.units.length}`;
-      ctx.font = `700 12px ${TAG_FONT}`;
-      const tw = ctx.measureText(label).width;
-      const bw = Math.ceil(tw) + 20;
-      const bh = 22;
-      const showSupply = isSel || scale >= 5.5;
-      const rect = placeBox(bw, bh + (showSupply ? 7 : 0), sfx, sfy, Math.max(12, scale * 1.4 + 8), isSel);
-      if (rect) armyLabels.set(army.id, { rect, label, bw, bh, showSupply });
-    }
-
-    // 城市地名：非像素宋体、国色、浅色柔边（不用黑描边）
-    // 城市/家族/联盟/地形/贸易/战争显示城市名；政治视图近景（scale>=4.4）也显示次级城邑名
+    // 城市地名（先于动态行军/战役/谋划气泡排版，采用稳定 ID 排序与固定槽位，不再闪烁跳动）
     if (scale >= 2.3) {
       const fs = scale >= 5 ? 14 : 12;
       const names = (mode === 'political'
         ? cityInfos.filter((i) => !i.isCap && (i.isSel || scale >= 4.4))
         : cityInfos)
-        .sort((a, b) => (b.isSel - a.isSel) || (b.isCap - a.isCap) || (b.city.pop || 0) - (a.city.pop || 0));
+        .sort(stableLabelSort);
       for (const info of names) {
         const { city, sx, sy, color, isSel } = info;
         let label = city.name;
         if (scale >= 7) label += ` · ${formatPop(city.pop || 0)}`;
         ctx.font = `700 ${fs}px ${MAP_FONT}`;
         const tw = ctx.measureText(label).width;
-        const rect = placeBox(Math.ceil(tw) + 6, fs + 7, sx, sy, scale * 0.7 + 8, isSel);
+        const rect = placeStaticBox(`city:${city.id}`, Math.ceil(tw) + 6, fs + 7, sx, sy, scale * 0.7 + 8, isSel);
         if (!rect) continue;
         this.labelHits.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h, kind: 'city', id: city.id });
         const lx = rect.x + rect.w / 2;
@@ -1025,13 +1009,110 @@ export class Renderer {
         ctx.fillText(label, lx, ly);
         if (besieged.has(city.id)) {
           ctx.fillStyle = '#b5453a';
-          ctx.fillRect(Math.round(lx + tw / 2 + 4), Math.round(ly - 4), 8, 8);
-        } else if (plotByCity.has(city.id)) {
+          ctx.fillRect(Math.round(lx + tw / 2 + 4), Math.round(ly - 4), 7, 7);
+        } else if (plotByCity.has(city.id) || (city.loyalty != null && city.loyalty < 0)) {
           ctx.fillStyle = '#a05a1e';
-          ctx.fillRect(Math.round(lx + tw / 2 + 4), Math.round(ly - 4), 8, 8);
+          ctx.fillRect(Math.round(lx + tw / 2 + 4), Math.round(ly - 4), 7, 7);
         }
         ctx.textAlign = 'start';
         ctx.textBaseline = 'alphabetic';
+      }
+    }
+
+    // 动态战时/行军/谋划占位表：避开已固定的国名/城名，远景全面轻量化不挡地图
+    const occupied = staticOccupied.slice();
+    const placeTransientBox = (w, h, cx, cy, gap = 10, allowOverlap = false) => {
+      if (cy < safeTop - 10 || cy > safeBottom + 10 || cx < -24 || cx > vw + 24) return null;
+      const cands = [
+        [0, -(gap + h / 2)], [0, gap + h / 2],
+        [gap + w / 2, 0], [-(gap + w / 2), 0],
+      ];
+      for (const [dx, dy] of cands) {
+        const x = Math.max(4, Math.min(vw - w - 4, Math.round(cx + dx - w / 2)));
+        const y = Math.max(safeTop, Math.min(safeBottom - h, Math.round(cy + dy - h / 2)));
+        if (x < 4 || y < safeTop || x + w > vw - 4 || y + h > safeBottom) continue;
+        const rect = { x, y, w, h };
+        if (!occupied.some((o) => overlaps(rect, o))) { occupied.push(rect); return rect; }
+      }
+      if (!allowOverlap) return null;
+      const x = Math.max(4, Math.min(vw - w - 4, Math.round(cx - w / 2)));
+      const y = Math.max(safeTop, Math.min(safeBottom - h, Math.round(cy - gap - h)));
+      const rect = { x, y, w, h };
+      occupied.push(rect);
+      return rect;
+    };
+
+    const hasActiveWar = (world.wars || []).some((w) => w.active);
+    const baseWarProf = warDisplayProfile(scale, mode, false);
+
+    // 谋划气泡：每城至多展示 1 枚，战时远景过滤交战区低优和谈/结盟气泡，避免满屏杂乱
+    const plotBubbles = [];
+    const bubbleMetrics = plotBubbleMetrics(scale);
+    const plotSeenCity = new Set();
+    const plotPriority = (p) => (p.type === 'rebellion' ? 3 : p.type === 'war' ? 2 : 1);
+    const sortedPlots = (world.plots || []).filter((p) => p && p.state === 'active').slice().sort((a, b) => plotPriority(b) - plotPriority(a) || a.id - b.id);
+    for (const plot of sortedPlots) {
+      if (hasActiveWar && !baseWarProf.showMinorPlotsInWar && (plot.type === 'stop_war' || plot.type === 'alliance' || plot.type === 'alliance_join')) {
+        continue;
+      }
+      for (const cid of plotAnchorCityIds(world, plot)) {
+        if (plotSeenCity.has(cid)) continue;
+        const city = world.getCity(cid);
+        if (!city || !city.alive) continue;
+        if (hasActiveWar && !baseWarProf.showMinorPlotsInWar && besieged.has(cid) && plot.type !== 'rebellion') continue;
+        const sx = sxOf((city.center % world.width) + 0.5);
+        const sy = syOf(Math.floor(city.center / world.width) + 0.5);
+        if (sx < -60 || sy < -60 || sx > vw + 60 || sy > vh + 60) continue;
+        plotSeenCity.add(cid);
+        const tipY = sy - bubbleMetrics.tipGap;
+        const rect = {
+          x: Math.round(sx - bubbleMetrics.boxW / 2 - 2),
+          y: Math.round(tipY - bubbleMetrics.tailH - bubbleMetrics.boxH - 2),
+          w: bubbleMetrics.boxW + 4,
+          h: bubbleMetrics.boxH + bubbleMetrics.tailH + 4,
+        };
+        occupied.push(rect);
+        plotBubbles.push({ plot, cityId: cid, x: sx, y: sy, rect });
+      }
+    }
+
+    // 征军标签分层：远景用极小兵力数字胶囊（不遮图），近景/战争视图/选中再显示将名旗牌（至多 6 面）
+    const armyLabels = new Map();
+    const fieldArmies = (world.armies || [])
+      .filter((a) => a.alive && a.kind === 'field' && !a.battleId)
+      .sort((a, b) => {
+        const sa = selected && selected.kind === 'army' && selected.id === a.id ? 1 : 0;
+        const sb = selected && selected.kind === 'army' && selected.id === b.id ? 1 : 0;
+        return (sb - sa) || ((b.units?.length || 0) - (a.units?.length || 0)) || (a.id - b.id);
+      });
+    let fullArmyTagCount = 0;
+    for (const army of fieldArmies) {
+      const sfx = sxOf(army.x), sfy = syOf(army.y);
+      if (sfx < -50 || sfy < -50 || sfx > vw + 50 || sfy > vh + 50) continue;
+      const isSel = !!(selected && selected.kind === 'army' && selected.id === army.id);
+      const prof = warDisplayProfile(scale, mode, isSel);
+      if (prof.armyLabelStyle === 'none') continue;
+      if (prof.armyLabelStyle === 'pill' || (!isSel && fullArmyTagCount >= 6)) {
+        const countTxt = String(army.units.length);
+        const pw = Math.max(18, countTxt.length * 7 + 8);
+        const ph = 14;
+        const rect = placeTransientBox(pw, ph, sfx, sfy, Math.max(7, scale * 0.9 + 4), isSel);
+        if (rect) armyLabels.set(army.id, { style: 'pill', rect, label: countTxt, bw: pw, bh: ph, showSupply: false });
+        continue;
+      }
+      const k = world.getKingdom(army.kingdomId);
+      const leader = army.leaderId ? world.getPerson(army.leaderId) : null;
+      const label = `${leader ? leader.name : (k?.name || '') + '军'} · ${army.units.length}`;
+      ctx.font = `700 11px ${TAG_FONT}`;
+      const tw = ctx.measureText(label).width;
+      const bw = Math.ceil(tw) + 16;
+      const bh = 18;
+      const supplyRatio = clamp((army.supply ?? 60) / (army.maxSupply ?? 60), 0, 1);
+      const showSupply = isSel || supplyRatio < 0.45;
+      const rect = placeTransientBox(bw, bh + (showSupply ? 6 : 0), sfx, sfy, Math.max(10, scale * 1.1 + 6), isSel);
+      if (rect) {
+        fullArmyTagCount++;
+        armyLabels.set(army.id, { style: 'full', rect, label, bw, bh, showSupply });
       }
     }
 
@@ -1237,36 +1318,48 @@ export class Renderer {
         ctx.lineWidth = 1.4;
         ctx.strokeRect(Math.round(sfx - r) - 0.5, Math.round(sfy - r) - 0.5, Math.round(r * 2) + 1, Math.round(r * 2) + 1);
       }
-      // 军旗标签（排版已在城市标签阶段统一完成，无空位时省略）
+      // 军旗标签（远景轻量数字胶囊，近景/战争视图/选中展开紧凑将名牌）
       const tagInfo = armyLabels.get(army.id);
       if (tagInfo) {
-        const { rect, label, bw, bh, showSupply } = tagInfo;
+        const { style, rect, label, bw, bh, showSupply } = tagInfo;
         const { x: bx, y: by } = rect;
-        ctx.fillStyle = 'rgba(16,10,5,0.4)';
-        ctx.fillRect(bx + 2, by + 2, bw, bh);
-        ctx.fillStyle = 'rgba(252,246,228,0.96)';
-        ctx.fillRect(bx, by, bw, bh);
-        ctx.strokeStyle = isSel ? '#e2ab3b' : '#2d1c10';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
-        ctx.fillStyle = color;
-        ctx.fillRect(bx + 5, by + 4, 10, 7);
-        ctx.strokeStyle = '#2d1c10';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(bx + 4.5, by + 3.5, 11, 8);
-        ctx.fillStyle = '#2b1b10';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.font = `700 12px ${TAG_FONT}`;
-        ctx.fillText(label, bx + 17, by + 12);
-        ctx.textAlign = 'start';
-        if (showSupply) {
-          const sy2 = by + bh + 3;
-          ctx.fillStyle = '#2d1c10';
-          ctx.fillRect(bx - 1, sy2 - 1, bw + 2, 6);
-          const ratio = clamp((army.supply ?? 60) / (army.maxSupply ?? 60), 0, 1);
-          ctx.fillStyle = ratio > 0.5 ? '#4f8f5b' : ratio > 0.2 ? '#d9a43a' : '#b5453a';
-          ctx.fillRect(bx, sy2, Math.round(bw * ratio), 4);
+        this.labelHits.push({ x: bx, y: by, w: bw, h: bh, kind: 'army', id: army.id });
+        if (style === 'pill') {
+          ctx.fillStyle = 'rgba(24,15,9,0.82)';
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+          ctx.fillStyle = '#f8ecd0';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = `700 10px ${TAG_FONT}`;
+          ctx.fillText(label, bx + bw / 2, by + bh / 2 + 0.5);
+          ctx.textAlign = 'start';
+        } else {
+          ctx.fillStyle = 'rgba(16,10,5,0.34)';
+          ctx.fillRect(bx + 1, by + 1, bw, bh);
+          ctx.fillStyle = 'rgba(252,246,228,0.9)';
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.strokeStyle = isSel ? '#e2ab3b' : '#2d1c10';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+          ctx.fillStyle = color;
+          ctx.fillRect(bx + 4, by + 5, 7, 7);
+          ctx.fillStyle = '#2b1b10';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.font = `700 11px ${TAG_FONT}`;
+          ctx.fillText(label, bx + 14, by + bh / 2 + 0.5);
+          ctx.textAlign = 'start';
+          if (showSupply) {
+            const sy2 = by + bh + 2;
+            ctx.fillStyle = '#2d1c10';
+            ctx.fillRect(bx, sy2, bw, 4);
+            const ratio = clamp((army.supply ?? 60) / (army.maxSupply ?? 60), 0, 1);
+            ctx.fillStyle = ratio > 0.5 ? '#4f8f5b' : ratio > 0.2 ? '#d9a43a' : '#b5453a';
+            ctx.fillRect(bx + 1, sy2 + 1, Math.max(1, Math.round((bw - 2) * ratio)), 2);
+          }
         }
       }
       if (isSel) {
@@ -1358,73 +1451,80 @@ export class Renderer {
           ctx.fillRect(Math.round(px) + 4, Math.round(py) + 2, 2, 2);
         }
       }
-      if (scale >= 2.0) {
-        const pr = battlePanelRect(cx, cy);
+      if (scale >= 1.8) {
+        const isBattleSel = !!(selected && selected.kind === 'battle' && selected.id === battle.id);
+        const bProf = warDisplayProfile(scale, mode, isBattleSel);
+        const compact = bProf.battleStyle === 'compact';
+        const pr = battlePanelRect(cx, cy, compact);
         const { x: bx, y: by, w: pw, h: ph } = pr;
-        ctx.fillStyle = 'rgba(10,6,3,0.45)';
-        ctx.fillRect(bx + 2, by + 2, pw, ph);
-        ctx.fillStyle = 'rgba(36,23,13,0.95)';
-        ctx.fillRect(bx, by, pw, ph);
-        ctx.strokeStyle = '#e2ab3b';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(bx + 1, by + 1, pw - 2, ph - 2);
-        ctx.fillStyle = 'rgba(244,228,189,0.16)';
-        ctx.fillRect(bx + 2, by + 2, pw - 4, 1);
-        const midX = bx + pw / 2;
-        // 第一行：双方国名 + 色块，中央刀剑
-        drawPixelIcon(ctx, 'sword', midX, by + 13, 1, 'multi', null);
-        ctx.font = `700 12px ${TAG_FONT}`;
-        ctx.textBaseline = 'middle';
-        const cutName = (s) => {
-          const n = String(s.kingdomName || '');
-          return n.length > 3 ? n.slice(0, 3) : n;
-        };
-        const leftName = cutName(battle.sides[0]);
-        const rightName = cutName(battle.sides[1]);
-        ctx.textAlign = 'left';
-        let lx = bx + 9;
-        ctx.fillStyle = colors[0];
-        ctx.fillRect(lx, by + 9, 8, 8);
-        ctx.strokeStyle = '#0d0804';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(lx - 0.5, by + 8.5, 9, 9);
-        ctx.fillStyle = '#f4e4bd';
-        ctx.fillText(leftName, lx + 12, by + 13.5);
-        ctx.textAlign = 'right';
-        const rx = bx + pw - 9;
-        const rsx = rx - 8;
-        ctx.fillStyle = colors[1];
-        ctx.fillRect(rsx, by + 9, 8, 8);
-        ctx.strokeStyle = '#0d0804';
-        ctx.strokeRect(rsx - 0.5, by + 8.5, 9, 9);
-        ctx.fillStyle = '#f4e4bd';
-        ctx.fillText(rightName, rx - 12, by + 13.5);
-        // 第二行：存活兵力（小人图标 + 数字）
-        ctx.textBaseline = 'middle';
-        ctx.textAlign = 'left';
-        drawPixelIcon(ctx, 'pop', bx + 15, by + 27, 1, '#f4e4bd', null);
-        ctx.fillStyle = '#ffe6a0';
-        ctx.fillText(String(al[0]), bx + 24, by + 27.5);
-        ctx.textAlign = 'right';
-        drawPixelIcon(ctx, 'pop', bx + pw - 15, by + 27, 1, '#f4e4bd', null);
-        ctx.fillText(String(al[1]), bx + pw - 24, by + 27.5);
-        ctx.textAlign = 'left';
-        // 第三行：兵力优势条
-        const total = eff[0] + eff[1] || 1;
-        const barW = pw - 20;
-        const barH = 8;
-        const barX = bx + 10;
-        const barY = by + 38;
-        ctx.fillStyle = '#160d07';
-        ctx.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
-        const w0 = Math.round((barW * eff[0]) / total);
-        ctx.fillStyle = colors[0];
-        ctx.fillRect(barX, barY, Math.max(2, w0), barH);
-        ctx.fillStyle = colors[1];
-        ctx.fillRect(barX + w0, barY, Math.max(2, barW - w0), barH);
-        ctx.fillStyle = 'rgba(255,255,255,0.16)';
-        ctx.fillRect(barX, barY, barW, 2);
-        ctx.textBaseline = 'alphabetic';
+        this.labelHits.push({ x: bx, y: by, w: pw, h: ph, kind: 'battle', id: battle.id });
+        if (compact) {
+          // 远景轻量交战胶囊：[色点 左兵 ⚔ 右兵 色点]，不遮挡周边城邦与疆界
+          ctx.fillStyle = 'rgba(26,16,9,0.86)';
+          ctx.fillRect(bx, by, pw, ph);
+          ctx.strokeStyle = '#d4a13a';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(bx + 0.5, by + 0.5, pw - 1, ph - 1);
+          const midX = bx + pw / 2;
+          const midY = by + ph / 2;
+          ctx.fillStyle = colors[0];
+          ctx.fillRect(bx + 4, midY - 3, 6, 6);
+          ctx.fillStyle = colors[1];
+          ctx.fillRect(bx + pw - 10, midY - 3, 6, 6);
+          drawPixelIcon(ctx, 'sword', midX, midY, 0.85, 'multi', null);
+          ctx.font = `700 10px ${TAG_FONT}`;
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#ffe8a6';
+          ctx.textAlign = 'left';
+          ctx.fillText(String(al[0]), bx + 13, midY + 0.5);
+          ctx.textAlign = 'right';
+          ctx.fillText(String(al[1]), bx + pw - 13, midY + 0.5);
+          ctx.textAlign = 'start';
+          ctx.textBaseline = 'alphabetic';
+        } else {
+          // 近景/选中：精致半透明战况面板
+          ctx.fillStyle = 'rgba(10,6,3,0.38)';
+          ctx.fillRect(bx + 2, by + 2, pw, ph);
+          ctx.fillStyle = 'rgba(32,20,11,0.9)';
+          ctx.fillRect(bx, by, pw, ph);
+          ctx.strokeStyle = isBattleSel ? '#ffe08a' : '#d4a13a';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(bx + 0.5, by + 0.5, pw - 1, ph - 1);
+          const midX = bx + pw / 2;
+          drawPixelIcon(ctx, 'sword', midX, by + 11, 0.9, 'multi', null);
+          ctx.font = `700 11px ${TAG_FONT}`;
+          ctx.textBaseline = 'middle';
+          const cutName = (s) => {
+            const n = String(s.kingdomName || '');
+            return n.length > 3 ? n.slice(0, 3) : n;
+          };
+          const leftName = cutName(battle.sides[0]);
+          const rightName = cutName(battle.sides[1]);
+          ctx.textAlign = 'left';
+          ctx.fillStyle = colors[0];
+          ctx.fillRect(bx + 7, by + 7, 7, 7);
+          ctx.fillStyle = '#f4e4bd';
+          ctx.fillText(`${leftName} ${al[0]}`, bx + 17, by + 11);
+          ctx.textAlign = 'right';
+          ctx.fillStyle = colors[1];
+          ctx.fillRect(bx + pw - 14, by + 7, 7, 7);
+          ctx.fillStyle = '#f4e4bd';
+          ctx.fillText(`${al[1]} ${rightName}`, bx + pw - 17, by + 11);
+          ctx.textAlign = 'left';
+          const total = eff[0] + eff[1] || 1;
+          const barW = pw - 14;
+          const barH = 7;
+          const barX = bx + 7;
+          const barY = by + 27;
+          ctx.fillStyle = '#160d07';
+          ctx.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
+          const w0 = Math.round((barW * eff[0]) / total);
+          ctx.fillStyle = colors[0];
+          ctx.fillRect(barX, barY, Math.max(2, w0), barH);
+          ctx.fillStyle = colors[1];
+          ctx.fillRect(barX + w0, barY, Math.max(2, barW - w0), barH);
+          ctx.textBaseline = 'alphabetic';
+        }
       }
     }
 

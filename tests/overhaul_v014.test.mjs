@@ -28,8 +28,10 @@ function worldAdvanceMonths(w, n) {
   }
 }
 
-test('v0.14.x 版本号与 package.json / sw.js 同步维护', () => {
-  assert.ok(/^0\.14\.\d+$/.test(APP_VERSION));
+test('v0.14+ 版本号与 package.json / sw.js 同步维护', () => {
+  assert.ok(/^\d+\.\d+\.\d+$/.test(APP_VERSION));
+  const [maj, min] = APP_VERSION.split('.').map(Number);
+  assert.ok(maj > 0 || min >= 14);
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(pkg.version, APP_VERSION);
   const sw = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');

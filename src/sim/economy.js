@@ -57,12 +57,12 @@ export function cityHousingTotal(city, kingdom = null) {
 
 /**
  * 原版 CityBehCheckCitizenTasks.checkHouses 民居座数上限（housesMax）：
- * 领土面积折算（每 12 格 +1，对应原版 zones.Count / 9）+ 府邸/粮仓/集市/神庙等公共建筑提供的 maxHouses。
+ * 领土面积折算（每 26 格 +1，对应原版全半径城疆下的 zones.Count / 9）+ 府邸/粮仓/集市/神庙等公共建筑提供的 maxHouses。
  */
 export function cityMaxHouses(city) {
   if (!city) return 0;
   const tiles = city.tiles?.length || city.territoryCount || 0;
-  const fromTerritory = Math.floor(tiles / 12);
+  const fromTerritory = Math.floor(tiles / 26);
   // 原版 bonfire(3)+hall(2)+well(3)+statue(3)=11，同类公共建筑不靠重复堆砌突破上限
   const fromBuildings = Math.min(11, Math.floor(cityBuildingEffects(city).maxHouses || 0));
   return Math.max(1, fromTerritory + fromBuildings);

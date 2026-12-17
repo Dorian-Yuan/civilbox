@@ -219,12 +219,12 @@ function preparePlotWorld() {
   lord.age = 32;
   lord.influence = 600;
   lord.role = 'lord';
-  // 仅选定的起事城人心思变，其余城市保持安定
+  // 仅选定的起事城人心思变（原版忠诚度 < 0），其余城市保持安定
   for (const cid of k.cities) {
     const c = w.getCity(cid);
-    if (c && c.alive) c.loyalty = 70;
+    if (c && c.alive) c.loyalty = 40;
   }
-  city.loyalty = 40; // 人心思变（低于 48）
+  city.loyalty = -15; // 人心思变（原版 < 0）
   // 给起事城市补足守军（≥10），且确保能压过都城守军折减阈值
   const g = ensureGarrison(w, city);
   while (cityArmyOf(w, city) < 16) {
@@ -243,10 +243,10 @@ test('叛乱密谋：起事条件参考原版（国龄>15年、非都城人心�
   k.foundedYear = w.year - 15;
   assert.equal(canLaunchRebellion(w, k, city, lord), false);
   k.foundedYear = fy;
-  // 城市须人心思变
-  city.loyalty = 70;
-  assert.equal(canLaunchRebellion(w, k, city, lord), false);
+  // 城市须人心思变（原版忠诚度 < 0）
   city.loyalty = 40;
+  assert.equal(canLaunchRebellion(w, k, city, lord), false);
+  city.loyalty = -15;
   // 都城不可起事
   const cap = w.getCity(k.capitalCityId);
   if (cap) assert.equal(canLaunchRebellion(w, k, cap, lord), false);

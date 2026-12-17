@@ -17,7 +17,8 @@ import {
 } from '../history/shiji.js';
 import { kingdomPop, kingdomArea } from '../entities/kingdom.js';
 import { getClanMaxMembers } from '../entities/clan.js';
-import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal, cityMaxHouses } from '../sim/economy.js';
+import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal, cityMaxHouses, cityZoneRange } from '../sim/economy.js';
+import { calculateCityLoyalty } from '../sim/loyalty.js';
 import { techPointsForKingdom } from '../sim/research.js';
 import { autoTargetCount, desiredBuildingCount, upgradeMode, maxAllowedLevel, nextLevelRequirementText, buildingUpgradeCost } from '../sim/building_ai.js';
 import { FORMATIONS, FORMATION_IDS } from '../sim/formation.js';
@@ -1175,22 +1176,30 @@ function renderCitySheet(app, sheet) {
     const housingCap = cityHousingTotal(city, k);
     const houseCount = city.buildings.filter((b) => b.type === 'house').length;
     const houseMax = cityMaxHouses(city);
+    const zoneRadius = clamp(Math.round(cityZoneRange(w, city, k) * 1.15), 8, 22);
+    const loyaltyCalc = city.loyaltyBreakdown ? { total: city.loyalty ?? 0, items: city.loyaltyBreakdown } : calculateCityLoyalty(w, city);
+    const loyaltyVal = city.loyalty != null ? city.loyalty : loyaltyCalc.total;
+    const loyaltyStr = loyaltyVal > 0 ? `+${loyaltyVal}` : String(loyaltyVal);
+    const loyaltyItems = loyaltyCalc.items || [];
     body = `
       <div class="stat-grid cols-4">
         <div class="stat"><div class="stat-value">${formatPop(city.pop || 0)}</div><div class="stat-label">人口</div></div>
         <div class="stat"><div class="stat-value">${formatPop(city.pop || 0)}/${housingCap}</div><div class="stat-label">住房</div></div>
         <div class="stat"><div class="stat-value">${houseCount}/${houseMax}</div><div class="stat-label">民居座数</div></div>
         <div class="stat"><div class="stat-value">${garrison ? garrison.units.length : 0}</div><div class="stat-label">守军</div></div>
-        <div class="stat"><div class="stat-value">${city.tiles.length}</div><div class="stat-label">领土格</div></div>
+        <div class="stat"><div class="stat-value">${city.tiles.length}</div><div class="stat-label">领土·R${zoneRadius}</div></div>
         <div class="stat"><div class="stat-value">${Math.round(city.prosperity || 0)}</div><div class="stat-label">繁荣</div></div>
         <div class="stat"><div class="stat-value">${Math.round(city.morale || 0)}</div><div class="stat-label">民心</div></div>
-        <div class="stat"><div class="stat-value">${city.loyalty != null ? city.loyalty : '—'}</div><div class="stat-label">忠诚</div></div>
+        <div class="stat"><div class="stat-value" style="${loyaltyVal < 0 ? 'color:var(--c-danger)' : ''}">${loyaltyStr}</div><div class="stat-label">忠诚</div></div>
       </div>
+      ${loyaltyItems.length ? `<details class="accordion" data-acc="city-loyalty-${city.id}" style="margin-top:8px"><summary><span>忠诚构成</span><span class="badge ${loyaltyVal < 0 ? 'badge-danger' : 'badge-good'}">${loyaltyVal < 0 ? '人心思变' : '忠顺'} ${loyaltyStr}</span></summary><div class="acc-body">
+        ${loyaltyItems.map((it) => `<div class="kv" style="padding:3px 0"><span>${esc(it.label)}</span><b style="color:${it.value >= 0 ? '#2f6b3c' : 'var(--c-danger)'}">${it.value > 0 ? '+' : ''}${it.value}</b></div>`).join('')}
+      </div></details>` : ''}
       ${city.foodShortage > 0 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('info')}城中缺粮，恐生饥荒。</div>` : ''}
       ${capTicks > 0 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('sword')}${esc(capBy?.name || '敌军')}占领中（${capTicks}%），城防告急！</div>` : ''}
       ${capTicks <= 0 && (siegeArmy || cityBattle) ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('sword')}敌军兵临城下，城防告急！</div>` : ''}
       ${plotHints}
-      ${!activePlots.length && city.loyalty != null && city.loyalty < 48 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('fire')}城中人心思变，城主或有异志，恐生叛乱。</div>` : ''}
+      ${!activePlots.length && loyaltyVal < 0 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('fire')}忠诚为负（${loyaltyStr}），城主或有异志，恐生叛乱。</div>` : ''}
       <div class="section">
         <div class="section-title">物资库存<span class="aside">${esc(season)} · 每月净额</span></div>
         <div class="res-grid">
