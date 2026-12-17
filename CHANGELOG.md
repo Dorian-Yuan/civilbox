@@ -2,6 +2,21 @@
 
 本项目遵循 `A.B.C` 版本：C 修复/优化/微调 +1，B 较大功能或 UI 升级 +1，A 重大重构 +1。
 
+## v0.14.0（2026-12-17）完整复刻 WorldBox 原版人口、住房、科技与建筑约束体系
+
+- **住房与 6 阶民居体系完整复刻原版（`src/data/buildings.js` / `src/data/techs.js` / `src/sim/economy.js` / `src/sim/building_ai.js`）**：
+  - 民居按 WorldBox `tent → house_0..5` 改为 6 阶梯（`茅庐 → 木屋 → 砖石屋 → 大石屋 → 宅邸 → 华厦`），单座基础住房 `3 / 4 / 4 / 5 / 6 / 7`，严格受科技 `houseTier`（木工/石工/建筑学/城建规划/郡县制）与本城府邸等级（Lv.1→1~2、Lv.2→3~4、Lv.3→5~6）双重门控；
+  - 复刻原版 `CityBehCheckCitizenTasks.checkHouses` 民居座数硬上限 `housesMax = floor(tiles / 12) + min(11, 公共建筑 maxHouses)`，无科技、未扩疆或未建公共建筑的城市无法靠堆造草庐突破人口天花板；
+  - 复刻原版 `housing_1/2/3`（仓储/运河/农书各 `+1` 住房/户，叠加于每座有住房建筑）、`zones_1/2/3`（石工/律法/郡县制拓宽 `zoneRange`）与 `governance_1/2/3`（律法/科举/郡县制增加城数上限）；
+  - 复刻原版 `hall_0/1/2` 府邸升级条件（科技 + 人口 + 建筑数 + 进阶建筑），新立城邦与分封殖民城均从 1 级营寨起步，不再白送高级王宫；科技 AI 复刻原版 `priority` 机制，住房吃紧时优先研究民居与扩容科技。
+- **生育节律与年龄生育率衰减复刻原版（`src/sim/demography.js` / `src/sim/diplomacy.js`）**：
+  - 复刻原版 `CityJobLibrary` 产人循环节律（每 3 个月触发一次城市产人）与 `CityBehProduceUnit` 每次 `randomInt(1, pop/7 + 1)` 尝试上限、存粮扣减、8 个月父母冷却；
+  - 复刻原版 `ActorBase.calculateFertility`：严格要求年满 18 岁成年方可生育，并按年龄/寿限比阶梯衰减（`≤0.3: 100%`、`>0.3: 80%`、`>0.5: 50%`、`>0.7: 20%`、`>0.9: 10%`），子嗣超限（常人 4 / 君主 6）后概率减半；
+  - 外交 AI 仅在拥有可统兵出征的在任将军后才发起自主宣战密谋，杜绝低人口时代无兵空战。
+- **6 阶像素民居精灵与城市营建面板升级（`src/render/sprites.js` / `src/render/renderer.js` / `src/ui/views.js`）**：
+  - 重绘 `house` Lv.1~Lv.6 六种差异化 20×20 硬边像素建筑精灵，地图渲染尺寸随阶梯平滑递进；
+  - 城市概览与营建页同步接入 `cityHousingTotal`（含科技加成）、`民居座数 / housesMax`、`府邸等级` 及下一阶科技/府邸解锁条件。
+
 ## v0.13.5（2026-12-17）放大浏览顶底安全区全景可见与史记快讯底栏轻量化重构
 
 - **相机 HUD 安全区夹紧与全览居中（`src/render/camera.js` / `src/ui/app.js`）**：

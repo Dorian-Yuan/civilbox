@@ -17,9 +17,9 @@ import {
 } from '../history/shiji.js';
 import { kingdomPop, kingdomArea } from '../entities/kingdom.js';
 import { getClanMaxMembers } from '../entities/clan.js';
-import { cityBuildingEffects, kingdomTechEffects } from '../sim/economy.js';
+import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal, cityMaxHouses } from '../sim/economy.js';
 import { techPointsForKingdom } from '../sim/research.js';
-import { autoTargetCount, desiredBuildingCount, upgradeMode, maxAllowedLevel, buildingUpgradeCost } from '../sim/building_ai.js';
+import { autoTargetCount, desiredBuildingCount, upgradeMode, maxAllowedLevel, nextLevelRequirementText, buildingUpgradeCost } from '../sim/building_ai.js';
 import { FORMATIONS, FORMATION_IDS } from '../sim/formation.js';
 import { getBuildingSprite } from '../render/sprites.js';
 import { RACE_LAW_META } from '../controls/godbox.js';
@@ -1172,16 +1172,18 @@ function renderCitySheet(app, sheet) {
       }
       return '';
     }).join('');
-    const housingCap = Math.max(0, Math.floor(cityBuildingEffects(city).housing || 0));
+    const housingCap = cityHousingTotal(city, k);
+    const houseCount = city.buildings.filter((b) => b.type === 'house').length;
+    const houseMax = cityMaxHouses(city);
     body = `
       <div class="stat-grid cols-4">
         <div class="stat"><div class="stat-value">${formatPop(city.pop || 0)}</div><div class="stat-label">人口</div></div>
         <div class="stat"><div class="stat-value">${formatPop(city.pop || 0)}/${housingCap}</div><div class="stat-label">住房</div></div>
-        <div class="stat"><div class="stat-value">${city.tiles.length}</div><div class="stat-label">领土格</div></div>
+        <div class="stat"><div class="stat-value">${houseCount}/${houseMax}</div><div class="stat-label">民居座数</div></div>
         <div class="stat"><div class="stat-value">${garrison ? garrison.units.length : 0}</div><div class="stat-label">守军</div></div>
+        <div class="stat"><div class="stat-value">${city.tiles.length}</div><div class="stat-label">领土格</div></div>
         <div class="stat"><div class="stat-value">${Math.round(city.prosperity || 0)}</div><div class="stat-label">繁荣</div></div>
         <div class="stat"><div class="stat-value">${Math.round(city.morale || 0)}</div><div class="stat-label">民心</div></div>
-        <div class="stat"><div class="stat-value">${routes.length}</div><div class="stat-label">商路</div></div>
         <div class="stat"><div class="stat-value">${city.loyalty != null ? city.loyalty : '—'}</div><div class="stat-label">忠诚</div></div>
       </div>
       ${city.foodShortage > 0 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('info')}城中缺粮，恐生饥荒。</div>` : ''}
@@ -1221,28 +1223,67 @@ function renderCitySheet(app, sheet) {
     const proj = city.buildProject;
     const projName = proj ? (BUILDING_BY_ID[proj.type]?.name || proj.type) : null;
     const projPct = proj ? clamp((proj.progress / Math.max(1, proj.total)) * 100, 0, 100) : 0;
+    const palace = city.buildings.find((b) => b.type === 'palace');
+    const palaceLv = palace?.level || 1;
+    const palaceDef = BUILDING_BY_ID.palace;
+    const palaceTechBonus = kingdomTechEffects(k).housingPerHouse || 0;
+    const houseMax = cityMaxHouses(city);
+    const houseCount = city.buildings.filter((b) => b.type === 'house').length;
+    const housingCap = cityHousingTotal(city, k);
+    let palaceSub = `最高殿阶 · 住房 +${(palaceDef.effects[2]?.housing || 12) + palaceTechBonus} · 民居上限 +${palaceDef.effects[2]?.maxHouses || 5}`;
+    if (palaceLv === 1) {
+      const reqs = [];
+      if (!(k.techs || []).includes('masonry')) reqs.push('科技「石工」');
+      if ((city.pop || 0) < 24) reqs.push('24人');
+      if (city.buildings.length < 6) reqs.push('6座建筑');
+      palaceSub = reqs.length ? `升 Lv.2 需 ${reqs.join(' · ')}` : '已达升 Lv.2 条件，待料扩建';
+    } else if (palaceLv === 2) {
+      const reqs = [];
+      if (!(k.techs || []).includes('architecture')) reqs.push('科技「建筑学」');
+      if ((city.pop || 0) < 65) reqs.push('65人');
+      if (city.buildings.length < 12) reqs.push('12座建筑');
+      const hasAdv = city.buildings.some((b) => b.type === 'temple' || b.type === 'mine' || b.type === 'barracks' || b.type === 'granary');
+      if (!hasAdv) reqs.push('神庙/矿场/兵营/粮仓');
+      palaceSub = reqs.length ? `升 Lv.3 需 ${reqs.join(' · ')}` : '已达升 Lv.3 条件，待料扩建';
+    }
     body = `
       ${proj ? `<div class="project-card">${icon('hourglass')}<span>${esc(projName)}${proj.action === 'upgrade' ? ` → Lv.${proj.targetLevel}` : proj.action === 'remove' ? '（拆除）' : ''}</span><div class="bar"><i style="width:${projPct}%"></i></div><span>${Math.round(projPct)}%</span></div>` : ''}
-      <div class="hint-line" style="margin-bottom:10px">${icon('info')}在此设定各类建筑的增减配额与升级策略，由城市按令自行营造，不直接改动单体建筑。</div>
+      <div class="stat-grid" style="margin-bottom:10px">
+        <div class="stat"><div class="stat-value">Lv.${palaceLv}/3</div><div class="stat-label">府邸等级</div></div>
+        <div class="stat"><div class="stat-value">${houseCount}/${houseMax}</div><div class="stat-label">民居座数</div></div>
+        <div class="stat"><div class="stat-value">${formatPop(city.pop || 0)}/${housingCap}</div><div class="stat-label">住房容量</div></div>
+      </div>
       <div class="card card-soft" style="padding:4px 14px">
+        <div class="build-row">
+          <div class="build-icon"><img src="${buildingIcon('palace', palaceLv, k.color)}" alt="" /></div>
+          <div class="build-main">
+            <div class="build-name">府邸 <span class="badge">Lv.${palaceLv}/3</span> ${palaceTechBonus > 0 ? `<span class="badge badge-good">科技+${palaceTechBonus}/户</span>` : ''}</div>
+            <div class="build-sub">${esc(palaceSub)}</div>
+          </div>
+        </div>
         ${POLICY_BUILDINGS.map((def) => {
           const auto = autoTargetCount(w, city, k, def.id);
           const desired = desiredBuildingCount(w, city, k, def.id);
           const list = city.buildings.filter((b) => b.type === def.id);
           const mode = upgradeMode(city, def.id);
-          const maxLv = maxAllowedLevel(k, def);
+          const maxLv = maxAllowedLevel(k, def, city);
           const techOk = !def.reqTech || (k.techs || []).includes(def.reqTech);
           const stageIdx = STAGE_FLOW.indexOf(k.stage);
           const stageOk = stageIdx >= STAGE_FLOW.indexOf(def.reqStage);
           const locked = !techOk || !stageOk;
-          const lvText = list.length ? `最高 Lv.${Math.max(...list.map((b) => b.level))} / 上限 Lv.${maxLv}` : '';
+          const hiLv = list.length ? Math.max(...list.map((b) => b.level)) : 0;
+          const tierName = def.levelNames && hiLv > 0 ? def.levelNames[Math.min(def.levelNames.length - 1, hiLv - 1)] : '';
+          const nextReq = !locked && def.id === 'house' ? nextLevelRequirementText(k, def, city, TECH_BY_ID) : '';
+          const lvText = list.length
+            ? `Lv.${hiLv}/${maxLv}${tierName ? ' ' + tierName : ''}${nextReq ? ` · ${nextReq}` : ''}`
+            : (nextReq || '');
           const reqText = !techOk ? `需科技「${TECH_BY_ID[def.reqTech]?.name || def.reqTech}」` : !stageOk ? `需${STAGE_DEFS[def.reqStage]?.name}` : '';
           const manual = city.policy?.[def.id]?.target != null;
-          const shown = manual ? desired : auto;
+          const countBadge = def.id === 'house' ? `${list.length}/${houseMax}座` : `${list.length}座`;
           return `<div class="build-row">
-            <div class="build-icon"><img src="${buildingIcon(def.id, 1, k.color)}" alt="" /></div>
+            <div class="build-icon"><img src="${buildingIcon(def.id, hiLv || 1, k.color)}" alt="" /></div>
             <div class="build-main">
-              <div class="build-name">${esc(def.name)} <span class="badge">${list.length}座</span> ${manual ? '<span class="badge badge-info">定额</span>' : ''} ${locked ? `<span class="badge">${esc(reqText)}</span>` : ''}</div>
+              <div class="build-name">${esc(def.name)} <span class="badge">${countBadge}</span> ${manual ? '<span class="badge badge-info">定额</span>' : ''} ${locked ? `<span class="badge">${esc(reqText)}</span>` : ''}</div>
               <div class="build-sub">${locked ? esc(reqText) : (lvText || '尚未建造')}</div>
             </div>
             <div class="build-actions">

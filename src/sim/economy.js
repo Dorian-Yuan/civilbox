@@ -7,7 +7,7 @@ import { talentEffect } from '../entities/person.js';
 import { logEvent } from './events.js';
 
 const NUM_EFFECT_KEYS = [
-  'food', 'wood', 'stone', 'iron', 'gold', 'housing', 'armyCap', 'armyQuality',
+  'food', 'wood', 'stone', 'iron', 'gold', 'housing', 'maxHouses', 'zoneRange', 'armyCap', 'armyQuality',
   'armyAtk', 'cityDefense', 'morale', 'prestige', 'research', 'deathRate', 'lifespan',
   'tradeRoutes', 'prosperity', 'foodStorage', 'winterLoss', 'tradeRange', 'talentRate',
 ];
@@ -37,6 +37,50 @@ export function kingdomTechEffects(kingdom) {
   return techsUnlockedEffects(kingdom.techs || []);
 }
 
+/**
+ * 原版 City.updateStatus 住房总容量：
+ * 累加所有已建成且 housing > 0 的建筑基础住房，且每座建筑额外叠加文化住房科技加成（housing_1/2/3：+1/+2/+3）。
+ */
+export function cityHousingTotal(city, kingdom = null) {
+  if (!city || !city.buildings) return 0;
+  const bonusPerBuilding = kingdom ? (kingdomTechEffects(kingdom).housingPerHouse || 0) : 0;
+  let total = 0;
+  for (const b of city.buildings) {
+    const def = BUILDING_BY_ID[b.type];
+    if (!def) continue;
+    const eff = def.effects[Math.min(Math.max(1, b.level), def.effects.length) - 1];
+    const baseH = eff?.housing || 0;
+    if (baseH > 0) total += baseH + bonusPerBuilding;
+  }
+  return Math.max(0, Math.floor(total));
+}
+
+/**
+ * 原版 CityBehCheckCitizenTasks.checkHouses 民居座数上限（housesMax）：
+ * 领土面积折算（每 12 格 +1，对应原版 zones.Count / 9）+ 府邸/粮仓/集市/神庙等公共建筑提供的 maxHouses。
+ */
+export function cityMaxHouses(city) {
+  if (!city) return 0;
+  const tiles = city.tiles?.length || city.territoryCount || 0;
+  const fromTerritory = Math.floor(tiles / 12);
+  // 原版 bonfire(3)+hall(2)+well(3)+statue(3)=11，同类公共建筑不靠重复堆砌突破上限
+  const fromBuildings = Math.min(11, Math.floor(cityBuildingEffects(city).maxHouses || 0));
+  return Math.max(1, fromTerritory + fromBuildings);
+}
+
+/**
+ * 原版 City.updateStatus 城疆范围（zoneRange）：
+ * 基础 7 + 建筑（瞭望塔/神庙，至多 +2）+ 城主政务 + 疆域科技（zones_1/2/3）。
+ */
+export function cityZoneRange(world, city, kingdom) {
+  const fx = cityBuildingEffects(city);
+  const eff = kingdomTechEffects(kingdom);
+  const lord = city?.lordId && world ? world.getPerson(city.lordId) : null;
+  const lordBonus = lord ? Math.floor((lord.attr?.zheng || 0) / 30) : 0;
+  const bldZone = Math.min(2, Math.floor(fx.zoneRange || 0));
+  return 7 + bldZone + lordBonus + Math.floor(eff.zoneRangeAdd || 0);
+}
+
 export function cityHasTech(kingdom, techId) {
   return !!kingdom && (kingdom.techs || []).includes(techId);
 }
@@ -64,12 +108,12 @@ export function calcCityMonthly(world, city) {
     treeSum += map.trees[i] || 0;
   }
   const pop = city.pop || 0;
-  const naturalFood = Math.min(20, farmTiles * 0.08 + Math.min(8, treeSum * 0.02));
+  const naturalFood = Math.min(10, farmTiles * 0.05 + Math.min(4, treeSum * 0.015));
   const foodProd = (fx.food + naturalFood) * season.foodMul * (1 + eff.foodMul + lordFood + rulerTalent * 0.3);
   const woodProd = (fx.wood + treeSum * 0.1) * (1 + eff.woodMul + lordProd + rulerTalent * 0.5);
-  const stoneProd = fx.stone * (1 + eff.stoneMul + lordProd + rulerTalent * 0.5) + hillTiles * 0.03 + farmTiles * 0.08;
+  const stoneProd = fx.stone * (1 + eff.stoneMul + lordProd + rulerTalent * 0.5) + hillTiles * 0.04 + farmTiles * 0.018;
   const ironProd = fx.iron * (1 + eff.ironMul + lordProd + rulerTalent * 0.5) + hillTiles * 0.012;
-  const foodCons = pop * 0.3;
+  const foodCons = pop * 0.34;
   const goldIncome = (pop * 0.045 + fx.gold) * (1 + eff.goldMul + lordAdmin + (city.prosperity || 50) / 220 + rulerTalent * 0.5);
   const researchPoints = (pop * 0.014 + fx.research) * (1 + eff.researchMul);
   return {

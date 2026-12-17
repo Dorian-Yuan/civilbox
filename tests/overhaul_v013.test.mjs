@@ -19,8 +19,10 @@ import { APP_VERSION } from '../src/core/version.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('v0.13.x 版本号已同步维护', () => {
-  assert.ok(/^0\.13\.\d+$/.test(APP_VERSION));
+test('v0.13+ 版本号已同步维护', () => {
+  assert.ok(/^\d+\.\d+\.\d+$/.test(APP_VERSION));
+  const [maj, min] = APP_VERSION.split('.').map(Number);
+  assert.ok(maj > 0 || min >= 13);
 });
 
 test('密议入盟（alliance_join）：友邦期满加入已有同盟并同步图标标题', () => {

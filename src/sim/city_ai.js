@@ -7,16 +7,20 @@ import { findPath } from '../world/pathfinding.js';
 import { isWalkableAt, forNeighbors4, forNeighbors8 } from '../world/map_ops.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
-import { cityBuildingEffects } from './economy.js';
+import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal, cityMaxHouses, cityZoneRange } from './economy.js';
 import { computeGoodCitySites, findColonySiteForCity, areOnSameLandmass } from './city_sites.js';
+
+export { cityHousingTotal, cityMaxHouses, cityZoneRange };
 
 const MAX_CITIES = { tribe: 2, city: 3, kingdom: 5, empire: 8 };
 
 export function maxCitiesFor(kingdom) {
-  return MAX_CITIES[kingdom.stage] || 2;
+  const base = MAX_CITIES[kingdom.stage] || 2;
+  const bonus = kingdom ? (kingdomTechEffects(kingdom).maxCitiesAdd || 0) : 0;
+  return base + bonus;
 }
 
-/** 月度边界扩张 */
+/** 月度边界扩张（参考 WorldBox CityBehBorderGrowth + CityZoneGrowth：受 zoneRange 科技/建筑/城主政务制约） */
 export function updateCityTerritory(world) {
   const map = world.map;
   const expansionLaw = world.raceLaws?.expansion ?? 1;
@@ -26,10 +30,12 @@ export function updateCityTerritory(world) {
     if (pop < 8) continue;
     const k = world.getKingdom(city.kingdomId);
     if (!k || !k.alive) continue;
-    // 参考 WorldBox 的区域扩张：领土目标随人口与建筑规模增长，受邻近城市自然限制
-    const target = clamp(Math.round(44 + Math.sqrt(pop) * 4.4 + Math.min(16, city.buildings.length * 0.8)), 52, 176);
+    const zoneRange = cityZoneRange(world, city, k);
+    const maxRadius = clamp(zoneRange + 2, 8, 24);
+    // 领土格上限严格随 zoneRange（科技/瞭望塔/神庙/城主政务）与人口增长，从而直接影响 housesMax
+    const target = clamp(Math.round(zoneRange * zoneRange * 0.92 + Math.min(24, Math.sqrt(pop) * 1.5)), 44, 195);
     if (city.tiles.length >= target) continue;
-    const rate = clamp(0.32 + pop / 430, 0.32, 1.7) * expansionLaw * (city.ai?.expansionBias || 1) * (city.tiles.length < target * 0.55 ? 1.85 : 1);
+    const rate = clamp(0.28 + pop / 450, 0.28, 1.5) * expansionLaw * (city.ai?.expansionBias || 1) * (city.tiles.length < target * 0.55 ? 1.75 : 1);
     city._claimAccum = (city._claimAccum || 0) + rate;
     let claims = Math.min(2, Math.floor(city._claimAccum));
     if (claims <= 0) continue;
@@ -45,7 +51,7 @@ export function updateCityTerritory(world) {
           const x = j % map.width;
           const y = Math.floor(j / map.width);
           const dist = Math.hypot(x - cx, y - cy);
-          if (dist > 22) return;
+          if (dist > maxRadius) return;
           let ownN = 0;
           forNeighbors8(map, j, (n) => { if (map.owner[n] === city.id) ownN++; });
           const m = map.main[j];
@@ -119,10 +125,6 @@ export function updateCityLoyalty(world) {
 
 // ---------------- 原版式建城与迁徙 ----------------
 
-export function cityHousingTotal(city) {
-  return Math.floor(cityBuildingEffects(city).housing || 0);
-}
-
 /**
  * 原版 City.needSettlers：立城不足 5 年，或人口不足 22 且不是「屋多无人」的畸形空城，便需要移民迁入。
  */
@@ -132,9 +134,10 @@ export function cityNeedsSettlers(world, city) {
   if (age < 5) return true;
   const pop = city.pop || 0;
   if (pop >= 22) return false;
-  const housing = cityHousingTotal(city);
+  const k = world.getKingdom(city.kingdomId);
+  const housing = cityHousingTotal(city, k);
   const houses = city.buildings.filter((b) => b.type === 'house').length;
-  const houseLimit = Math.max(3, Math.floor((city.tiles?.length || 0) / 24));
+  const houseLimit = cityMaxHouses(city);
   if (pop < 22 && housing <= pop && age > 10 && houses >= houseLimit && houses > 2) return false;
   return true;
 }

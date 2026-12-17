@@ -192,7 +192,7 @@ test('正常议和仍记停战议和，silent 调用不记事件', () => {
 // ---------------- 叛乱密谋 ----------------
 
 function preparePlotWorld() {
-  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 6, years: 30 });
+  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 6, years: 50 });
   // 选一个王国阶段（城数上限 5）的国家，割 4 城使其达到 6 城 > 上限（原版小国裂土条件：<=6 城须超出城数上限）
   const k = w.kingdoms.find((x) => x.alive && x.stage === 'kingdom' && x.cities.length >= 2)
     || w.kingdoms.find((x) => x.alive && x.cities.length >= 2);

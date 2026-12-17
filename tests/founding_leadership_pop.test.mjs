@@ -49,7 +49,7 @@ test('建城选址：完整平地行政格、无丘陵、岛屿>=300格、占用
 });
 
 test('建城时机：无战事、立城满5年、人口>30 且城数未达上限方可殖民', () => {
-  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 2, years: 6 });
+  const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 2, years: 30 });
   const city = w.cities.find((c) => c.alive && c.pop > 30);
   assert.ok(city, '应有成年城市');
   const k = w.getKingdom(city.kingdomId);
@@ -206,9 +206,11 @@ test('人口上限：城市人口受住房封顶，不会无限增长', () => {
   male.attr.jian = 95; female.attr.jian = 95;
   city.foodShortage = 0;
   city.resources.food = 500;
-  // 一座一级民居：住房上限 6
+  // 一座一级民居（茅庐）：原版容量 3；两座一级民居：上限 6
   city.buildings.push({ id: w.nextId('building'), type: 'house', level: 1, tile: city.center, x: 0, y: 0 });
-  assert.equal(cityHousingTotal(city), 6);
+  assert.equal(cityHousingTotal(city, k), 3);
+  city.buildings.push({ id: w.nextId('building'), type: 'house', level: 1, tile: city.center, x: 1, y: 0 });
+  assert.equal(cityHousingTotal(city, k), 6);
   const aliveCount = () => w.people.filter((p) => p.alive && p.cityId === city.id).length;
   for (let round = 0; round < 40 && aliveCount() < 6; round++) {
     worldAdvanceMonths(w, 9);
@@ -216,7 +218,7 @@ test('人口上限：城市人口受住房封顶，不会无限增长', () => {
   }
   assert.equal(aliveCount(), 6, '人口应增长至住房上限');
   assert.equal(city.pop, 6);
-  assert.equal(cityHousingTotal(city) - city.pop, 0, '住房已满');
+  assert.equal(cityHousingTotal(city, k) - city.pop, 0, '住房已满');
   // 此后继续推进多个 8 个月周期，人口不会突破住房上限
   for (let round = 0; round < 8; round++) {
     worldAdvanceMonths(w, 9);
@@ -253,16 +255,20 @@ test('人口：民居住房空位与存粮限制生育，父母生育后8个月�
   updateDemography(w);
   assert.equal(aliveCount(), 2, '没有建成民居时不应生育');
   assert.equal(city.pop, 2, '城市人口应等于在世居民数');
-  // 增建一座一级民居（住房6，参考原版民居容量），但存粮为0 → 仍不生育
-  city.buildings.push({ id: w.nextId('building'), type: 'house', level: 1, tile: city.center, x: 0, y: 0 });
-  assert.equal(cityHousingTotal(city), 6);
+  // 增建一座一级民居（茅庐住房 3，完全复刻原版 tent/house_0 容量），但存粮为0 → 仍不生育
+  const house1 = { id: w.nextId('building'), type: 'house', level: 1, tile: city.center, x: 0, y: 0 };
+  city.buildings.push(house1);
+  assert.equal(cityHousingTotal(city, k), 3);
   city.resources.food = 0;
   updateDemography(w);
   assert.equal(aliveCount(), 2, '无粮时不应生育');
-  // 有粮有房 → 生育一名婴儿，且消耗食物、填去一个住房空位、父母进入8个月冷却
+  // 有粮有房 → 生育一名婴儿，且消耗食物、填去最后一个住房空位、父母进入8个月冷却
   city.resources.food = 200;
   let guard = 0;
-  while (aliveCount() === 2 && guard++ < 20) updateDemography(w);
+  while (aliveCount() === 2 && guard++ < 20) {
+    worldAdvanceMonths(w, 3);
+    updateDemography(w);
+  }
   assert.equal(aliveCount(), 3, '有房有粮应生育');
   assert.ok(city.resources.food <= 199, '每次生育应消耗食物');
   assert.ok(male.lastChildMonth != null && male.lastChildMonth === female.lastChildMonth, '父母应记录生育月份');
@@ -271,11 +277,16 @@ test('人口：民居住房空位与存粮限制生育，父母生育后8个月�
   // 同一月再次结算：父母均在 8 个月冷却期内 → 不再生育
   updateDemography(w);
   assert.equal(aliveCount(), 3, '8个月冷却期内不应再次生育');
-  // 推进 9 个月后冷却结束，可再次生育
+  // 升至二级木屋（住房 4）并推进 9 个月后冷却结束，方可再次生育
+  house1.level = 2;
+  assert.equal(cityHousingTotal(city, k), 4);
   worldAdvanceMonths(w, 9);
   guard = 0;
-  while (aliveCount() === 3 && guard++ < 20) updateDemography(w);
-  assert.ok(aliveCount() >= 4, '冷却结束后应可再次生育');
+  while (aliveCount() === 3 && guard++ < 20) {
+    worldAdvanceMonths(w, 3);
+    updateDemography(w);
+  }
+  assert.ok(aliveCount() >= 4, '冷却结束且住房扩容后应可再次生育');
   assert.equal(city.pop, aliveCount(), '城市人口始终与在世居民数一致');
 });
 

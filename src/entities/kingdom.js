@@ -148,12 +148,17 @@ export function setKingdomStage(world, kingdom, stage, opts = {}) {
   const old = kingdom.stage;
   kingdom.stage = stage;
   kingdom.stageSinceYear = world.year;
-  // 府邸随阶段升级（上限三级）
+  // 府邸升格遵循科技前置（原版 hall_1 需石工，hall_2 需建筑学），不绕过建筑科技约束
   const capital = world.getCity(kingdom.capitalCityId);
   if (capital) {
     const palace = capital.buildings.find((b) => b.type === 'palace');
     if (palace) {
-      const desired = stage === 'tribe' ? 1 : stage === 'city' ? 1 : stage === 'kingdom' ? 2 : 3;
+      const techs = kingdom.techs || [];
+      const desired = stage === 'empire' && techs.includes('architecture')
+        ? 3
+        : (stage === 'kingdom' || stage === 'empire') && techs.includes('masonry')
+          ? 2
+          : 1;
       if (desired > palace.level) palace.level = desired;
     }
   }
