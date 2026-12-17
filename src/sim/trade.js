@@ -64,9 +64,9 @@ function cityTradeProfile(world, city, kingdom, eff, fx) {
   const need = {};
   for (const r of TRADE_RESOURCES) {
     if (r === 'food') {
-      const keep = (prod?.food?.cons || city.pop * 0.3) * 2 + 30;
+      const keep = (prod?.food?.cons || city.pop * 0.3) * 4 + 60;
       surplus[r] = Math.max(0, (res.food || 0) - keep);
-      need[r] = Math.max(0, (prod?.food?.cons || city.pop * 0.3) * 1.2 - (res.food || 0));
+      need[r] = Math.max(0, (prod?.food?.cons || city.pop * 0.3) * 2.2 - (res.food || 0));
     } else {
       const prodR = prod?.[r]?.prod || 0;
       const keep = 15 + prodR * 1.2;

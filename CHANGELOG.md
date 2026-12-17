@@ -2,6 +2,44 @@
 
 本项目遵循 `A.B.C` 版本：C 修复/优化/微调 +1，B 较大功能或 UI 升级 +1，A 重大重构 +1。
 
+## v0.13.0（2026-12-17）外交全谋划闭环、像素地貌精绘与战区战术可视化
+
+- **外交谋划全闭环（参考 WorldBox `PlotsLibrary.cs`）**：
+  - 新增 **「密议入盟（`alliance_join`）」** 谋划：独立友邦可遣使加盟已有同盟，两国都城同现握手气泡，24 个月期满加盟并记「加盟共誓」；
+  - 新增 **「密议息兵（`stop_war`）」** 谋划（12 个月，和鸽气泡 `dove`）：持久或失衡战事中的交战国进入议和筹备并可在地图点击干预；
+  - 新增统一 `plotTitle` 映射，支持在世界大势、史记与城市/国家详情跳转与定位；在 `worldOverview`/世界大势中增加活跃密谋与同盟直达徽章。
+- **战区占用态势与战术箭头可视化（参考 WorldBox `MapIconLibrary.cs` / `CapturingZonesCalculator.cs`）**：
+  - 围城占领新增 `capturedTileSlice` 渐进式占领高亮，依城域距城心由内向外按实时占领百分比脉冲渲染攻方国色；
+  - 战争视角与选定军团新增 `arrows_army_targets` 动态虚线箭头，清晰指示征军进军城邑去向；
+  - 修正标签排版 `placeBox` 在移动端半屏弹窗遮挡下的边缘强制拉回，被顶栏/弹窗遮挡的实体不再错误叠压至中部城市名上。
+- **纯像素自然地貌与新城防饥荒优化**：
+  - 将 [src/render/terrain.js](file:///d:/Sync/Project_yyh/VibeCoding_prj/opencode_prj/civilbox/src/render/terrain.js) 陆地草簇、十字小花、山岳阶梯雪峰与岸边浪花重绘为统一硬边整数像素纹理；
+  - [src/entities/city.js](file:///d:/Sync/Project_yyh/VibeCoding_prj/opencode_prj/civilbox/src/entities/city.js) / [src/sim/city_ai.js](file:///d:/Sync/Project_yyh/VibeCoding_prj/opencode_prj/civilbox/src/sim/city_ai.js) 为开拓新殖民城邑附带初始农田与更高余粮安全垫，消除建城初期断粮；同步校准 [src/history/posthumous.js](file:///d:/Sync/Project_yyh/VibeCoding_prj/opencode_prj/civilbox/src/history/posthumous.js) 严重饥荒谥号口径（`>= max(28, popEnd*0.14)` 且豁免人口大增的盛世君主）。
+- **交互与 PWA 体验打磨**：
+  - 修复 `locateEntity` 在桌面端右侧羊皮纸窗停靠时飞掠落点，自动左偏入可视地图中央，并支持直接定位同盟/家族/战事；
+  - 同步 [index.html](file:///d:/Sync/Project_yyh/VibeCoding_prj/opencode_prj/civilbox/index.html) 与 [manifest.webmanifest](file:///d:/Sync/Project_yyh/VibeCoding_prj/opencode_prj/civilbox/manifest.webmanifest) 主题色为深木航海色调，完善 `renderSheetRoot()` 与悬浮提示实时详情；
+  - 新增 `tests/overhaul_v013.test.mjs`，扩展自动化测试至 70 项。
+
+## v0.12.0（2026-12-17）WorldBox 式游戏化重构、纯像素生态与系统调优
+
+- **UI 游戏化重构（参考 WorldBox `PowersTab` / `PowerButtonSelector` / `ScrollWindow`）**：
+  - 移除手机 APP 式的底栏 5 Tab + 顶部圆角拉手抽屉与千篇一律的箭头列表，改为**深木鎏金顶栏 HUD + 底部分类神力工具坞（观察 / 赐福 / 城疆 / 朝纲 / 邦交）+ 双端自适应羊皮纸卷轴窗**；
+  - 宽屏/桌面端（`>= 860px`）羊皮纸窗右侧停靠（不遮挡左侧主地图演化），内置跨窗口平滑飞镜定位按钮（`locate` → `camera.flyTo`）、桌面鼠标准星即时探针（`.hover-tip`）、缩放控件（`+ / - / 全图`）与快捷键（`Space` 暂停、`1~4` 变速、`Esc` 取消/关闭），并自动隐去单页签窗的无意义标签条；
+  - 起始界面改为双栏一屏布局，新增「四部群雄开局（直接演化）」与创世「一键四部演化」按钮；
+  - 大多数神盒神力支持**地图直接点选 / 涂画与可调笔刷**，外交/军令工具（`whisperWar` 挑唆战端、`alliance`、`transferCity`、`commandArmy` 等）支持 WorldBox 式**两步地图虚线箭头**选目标，同时保留「选名单」回退按钮；
+  - 新增点击地图谋划气泡弹出**谋划详情卡**（含「推波助澜」与「悄然瓦解」干预按钮）与事件横幅队列跳转。
+- **像素美术与世界鲜活感全面升级（`src/render/` & `src/sim/road.js`）**：
+  - 建筑精灵（`sprites.js`）与森林树木（`terrain.js`）重绘为硬边像素点阵风格，并新增在建工程脚手架精灵；
+  - 参考 WorldBox `RoadGenerator.cs` 实现城邦确定性土路/石板路生成（`src/sim/road.js`）并在可见视口动态渲染；
+  - 新增轻量纯视觉微缩生态（`src/render/units.js`）：城民往来运粮木、陆路商队马车、战场像素士兵与遗骸盾牌，叠加动态海浪微光、四季天色/飘雪落叶、飘动像素云影与神迹粒子特效；
+  - 七大地图视角（参考 `ZoneCalculator.cs` & `MapIconLibrary.cs`）：近景自动淡出领土填色突出清晰边界与建筑田野；联盟视图保留未结盟国本色并绘同盟誓线与盟号；家族视图补全地图家族标签；城市视图区分同国子城色调；战争视图绘制双剑战线弧并弱化非交战国。
+- **轻量 8-bit Web Audio 音效合成（`src/audio/sfx.js`）**：零外部音频资源实现点击、翻页、撒人、赐福、宣战、和平、科技音效，并在顶栏提供一键静音开关。
+- **核心模拟与面板 BUG 修复**：
+  - 修正战争卡片中 `.ratio-bar` 在网格 `auto` 列被压成 `|` 的布局错位，且战史保存开战/战后快照（`war.startTotals / endTotals`），灭国或议和后不再显示 `0人 · 兵 0`；
+  - 修正建筑优先级（余粮不足时优先农田与粮仓）、贸易储粮安全垫（留存 4 个月口粮）、冬季损粮率与神庙研究数值（`0.05` → `2/4`）以及 `SevereFamine` 谥号阈值，消除十月必饥荒与`荒王`泛滥；
+  - 修复国家君主数与家族历代族长数口径不一致、人族法则滑杆拖动期间 DOM 重建被打断、提示条与版本号重叠等问题。
+- 新增 `tests/overhaul_v012.test.mjs`，扩展至 64 项测试。
+
 ## v0.11.0（2026-12-15）谋划系统与国王气泡图标（宣战 / 独立 / 结盟）
 
 - **谋划期参考原版 Plot / PlotsLibrary**（新增 `src/sim/plot_shared.js`，扩展 `src/sim/plots.js` 与 `src/sim/diplomacy.js`）：

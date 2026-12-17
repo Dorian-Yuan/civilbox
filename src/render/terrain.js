@@ -128,7 +128,12 @@ export function getTerrainCanvas(world) {
   }
   ctx.putImageData(img, 0, 0);
 
-  // 2) 细节纹理
+  // 2) 硬边像素细节纹理（波纹、湿沙、草簇碎花、岩石丘陵、像素雪山峰顶）
+  const pSz = Math.max(1, Math.round(RES / 8));
+  const fillPx = (x0, y0, w0, h0, col) => {
+    ctx.fillStyle = col;
+    ctx.fillRect(Math.round(x0), Math.round(y0), Math.max(1, Math.round(w0)), Math.max(1, Math.round(h0)));
+  };
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
@@ -136,127 +141,100 @@ export function getTerrainCanvas(world) {
       const px = x * RES;
       const py = y * RES;
       const r = hash2(x * 7 + 3, y * 11 + 5);
+      const r2 = hash2(x * 13 + 9, y * 19 + 4);
       if (main === TILE.DEEP_OCEAN || main === TILE.CLOSE_OCEAN || main === TILE.SHALLOW_WATER) {
-        // 水波细纹
-        if (r < 0.22) {
-          ctx.strokeStyle = main === TILE.SHALLOW_WATER ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.12)';
-          ctx.lineWidth = Math.max(1, RES / 16);
-          const wy = py + RES * (0.3 + r);
-          ctx.beginPath();
-          ctx.moveTo(px + RES * 0.18, wy);
-          ctx.quadraticCurveTo(px + RES * 0.4, wy - RES * 0.12, px + RES * 0.62, wy);
-          ctx.stroke();
+        if (r < 0.24) {
+          const wCol = main === TILE.SHALLOW_WATER ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.12)';
+          const wy = py + Math.round(RES * (0.25 + r * 2));
+          const wx = px + Math.round(RES * (0.15 + r2 * 0.35));
+          fillPx(wx, wy, pSz * 2, pSz, wCol);
+          fillPx(wx + pSz * 2, wy - pSz, pSz, pSz, wCol);
         }
-        // 靠近陆地的浪花
         const isLandNeighbor = (nx, ny) => nx >= 0 && ny >= 0 && nx < w && ny < h && map.main[ny * w + nx] >= TILE.SAND && map.main[ny * w + nx] <= TILE.HILLS;
         const streak = (dx, dy) => {
           if (!isLandNeighbor(x + dx, y + dy)) return;
-          ctx.strokeStyle = 'rgba(230,250,247,0.75)';
-          ctx.lineWidth = Math.max(1.2, RES * 0.12);
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          if (dx === -1) { ctx.moveTo(px + RES * 0.1, py + RES * 0.25); ctx.lineTo(px + RES * 0.1, py + RES * 0.75); }
-          else if (dx === 1) { ctx.moveTo(px + RES * 0.9, py + RES * 0.25); ctx.lineTo(px + RES * 0.9, py + RES * 0.75); }
-          else if (dy === -1) { ctx.moveTo(px + RES * 0.25, py + RES * 0.1); ctx.lineTo(px + RES * 0.75, py + RES * 0.1); }
-          else if (dy === 1) { ctx.moveTo(px + RES * 0.25, py + RES * 0.9); ctx.lineTo(px + RES * 0.75, py + RES * 0.9); }
-          ctx.stroke();
+          const fCol = 'rgba(232,250,247,0.72)';
+          if (dx === -1) {
+            fillPx(px, py + pSz, pSz, RES - pSz * 2, fCol);
+            fillPx(px + pSz, py + pSz * 2, pSz, pSz * 2, 'rgba(232,250,247,0.34)');
+          } else if (dx === 1) {
+            fillPx(px + RES - pSz, py + pSz, pSz, RES - pSz * 2, fCol);
+            fillPx(px + RES - pSz * 2, py + pSz * 2, pSz, pSz * 2, 'rgba(232,250,247,0.34)');
+          } else if (dy === -1) {
+            fillPx(px + pSz, py, RES - pSz * 2, pSz, fCol);
+            fillPx(px + pSz * 2, py + pSz, pSz * 2, pSz, 'rgba(232,250,247,0.34)');
+          } else if (dy === 1) {
+            fillPx(px + pSz, py + RES - pSz, RES - pSz * 2, pSz, fCol);
+            fillPx(px + pSz * 2, py + RES - pSz * 2, pSz * 2, pSz, 'rgba(232,250,247,0.34)');
+          }
         };
         streak(-1, 0); streak(1, 0); streak(0, -1); streak(0, 1);
       } else if (main === TILE.SAND) {
-        // 沙滩细点与湿边
-        if (r < 0.35) {
-          ctx.fillStyle = 'rgba(180,150,95,0.35)';
-          ctx.fillRect(px + RES * (0.2 + r * 0.6), py + RES * (0.3 + hash2(x, y + 2) * 0.5), Math.max(1, RES * 0.08), Math.max(1, RES * 0.08));
+        if (r < 0.36) {
+          fillPx(px + RES * (0.2 + r * 0.6), py + RES * (0.28 + r2 * 0.5), pSz, pSz, 'rgba(176,144,88,0.36)');
         }
-        // 邻水处画湿沙边
         const wet = (dx, dy) => {
           const nx = x + dx; const ny = y + dy;
           if (nx < 0 || ny < 0 || nx >= w || ny >= h) return;
           if (map.main[ny * w + nx] <= TILE.SHALLOW_WATER) {
-            ctx.fillStyle = 'rgba(176,150,96,0.32)';
-            if (dx === -1) ctx.fillRect(px, py, RES * 0.16, RES);
-            else if (dx === 1) ctx.fillRect(px + RES * 0.84, py, RES * 0.16, RES);
-            else if (dy === -1) ctx.fillRect(px, py, RES, RES * 0.16);
-            else if (dy === 1) ctx.fillRect(px, py + RES * 0.84, RES, RES * 0.16);
+            const wCol = 'rgba(176,150,96,0.34)';
+            if (dx === -1) fillPx(px, py, pSz * 1.3, RES, wCol);
+            else if (dx === 1) fillPx(px + RES - pSz * 1.3, py, pSz * 1.3, RES, wCol);
+            else if (dy === -1) fillPx(px, py, RES, pSz * 1.3, wCol);
+            else if (dy === 1) fillPx(px, py + RES - pSz * 1.3, RES, pSz * 1.3, wCol);
           }
         };
         wet(-1, 0); wet(1, 0); wet(0, -1); wet(0, 1);
       } else if (main === TILE.SOIL_LOW || main === TILE.SOIL_HIGH) {
-        // 草地细纹：嫩草、小花、深浅草叶
         const top = map.top[i];
         const steppe = top === TOP.STEPPE_LOW || top === TOP.STEPPE_HIGH;
-        if (r < 0.55) {
-          ctx.strokeStyle = steppe ? 'rgba(230,220,150,0.35)' : 'rgba(60,130,75,0.32)';
-          ctx.lineWidth = Math.max(1, RES * 0.07);
-          ctx.lineCap = 'round';
-          const bx = px + RES * (0.2 + hash2(x + 1, y) * 0.6);
-          const by = py + RES * (0.35 + hash2(x, y + 7) * 0.45);
-          ctx.beginPath();
-          ctx.moveTo(bx, by + RES * 0.12);
-          ctx.quadraticCurveTo(bx + RES * 0.05, by, bx + RES * 0.12, by - RES * 0.1);
-          ctx.stroke();
+        if (r < 0.48) {
+          const bx = px + Math.round(RES * (0.2 + r2 * 0.55));
+          const by = py + Math.round(RES * (0.3 + r * 0.5));
+          const gCol = steppe ? 'rgba(222,208,132,0.44)' : 'rgba(54,122,68,0.38)';
+          fillPx(bx, by, pSz, pSz * 2, gCol);
+          fillPx(bx + pSz, by + pSz, pSz, pSz, gCol);
         }
-        if (r > 0.94) {
-          // 小花点缀
-          ctx.fillStyle = steppe ? 'rgba(255,240,190,0.8)' : (hash2(x, y + 9) > 0.5 ? 'rgba(255,250,235,0.85)' : 'rgba(255,220,150,0.75)');
-          ctx.beginPath();
-          ctx.arc(px + RES * (0.3 + hash2(x + 3, y) * 0.4), py + RES * (0.3 + hash2(x, y + 4) * 0.4), Math.max(0.8, RES * 0.06), 0, Math.PI * 2);
-          ctx.fill();
+        if (r > 0.91 && !(map.trees[i] > 0)) {
+          // 十字像素小花点缀
+          const fx = px + Math.round(RES * (0.25 + r2 * 0.5));
+          const fy = py + Math.round(RES * (0.25 + hash2(x, y + 9) * 0.5));
+          const fCol = steppe ? 'rgba(255,232,162,0.88)' : (hash2(x + 2, y + 9) > 0.5 ? 'rgba(255,248,220,0.9)' : 'rgba(248,186,186,0.85)');
+          fillPx(fx, fy - pSz, pSz, pSz, fCol);
+          fillPx(fx - pSz, fy, pSz * 3, pSz, fCol);
+          fillPx(fx, fy + pSz, pSz, pSz, fCol);
+          fillPx(fx, fy, pSz, pSz, 'rgba(240,188,68,0.95)');
         }
       } else if (main === TILE.HILLS) {
-        // 丘陵石纹
-        ctx.strokeStyle = 'rgba(50,70,55,0.35)';
-        ctx.lineWidth = Math.max(1, RES * 0.08);
-        ctx.beginPath();
-        ctx.moveTo(px + RES * 0.15, py + RES * 0.65);
-        ctx.quadraticCurveTo(px + RES * 0.45, py + RES * (0.25 + r * 0.2), px + RES * 0.85, py + RES * 0.62);
-        ctx.stroke();
-        ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-        ctx.beginPath();
-        ctx.moveTo(px + RES * 0.25, py + RES * 0.5);
-        ctx.quadraticCurveTo(px + RES * 0.5, py + RES * 0.22, px + RES * 0.75, py + RES * 0.48);
-        ctx.stroke();
+        // 像素风石坡与圆石颗粒
+        const bx = px + Math.round(RES * (0.18 + r2 * 0.25));
+        const by = py + Math.round(RES * (0.3 + r * 0.3));
+        fillPx(bx, by, RES * 0.42, pSz * 1.4, 'rgba(46,64,52,0.4)');
+        fillPx(bx + pSz, by - pSz, RES * 0.26, pSz, 'rgba(245,250,235,0.22)');
+        if (r > 0.55) {
+          fillPx(px + RES * 0.62, py + RES * 0.65, pSz * 2, pSz, 'rgba(54,70,58,0.45)');
+        }
       } else if (main === TILE.MOUNTAINS) {
-        // 山脊：亮面与暗面，雪线只覆盖峰顶一小截
+        // 像素阶梯山峰与锯齿雪帽
         const snow = map.snow[i];
-        const peakX = px + RES * (0.35 + r * 0.3);
-        const peakY = py + RES * 0.16;
-        ctx.fillStyle = 'rgba(255,255,255,0.1)';
-        ctx.beginPath();
-        ctx.moveTo(peakX, peakY);
-        ctx.lineTo(px + RES * 0.55, py + RES * 0.95);
-        ctx.lineTo(px + RES * 0.08, py + RES * 0.95);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillStyle = 'rgba(30,45,50,0.16)';
-        ctx.beginPath();
-        ctx.moveTo(peakX, peakY);
-        ctx.lineTo(px + RES * 0.95, py + RES * 0.95);
-        ctx.lineTo(px + RES * 0.55, py + RES * 0.95);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(40,55,60,0.38)';
-        ctx.lineWidth = Math.max(1, RES * 0.06);
-        ctx.beginPath();
-        ctx.moveTo(peakX, peakY);
-        ctx.lineTo(px + RES * 0.56, py + RES * 0.95);
-        ctx.stroke();
-        if (snow) {
-          ctx.fillStyle = 'rgba(245,250,250,0.82)';
-          ctx.beginPath();
-          ctx.moveTo(peakX, peakY);
-          ctx.lineTo(peakX + RES * 0.11, peakY + RES * 0.19);
-          ctx.lineTo(peakX + RES * 0.03, peakY + RES * 0.16);
-          ctx.lineTo(peakX - RES * 0.03, peakY + RES * 0.22);
-          ctx.lineTo(peakX - RES * 0.1, peakY + RES * 0.17);
-          ctx.closePath();
-          ctx.fill();
+        const cx = px + Math.round(RES * (0.42 + (r - 0.5) * 0.16));
+        const topY = py + pSz;
+        const tiers = Math.max(3, Math.floor((RES - pSz * 2) / pSz));
+        for (let t = 0; t < tiers; t++) {
+          const half = Math.max(pSz, Math.round((t + 1) * (RES * 0.45) / tiers));
+          const sy = topY + t * pSz;
+          fillPx(cx - half, sy, half, pSz, 'rgba(255,255,255,0.12)');
+          fillPx(cx, sy, half, pSz, 'rgba(24,38,42,0.22)');
+          if (snow && t < Math.ceil(tiers * 0.38)) {
+            const sHalf = t === Math.ceil(tiers * 0.38) - 1 ? Math.max(pSz, half - pSz) : half;
+            fillPx(cx - sHalf, sy, sHalf * 2, pSz, 'rgba(245,250,250,0.88)');
+          }
         }
       }
     }
   }
 
-  // 3) 树木（烘焙进地形，细节柔和）
+  // 3) 树木（烘焙为硬边像素树簇，保持与建筑/船只统一像素风格）
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
@@ -268,28 +246,29 @@ export function getTerrainCanvas(world) {
       for (let t = 0; t < count; t++) {
         const r1 = hash2(x * 3 + t * 17, y * 5 + t * 7 + 1);
         const r2 = hash2(x * 11 + t * 3, y * 13 + t * 5 + 2);
-        const tx = px + RES * (0.2 + r1 * 0.62);
-        const ty = py + RES * (0.34 + r2 * 0.48);
-        const rad = RES * (0.21 + r1 * 0.08);
-        // 树影
-        ctx.fillStyle = 'rgba(30,70,45,0.18)';
-        ctx.beginPath();
-        ctx.ellipse(tx + rad * 0.35, ty + rad * 0.75, rad * 0.95, rad * 0.42, 0, 0, Math.PI * 2);
-        ctx.fill();
+        const tx = Math.round(px + RES * (0.2 + r1 * 0.58));
+        const ty = Math.round(py + RES * (0.35 + r2 * 0.44));
+        const cw = Math.max(3, Math.round(RES * (0.34 + r1 * 0.14)));
+        const ch = Math.max(3, Math.round(cw * 0.85));
+        const ux = Math.max(1, Math.round(cw / 3));
+        // 像素树影
+        ctx.fillStyle = 'rgba(24,56,36,0.22)';
+        ctx.fillRect(tx - Math.round(cw * 0.45) + 1, ty + 1, cw, ux);
         // 树干
-        ctx.fillStyle = 'rgb(122,91,61)';
-        ctx.fillRect(tx - Math.max(0.7, rad * 0.14), ty, Math.max(1.2, rad * 0.28), rad * 0.8);
-        // 树冠
+        ctx.fillStyle = 'rgb(112,78,48)';
+        ctx.fillRect(tx - Math.max(1, Math.round(ux * 0.5)), ty - 1, Math.max(1, ux), Math.max(2, ux + 1));
+        // 树冠（深底 + 主冠 + 左上高光阶梯方块）
         const c1 = PALETTE.tree1;
         const c2 = PALETTE.tree2;
-        ctx.fillStyle = `rgb(${Math.round(c1[0] + (c2[0] - c1[0]) * r2)},${Math.round(c1[1] + (c2[1] - c1[1]) * r2)},${Math.round(c1[2] + (c2[2] - c1[2]) * r2)})`;
-        ctx.beginPath();
-        ctx.arc(tx, ty - rad * 0.25, rad, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = 'rgba(255,255,255,0.16)';
-        ctx.beginPath();
-        ctx.arc(tx - rad * 0.3, ty - rad * 0.5, rad * 0.5, 0, Math.PI * 2);
-        ctx.fill();
+        const mainC = `rgb(${Math.round(c1[0] + (c2[0] - c1[0]) * r2)},${Math.round(c1[1] + (c2[1] - c1[1]) * r2)},${Math.round(c1[2] + (c2[2] - c1[2]) * r2)})`;
+        const topY = ty - ch;
+        ctx.fillStyle = 'rgb(36,78,52)';
+        ctx.fillRect(tx - Math.round(cw * 0.5) - 1, topY, cw + 2, ch);
+        ctx.fillStyle = mainC;
+        ctx.fillRect(tx - Math.round(cw * 0.5), topY - 1, cw, ch);
+        ctx.fillRect(tx - Math.round(cw * 0.35), topY - ux - 1, Math.round(cw * 0.7), ux + 1);
+        ctx.fillStyle = 'rgba(220,250,195,0.28)';
+        ctx.fillRect(tx - Math.round(cw * 0.35), topY - ux, Math.max(2, Math.round(cw * 0.45)), Math.max(1, Math.round(ch * 0.4)));
       }
     }
   }

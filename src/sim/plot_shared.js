@@ -71,17 +71,28 @@ export function plotAnchorCityIds(world, plot) {
   return ids;
 }
 
+export function plotTitle(type) {
+  if (type === 'war') return '整军备战';
+  if (type === 'alliance') return '密议结盟';
+  if (type === 'alliance_join') return '密议入盟';
+  if (type === 'rebellion') return '密谋自立';
+  if (type === 'stop_war') return '密议息兵';
+  return '谋划';
+}
+
 export function plotIconName(type) {
   if (type === 'war') return 'sword';
-  if (type === 'alliance') return 'handshake';
+  if (type === 'alliance' || type === 'alliance_join') return 'handshake';
   if (type === 'rebellion') return 'fire';
+  if (type === 'stop_war') return 'dove';
   return 'info';
 }
 
 export function plotAccentColor(type) {
   if (type === 'war') return '#9c342c';
-  if (type === 'alliance') return '#2f6b4f';
+  if (type === 'alliance' || type === 'alliance_join') return '#2f6b4f';
   if (type === 'rebellion') return '#a94f24';
+  if (type === 'stop_war') return '#4d8c6a';
   return '#8a5a1e';
 }
 

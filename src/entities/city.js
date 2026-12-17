@@ -3,6 +3,7 @@ import { genCityName } from '../data/naming.js';
 import { BUILDING_BY_ID } from '../data/buildings.js';
 import { logEvent } from '../sim/events.js';
 import { isWalkableAt, forNeighbors4, isLandAt } from '../world/map_ops.js';
+import { generateRoadsFromTile } from '../sim/road.js';
 
 export function createCityObject(world, opts) {
   const kingdom = opts.kingdom;
@@ -197,6 +198,7 @@ export function cityAddBuilding(world, city, type, level = 1, tile = null) {
   };
   map.building[tileIndex] = id;
   city.buildings.push(b);
+  if (city.buildings.length >= 2) generateRoadsFromTile(world, city, tileIndex);
   if (type === 'house') {
     // 容纳人口上限直接由经济系统聚合
   }
@@ -349,6 +351,10 @@ export function foundCity(world, opts) {
   if (map.building[city.center] === -2) map.building[city.center] = -1;
   const palaceLevel = kingdom.stage === 'empire' ? 3 : kingdom.stage === 'kingdom' ? 2 : 1;
   cityAddBuilding(world, city, 'palace', palaceLevel, city.center);
+  if (opts.isColony) {
+    const farmTile = findBuildingTile(world, city, 'farm');
+    if (farmTile >= 0) cityAddBuilding(world, city, 'farm', 1, farmTile);
+  }
   city.history.tilePeak = city.tiles.length;
   return city;
 }

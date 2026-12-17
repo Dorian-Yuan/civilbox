@@ -8,22 +8,27 @@
   --font-display: var(--font-pixel);
 
   /* 色盘：羊皮纸 + 深木 + 鎏金 */
+  --c-wood-dark: #25170c;
+  --c-wood-mid: #3a2717;
+  --c-wood-slot: #4a3320;
+  --c-wood-edge: #65482c;
+  --c-rivet: #e2ab3b;
   --c-bg: #162420;
   --c-map-sea: #1f3336;
   --c-surface: #f4e4bd;
   --c-surface-soft: #ead4a4;
   --c-surface-muted: #dcc08a;
-  --c-surface-glass: rgba(54, 36, 20, 0.96);
+  --c-surface-glass: rgba(37, 23, 12, 0.96);
   --c-ink: #2b1b10;
   --c-ink-2: #5c4128;
   --c-ink-3: #86684a;
   --c-ink-inverse: #fff6da;
-  --c-panel-dark: #3a2717;
-  --c-panel-darker: #24160b;
+  --c-panel-dark: #342113;
+  --c-panel-darker: #1d1108;
   --c-line: #b28f5f;
   --c-line-strong: #6d4d2c;
   --c-frame: #2d1c10;
-  --c-frame-shadow: #150d07;
+  --c-frame-shadow: #120b05;
   --c-brand: #b47a26;
   --c-brand-strong: #855412;
   --c-brand-soft: #f2dba6;
@@ -41,7 +46,7 @@
   --c-overlay: rgba(15, 10, 6, 0.62);
   --c-shadow: 20, 14, 8;
   --c-bevel-light: rgba(255, 248, 225, 0.6);
-  --c-bevel-dark: rgba(60, 38, 18, 0.16);
+  --c-bevel-dark: rgba(60, 38, 18, 0.22);
 
   /* 字号：像素字体在 12 / 24 / 48 的整数倍下最清晰 */
   --fs-xs: 12px;
@@ -87,9 +92,10 @@
   /* 布局 */
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
-  --topbar-h: 60px;
-  --nav-h: 62px;
-  --sheet-h: clamp(320px, 56dvh, 640px);
+  --topbar-h: 74px;
+  --nav-h: 92px;
+  --dock-h: 94px;
+  --sheet-h: clamp(320px, 56dvh, 600px);
   --sheet-radius: 0px;
   --tap: 44px;
   --content-max: 720px;

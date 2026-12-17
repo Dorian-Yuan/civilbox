@@ -1,5 +1,6 @@
 // 所有界面视图（返回 HTML 字符串；事件由 App 统一委托处理）
 import { icon } from './icons.js';
+import { sfx } from '../audio/sfx.js';
 import { APP_VERSION } from '../core/version.js';
 import { formatPop, formatInt, clamp, eraText, pairKey } from '../core/util.js';
 import { MAP_TEMPLATES, MAP_SIZES, TEMPLATE_BY_ID } from '../data/map_templates.js';
@@ -23,7 +24,7 @@ import { FORMATIONS, FORMATION_IDS } from '../sim/formation.js';
 import { getBuildingSprite } from '../render/sprites.js';
 import { RACE_LAW_META } from '../controls/godbox.js';
 import { TITLE_INFO, ANCESTOR_TITLES } from '../data/titles.js';
-import { plotAnchorCityIds, plotProgress, plotMonthsLeft, plotAccentColor } from '../sim/plot_shared.js';
+import { plotAnchorCityIds, plotProgress, plotMonthsLeft, plotAccentColor, plotTitle, plotIconName } from '../sim/plot_shared.js';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (n) => formatInt(Number.isFinite(n) ? n : 0);
@@ -66,7 +67,7 @@ export function buildingIcon(type, level = 1, color = '#3F9B6B') {
 }
 
 // ============================================================
-// 起始页
+// 起始页（双栏桌面一屏全览 + 一键演化预设）
 // ============================================================
 export function renderStart(app) {
   const c = app.creation;
@@ -76,27 +77,38 @@ export function renderStart(app) {
     <span class="version-tag start-version">v${APP_VERSION}</span>
     <header class="start-hero">
       <h1 class="start-title">CIVIL<em>BOX</em></h1>
+      <p class="start-sub">华夏人文沙盒 · 氏族 · 邦国 · 天命</p>
     </header>
     <section class="start-panel">
-      <div class="start-step"><span class="step-no">1</span><h2>选择世界模板</h2></div>
-      <div class="template-grid">
-        ${MAP_TEMPLATES.map((t) => `
-          <button class="template-card ${t.id === c.templateId ? 'active' : ''}" data-action="start-template" data-id="${t.id}">
-            <canvas class="template-preview" data-template="${t.id}" width="96" height="144"></canvas>
-            <span class="template-name">${esc(t.name)}</span>
-          </button>`).join('')}
+      <div class="start-layout">
+        <div class="start-col-left">
+          <div class="start-step"><span class="step-no">1</span><h2>选择天下地貌</h2></div>
+          <div class="template-grid">
+            ${MAP_TEMPLATES.map((t) => `
+              <button class="template-card ${t.id === c.templateId ? 'active' : ''}" data-action="start-template" data-id="${t.id}">
+                <canvas class="template-preview" data-template="${t.id}" width="96" height="144"></canvas>
+                <span class="template-name">${esc(t.name)}</span>
+              </button>`).join('')}
+          </div>
+        </div>
+        <div class="start-col-right">
+          <div class="start-step"><span class="step-no">2</span><h2>世界尺寸</h2></div>
+          <div class="chip-row">
+            ${sizes.map((s) => `<button class="chip ${s.id === c.sizeId ? 'active' : ''}" data-action="start-size" data-id="${s.id}">${esc(s.name)} ${s.width}×${s.height}</button>`).join('')}
+          </div>
+          <div class="start-step"><span class="step-no">3</span><h2>世界种子</h2></div>
+          <div class="start-seed-row">
+            <div class="search-box">${icon('globe')}<input id="seed-input" type="text" inputmode="numeric" value="${esc(c.seed)}" data-role="seed" aria-label="世界种子" /></div>
+            <button class="btn btn-ghost" data-action="start-random-seed">随机</button>
+          </div>
+          <div class="start-step"><span class="step-no">4</span><h2>启程方式</h2></div>
+          <div class="start-actions">
+            <button class="btn btn-primary btn-lg" data-action="start-generate">${icon('sparkle')}进入创世（亲手撒人）</button>
+            <button class="btn btn-gold btn-block" data-action="start-quick-evolve">${icon('play')}四部群雄开局（直接演化）</button>
+            <button class="btn btn-ghost btn-block" data-action="start-open-saves">${icon('save')}读取已有存档</button>
+          </div>
+        </div>
       </div>
-      <div class="start-step"><span class="step-no">2</span><h2>世界尺寸</h2></div>
-      <div class="chip-row">
-        ${sizes.map((s) => `<button class="chip ${s.id === c.sizeId ? 'active' : ''}" data-action="start-size" data-id="${s.id}">${esc(s.name)} · ${s.width}×${s.height}</button>`).join('')}
-      </div>
-      <div class="start-step"><span class="step-no">3</span><h2>世界种子</h2></div>
-      <div class="start-seed-row">
-        <div class="search-box">${icon('globe')}<input id="seed-input" type="text" inputmode="numeric" value="${esc(c.seed)}" data-role="seed" aria-label="世界种子" /></div>
-        <button class="btn btn-ghost" data-action="start-random-seed">随机</button>
-      </div>
-      <button class="btn btn-primary btn-lg" data-action="start-generate">${icon('sparkle')}生成世界</button>
-      <button class="btn btn-ghost btn-block" data-action="start-open-saves">${icon('save')}读取已有存档</button>
     </section>
   </div>`;
 }
@@ -139,7 +151,7 @@ export function paintTemplatePreview(canvas, templateId, seed) {
 }
 
 // ============================================================
-// 顶栏 / 底栏 / 工具条
+// 顶栏 HUD / 底部神盒工具坞 / 悬浮工具条 / 缩微探针
 // ============================================================
 export function renderTopbar(app) {
   const w = app.world;
@@ -147,36 +159,140 @@ export function renderTopbar(app) {
   const sid = w.seasonId();
   const speed = app.ui.speed;
   const paused = app.ui.paused;
+  const o = worldOverview(w);
+  const muted = sfx.isMuted();
   return `
     <div class="topbar-row">
-      <div class="top-pill top-date" id="top-date">
-        <span class="season-dot season-${sid}"></span>
-        <span id="top-date-text">${w.year}年 ${w.month}月 · ${season}</span>
+      <div class="top-pill top-date" id="top-date" data-action="open-tab" data-tab="world" title="点击查看世界大势">
+        <span class="top-date-main">
+          <span class="season-dot season-${sid}"></span>
+          <span id="top-date-text">${w.year}年${w.month}月·${season}</span>
+        </span>
+        <span class="top-world-mini" id="top-world-mini">
+          <span>人 <b>${formatPop(o.pop)}</b></span>
+          <span>国 <b>${o.kingdoms}</b></span>
+          <span>战 <b>${o.warsActive}</b></span>
+        </span>
       </div>
       <div class="speed-group">
-        <button class="speed-btn play-btn ${paused ? 'paused' : ''}" data-action="toggle-pause" aria-label="${paused ? '继续' : '暂停'}">${icon(paused ? 'play' : 'pause')}</button>
+        <button class="speed-btn play-btn ${paused ? 'paused' : ''}" data-action="toggle-pause" aria-label="${paused ? '继续' : '暂停'}" title="空格键 暂停/继续">${icon(paused ? 'play' : 'pause')}</button>
         ${[1, 2, 4, 8].map((s) => `<button class="speed-btn ${!paused && speed === s ? 'active' : ''}" data-action="speed-set" data-speed="${s}">${s}x</button>`).join('')}
       </div>
-      <button class="wake-btn top-fab ${app.wakeRequested ? 'active' : ''}" data-action="toggle-wake" aria-label="屏幕常亮" aria-pressed="${app.wakeRequested ? 'true' : 'false'}" title="屏幕常亮：${app.wakeRequested ? '开' : '关'}">${icon('wake')}</button>
+      <div class="top-utils">
+        <button class="top-fab" data-action="toggle-sfx" aria-label="${muted ? '开启音效' : '静音'}" title="${muted ? '音效：关' : '音效：开'}">${icon(muted ? 'soundOff' : 'soundOn')}</button>
+        <button class="wake-btn top-fab ${app.wakeRequested ? 'active' : ''}" data-action="toggle-wake" aria-label="屏幕常亮" aria-pressed="${app.wakeRequested ? 'true' : 'false'}" title="屏幕常亮：${app.wakeRequested ? '开' : '关'}">${icon('wake')}</button>
+        <button class="top-fab" data-action="open-tab" data-tab="saves" aria-label="存档" title="存档管理">${icon('save')}</button>
+      </div>
     </div>
-    <div class="map-modes">
-      ${[['political', '国家'], ['city', '城市'], ['clan', '家族'], ['alliance', '联盟'], ['terrain', '地形'], ['trade', '贸易'], ['war', '战争']].map(([id, name]) => `<button class="map-mode-btn ${app.ui.mapMode === id ? 'active' : ''}" data-action="map-mode" data-mode="${id}">${name}</button>`).join('')}
+    <div class="map-modes no-scrollbar">
+      ${[
+        ['political', '国家', 'crown'],
+        ['city', '城市', 'city'],
+        ['clan', '家族', 'users'],
+        ['alliance', '同盟', 'handshake'],
+        ['war', '战争', 'sword'],
+        ['trade', '贸易', 'globe'],
+        ['terrain', '地形', 'map'],
+      ].map(([id, name, ic]) => `<button class="map-mode-btn ${app.ui.mapMode === id ? 'active' : ''}" data-action="map-mode" data-mode="${id}">${icon(ic)}<span>${name}</span></button>`).join('')}
     </div>`;
 }
 
-export function renderNav(app) {
-  const tabs = [
-    ['world', '世界', 'world'],
-    ['shiji', '史记', 'book'],
-    ['godbox', '神盒', 'godbox'],
-    ['people', '名录', 'people'],
-    ['saves', '存档', 'save'],
-  ];
-  const active = app.ui.tab;
-  return tabs.map(([id, name, ic]) => `
-    <button class="nav-item ${active === id ? 'active' : ''} ${id === 'godbox' ? 'godbox-nav' : ''}" data-tab="${id}" data-action="open-tab">
-      ${icon(ic)}<span>${name}</span>
+export const DOCK_CATEGORIES = [
+  {
+    id: 'world', name: '观察', ic: 'world',
+    slots: [
+      { kind: 'inspect', id: 'inspect', label: '查看', ic: 'target', tone: 'info' },
+      { kind: 'tab', id: 'world', label: '大势', ic: 'world' },
+      { kind: 'shiji', id: 'chronicle', label: '编年', ic: 'book' },
+      { kind: 'shiji', id: 'wars', label: '战史', ic: 'sword' },
+      { kind: 'shiji', id: 'plots', label: '谋划', ic: 'fire' },
+      { kind: 'tab', id: 'people', label: '名录', ic: 'people' },
+      { kind: 'tab', id: 'saves', label: '存档', ic: 'save' },
+    ],
+  },
+  {
+    id: 'bless', name: '赐福', ic: 'sparkle',
+    slots: [
+      { kind: 'tool', id: 'spawnPeople', label: '撒人', ic: 'seed', tone: 'good' },
+      { kind: 'tool', id: 'blessHarvest', label: '丰收', ic: 'wheat', tone: 'good' },
+      { kind: 'tool', id: 'blessPeace', label: '安民', ic: 'heart', tone: 'good' },
+      { kind: 'tool', id: 'blessInspiration', label: '天启', ic: 'sparkle', tone: 'good' },
+      { kind: 'tool', id: 'forcePeace', label: '停战', ic: 'dove', tone: 'info' },
+    ],
+  },
+  {
+    id: 'land', name: '城疆', ic: 'city',
+    slots: [
+      { kind: 'tool', id: 'foundCity', label: '筑城', ic: 'castle', tone: 'good' },
+      { kind: 'tool', id: 'expandCity', label: '扩城', ic: 'brush', tone: 'good' },
+      { kind: 'tool', id: 'shrinkCity', label: '缩城', ic: 'brush', tone: 'danger' },
+      { kind: 'tool', id: 'expandKingdom', label: '扩境', ic: 'map', tone: 'good' },
+      { kind: 'tool', id: 'shrinkKingdom', label: '缩境', ic: 'map', tone: 'danger' },
+      { kind: 'tool', id: 'colonize', label: '殖民', ic: 'fork' },
+      { kind: 'tool', id: 'splitCity', label: '分城', ic: 'split' },
+      { kind: 'tool', id: 'moveCapital', label: '迁都', ic: 'capital' },
+      { kind: 'tool', id: 'transferCity', label: '移交', ic: 'swap' },
+    ],
+  },
+  {
+    id: 'dynasty', name: '朝纲', ic: 'crown',
+    slots: [
+      { kind: 'tool', id: 'assignKing', label: '立君', ic: 'crown' },
+      { kind: 'tool', id: 'assignLord', label: '封主', ic: 'userCheck' },
+      { kind: 'tool', id: 'designateHeir', label: '立储', ic: 'crown' },
+      { kind: 'tool', id: 'createClan', label: '开族', ic: 'users' },
+      { kind: 'tool', id: 'setRoyalClan', label: '皇族', ic: 'users' },
+      { kind: 'tool', id: 'setKingdomStage', label: '升降', ic: 'crown' },
+      { kind: 'tool', id: 'setKingdomSuccessionLaw', label: '国法', ic: 'law' },
+      { kind: 'tool', id: 'renameKingdom', label: '改号', ic: 'edit' },
+      { kind: 'tool', id: 'setKingdomColor', label: '国色', ic: 'globe' },
+      { kind: 'tab', id: 'godbox', label: '法则', ic: 'godbox', tone: 'good' },
+    ],
+  },
+  {
+    id: 'diplomacy', name: '邦交', ic: 'sword',
+    slots: [
+      { kind: 'tool', id: 'whisperWar', label: '煽战', ic: 'sword', tone: 'danger' },
+      { kind: 'tool', id: 'alliance', label: '结盟', ic: 'handshake', tone: 'good' },
+      { kind: 'tool', id: 'sacredAlliance', label: '圣盟', ic: 'sparkle', tone: 'good' },
+      { kind: 'tool', id: 'instigateRebellion', label: '叛乱', ic: 'fire', tone: 'danger' },
+      { kind: 'tool', id: 'coup', label: '政变', ic: 'swapCrown', tone: 'danger' },
+      { kind: 'tool', id: 'enfeoff', label: '分封', ic: 'crown' },
+      { kind: 'tool', id: 'vassal', label: '宗藩', ic: 'flag' },
+      { kind: 'tool', id: 'ceasefire', label: '停火', ic: 'hourglass', tone: 'info' },
+      { kind: 'tool', id: 'commandArmy', label: '调军', ic: 'army' },
+      { kind: 'tool', id: 'setArmyFormation', label: '变阵', ic: 'shield' },
+    ],
+  },
+];
+
+export function renderDock(app) {
+  const catId = app.ui.dockCat || 'world';
+  const cat = DOCK_CATEGORIES.find((c) => c.id === catId) || DOCK_CATEGORIES[0];
+  const curTool = app.ui.tool?.id || null;
+  const curSheet = app.ui.sheet?.kind || null;
+  const curShijiTab = curSheet === 'shiji' ? (app.ui.shijiTab || 'chronicle') : null;
+  const tabsHtml = DOCK_CATEGORIES.map((c) => `
+    <button class="dock-tab ${c.id === cat.id ? 'active' : ''}" data-action="dock-cat" data-cat="${c.id}">
+      ${icon(c.ic)}<span>${c.name}</span>
     </button>`).join('');
+  const slotsHtml = cat.slots.map((s) => {
+    let active = false;
+    if (s.kind === 'inspect') active = !curTool && !curSheet;
+    else if (s.kind === 'tool') active = curTool === s.id;
+    else if (s.kind === 'shiji') active = curSheet === 'shiji' && curShijiTab === s.id;
+    else if (s.kind === 'tab') active = curSheet === s.id;
+    const tone = s.tone ? ` ${s.tone}` : '';
+    const act = s.kind === 'inspect'
+      ? `data-action="tool-inspect"`
+      : s.kind === 'tool'
+        ? `data-action="tool-slot" data-tool="${s.id}"`
+        : s.kind === 'shiji'
+          ? `data-action="open-shiji-tab" data-subtab="${s.id}"`
+          : `data-action="open-tab" data-tab="${s.id}"`;
+    return `<button class="power-slot${tone}${active ? ' active' : ''}" ${act} title="${esc(s.label)}">${icon(s.ic)}<span>${esc(s.label)}</span></button>`;
+  }).join('');
+  return `<div class="dock-tabs no-scrollbar">${tabsHtml}</div><div class="dock-slots no-scrollbar">${slotsHtml}</div>`;
 }
 
 export function renderToolBar(app) {
@@ -185,42 +301,52 @@ export function renderToolBar(app) {
   const creation = !!tool.creation;
   const hint = app.toolHint(tool);
   const countChips = tool.id === 'spawnPeople' ? `
-    <div class="tool-bar-row" style="margin-top:8px">
-      <span class="attr-name">规模</span>
+    <div class="tool-bar-row">
+      <span class="attr-name">人数</span>
       ${[16, 36, 64].map((n) => `<button class="chip ${Number(tool.count) === n ? 'active' : ''}" data-action="tool-count" data-count="${n}">${n}人</button>`).join('')}
     </div>` : '';
+  const brushChips = tool.brush ? `
+    <div class="tool-bar-row">
+      <span class="attr-name">笔刷</span>
+      ${[1, 2, 3].map((b) => `<button class="chip ${Number(tool.brushRadius || 1) === b ? 'active' : ''}" data-action="tool-brush" data-brush="${b}">${b === 1 ? '单格' : b === 2 ? '中圈' : '大圈'}</button>`).join('')}
+    </div>` : '';
+  const hasBands = (app.world?.bands?.length || 0) > 0;
   return `
     <div class="tool-bar">
-      <div class="tool-bar-title">${icon(tool.icon || 'sparkle')}${esc(tool.name)}</div>
+      <div class="tool-bar-title">${icon(tool.icon || 'sparkle')}<span>${esc(tool.name)}</span></div>
       <div class="tool-bar-hint">${esc(hint)}</div>
       ${countChips}
+      ${brushChips}
       <div class="tool-bar-row">
         ${tool.prefillSummary ? `<span class="badge badge-good">${esc(tool.prefillSummary)}</span>` : ''}
         <span class="spacer"></span>
         ${creation
-          ? `<button class="btn btn-primary" data-action="start-evolution">${icon('play')}开始演化</button>`
-          : `<button class="btn btn-ghost" data-action="tool-cancel">取消</button>
-             ${tool.tile ? `<button class="btn btn-primary" data-action="tool-done">完成</button>` : ''}`}
+          ? `${!hasBands ? `<button class="btn btn-gold btn-sm" data-action="auto-seed-evolution">${icon('sparkle')}一键四部演化</button>` : ''}
+             <button class="btn btn-primary btn-sm" data-action="start-evolution">${icon('play')}开始演化</button>`
+          : `${tool.needs?.length ? `<button class="btn btn-ghost btn-sm" data-action="tool-picker">选名单</button>` : ''}
+             <button class="btn btn-danger btn-sm" data-action="tool-cancel">${icon('close')}取消</button>`}
       </div>
     </div>`;
 }
 
 // ============================================================
-// 抽屉框架
+// 游戏卷轴框（ScrollWindow：去除空虚单标签条，内置定位按钮）
 // ============================================================
-function sheetFrame({ titleHtml, subtitleHtml = '', tabs = null, activeTab = null, bodyHtml, size = 'normal', showBack = false, showClose = true }) {
-  const tabsHtml = tabs ? `<div class="sheet-tabs no-scrollbar">${tabs.map((t) => `<button class="sheet-tab ${t.id === activeTab ? 'active' : ''}" data-action="sheet-tab" data-tab="${t.id}">${esc(t.name)}</button>`).join('')}</div>` : '';
+function sheetFrame({ titleHtml, subtitleHtml = '', tabs = null, activeTab = null, bodyHtml, size = 'normal', showBack = false, showClose = true, locate = null }) {
+  const showTabs = Array.isArray(tabs) && tabs.length > 1;
+  const tabsHtml = showTabs ? `<div class="sheet-tabs no-scrollbar">${tabs.map((t) => `<button class="sheet-tab ${t.id === activeTab ? 'active' : ''}" data-action="sheet-tab" data-tab="${t.id}">${esc(t.name)}</button>`).join('')}</div>` : '';
+  const locateHtml = locate ? `<button class="icon-btn" data-action="locate" data-kind="${esc(locate.kind)}" data-id="${esc(locate.id)}" aria-label="定位" title="视角飞往目标">${icon('locate')}</button>` : '';
   return `
-    <div class="sheet" data-size="${size}">
+    <div class="sheet game-window" data-size="${size}">
       <div class="sheet-head">
-        <div class="sheet-handle"></div>
         <div class="sheet-title-row">
-          ${showBack ? `<button class="icon-btn" data-action="sheet-back" aria-label="返回">${icon('back')}</button>` : ''}
+          ${showBack ? `<button class="icon-btn" data-action="sheet-back" aria-label="返回" title="返回上层">${icon('back')}</button>` : ''}
           <div class="sheet-title-main">
             <div class="sheet-title">${titleHtml}</div>
             ${subtitleHtml ? `<div class="sheet-subtitle">${subtitleHtml}</div>` : ''}
           </div>
-          ${showClose ? `<button class="icon-btn" data-action="sheet-close" aria-label="收起">${icon('chevronDown')}</button>` : ''}
+          ${locateHtml}
+          ${showClose ? `<button class="icon-btn" data-action="sheet-close" aria-label="关闭" title="关闭窗口">${icon('close')}</button>` : ''}
         </div>
         ${tabsHtml}
       </div>
@@ -301,13 +427,19 @@ function renderWorldTab(app) {
     ${(() => {
       const als = w.alliances.filter((a) => a.active);
       const vas = Object.entries(w.vassals || {}).filter(([vid]) => w.getKingdom(Number(vid))?.alive);
-      if (!als.length && !vas.length) return '';
+      const activePlots = (w.plots || []).filter((p) => p && p.state === 'active');
+      if (!als.length && !vas.length && !activePlots.length) return '';
       const names = (ids) => ids.map((id) => w.getKingdom(id)?.name || '?').join('、');
       return `<div class="section">
-        <div class="section-title">同盟与宗藩<span class="aside">${als.length} 盟 · ${vas.length} 藩</span></div>
+        <div class="section-title">同盟与密谋<span class="aside">${als.length} 盟 · ${activePlots.length} 谋</span></div>
         <div class="action-row" style="margin-top:0">
-          ${als.map((a) => `<span class="badge badge-info">${a.sacred ? '神圣同盟' : '同盟'}「${esc(a.name)}」：${esc(names(a.members))}</span>`).join('')}
+          ${als.map((a) => `<button class="badge badge-info" data-action="open" data-kind="alliance" data-id="${a.id}">${a.sacred ? '神圣同盟' : '同盟'}「${esc(a.name)}」：${esc(names(a.members))}</button>`).join('')}
           ${vas.map(([vid, v]) => `<span class="badge badge-gold">${esc(w.getKingdom(Number(vid))?.name || '?')} 藩属于 ${esc(w.getKingdom(v.suzerainId)?.name || '?')}</span>`).join('')}
+          ${activePlots.slice(0, 4).map((p) => {
+            const initK = w.getKingdom(p.initiatorKingdomId);
+            const pct = Math.round(plotProgress(w, p) * 100);
+            return `<button class="badge badge-gold" data-action="open" data-kind="plot" data-id="${p.id}">${esc(initK?.name || '?')}·${esc(plotTitle(p.type))} ${pct}%</button>`;
+          }).join('')}
         </div>
       </div>`;
     })()}
@@ -342,7 +474,8 @@ function renderShijiTab(app) {
   const tab = app.ui.shijiTab || 'chronicle';
   const tabs = [
     { id: 'chronicle', name: '编年' }, { id: 'kingdoms', name: '国史' }, { id: 'cities', name: '城志' },
-    { id: 'clans', name: '家族志' }, { id: 'wars', name: '战争' }, { id: 'rankings', name: '榜单' }, { id: 'titles', name: '谥法' },
+    { id: 'clans', name: '家族志' }, { id: 'wars', name: '战争' }, { id: 'plots', name: '谋划' },
+    { id: 'rankings', name: '榜单' }, { id: 'titles', name: '谥法' },
   ];
   let body = '';
   if (tab === 'chronicle') {
@@ -359,11 +492,12 @@ function renderShijiTab(app) {
     body = `<div class="row-list card card-soft" style="padding:4px 14px">
       ${list.length ? list.map((k) => {
         const years = (k.alive ? w.year : k.endedYear || w.year) - k.foundedYear;
-        const ruler = k.rulerId ? w.getPerson(k.rulerId) : null;
+        const pastKings = (k.history?.kings || []).length;
+        const monarchCount = pastKings + (k.alive && k.rulerId ? 1 : 0);
         return `<button class="row" data-action="open" data-kind="kingdom" data-id="${k.id}">
           ${crest(k.name.slice(0, 1), k.color)}
           <div class="row-main"><div class="row-title">${esc(k.name)} ${stageBadge(k.stage)} ${k.alive ? '' : '<span class="badge">已亡</span>'}</div>
-          <div class="row-sub">${k.foundedYear}—${k.alive ? '今' : k.endedYear} · ${years}年 · ${(k.history?.kings || []).length}位君主</div></div>
+          <div class="row-sub">${k.foundedYear}—${k.alive ? '今' : k.endedYear} · ${years}年 · ${monarchCount}位君主</div></div>
           <span class="row-aside">${k.alive ? formatPop(kingdomPop(w, k)) + '人' : ''}</span>
         </button>`;
       }).join('') : `<div class="empty">尚无国家</div>`}
@@ -396,7 +530,27 @@ function renderShijiTab(app) {
     </div>`;
   } else if (tab === 'wars') {
     const list = allWars(w);
-    body = list.length ? list.map((war) => warCardHtml(app, war, false)).join('') : `<div class="empty">尚无战事</div>`;
+    body = list.length ? list.map((war) => warCardHtml(app, war, true)).join('') : `<div class="empty">尚无战事</div>`;
+  } else if (tab === 'plots') {
+    const list = (w.plots || []).filter((p) => p && p.state === 'active');
+    body = list.length ? list.map((p) => {
+      const months = plotMonthsLeft(w, p);
+      const pct = Math.round(plotProgress(w, p) * 100);
+      const initK = w.getKingdom(p.initiatorKingdomId);
+      const targK = p.targetKingdomId != null ? w.getKingdom(p.targetKingdomId) : null;
+      const typeLabel = plotTitle(p.type);
+      const city = w.getCity(p.initiatorCityId);
+      return `<button class="war-card" style="width:100%;text-align:left" data-action="open" data-kind="plot" data-id="${p.id}">
+        <div class="war-title-row">
+          <span class="dot" style="background:${plotAccentColor(p.type)}"></span>
+          <span class="war-name">${typeLabel}</span>
+          <span class="badge badge-gold">${pct}%</span>
+          <span class="row-aside" style="margin-left:auto">约${months}月后</span>
+        </div>
+        <div class="row-sub" style="margin-top:4px">${esc(initK?.name || '?')}${targK ? ` → ${esc(targK.name)}` : ''}${city ? ` (${esc(city.name)})` : ''}</div>
+        <div class="bar bar-slim" style="margin-top:6px"><i style="width:${pct}%;background:${plotAccentColor(p.type)}"></i></div>
+      </button>`;
+    }).join('') : `<div class="empty">${icon('dove')}当前四境安宁，尚无进行中的密谋</div>`;
   } else if (tab === 'rankings') {
     const kind = app.ui.shijiRankKind || 'kingdom';
     const list = rankings(w, kind, 20);
@@ -710,23 +864,25 @@ function renderKingdomSheet(app, sheet) {
             const pct = Math.round(plotProgress(w, p) * 100);
             const initK = w.getKingdom(p.initiatorKingdomId);
             const targetK = p.targetKingdomId != null ? w.getKingdom(p.targetKingdomId) : null;
-            let title = '谋划';
+            let title = plotTitle(p.type);
             let sub = `约${monthsLeft}月后发动`;
             if (p.type === 'war') {
               if (p.targetKingdomId === k.id && p.initiatorKingdomId !== k.id) {
                 title = '敌国备战';
                 sub = `${initK?.name || '邻国'}厉兵秣马，图谋本国 · 约${monthsLeft}月后来犯`;
               } else {
-                title = '整军备战';
                 sub = `图谋${targetK?.name || '?'} · 约${monthsLeft}月后举兵`;
               }
             } else if (p.type === 'alliance') {
-              title = '密议结盟';
               sub = `${initK?.name || '?'}与${targetK?.name || '?'}会盟 · 约${monthsLeft}月后缔结`;
+            } else if (p.type === 'alliance_join') {
+              const al = w.allianceById?.get(p.targetAllianceId);
+              sub = `${initK?.name || '?'}欲入「${al?.name || '同盟'}」· 约${monthsLeft}月后加盟`;
+            } else if (p.type === 'stop_war') {
+              sub = `${initK?.name || '?'}与${targetK?.name || '?'}暗通和议 · 约${monthsLeft}月后停火`;
             } else if (p.type === 'rebellion') {
               const pc = w.getCity(p.initiatorCityId);
               const pl = w.getPerson(p.initiatorPersonId);
-              title = '密谋自立';
               sub = `${pc?.name || '?'} · ${pl?.name || '?'} · 约${monthsLeft}月后举事`;
             }
             return `<div class="row">
@@ -892,6 +1048,7 @@ function renderKingdomSheet(app, sheet) {
     activeTab: tab,
     bodyHtml: body,
     size: 'tall',
+    locate: alive && capital ? { kind: 'kingdom', id: k.id } : null,
   });
 }
 
@@ -1013,6 +1170,16 @@ function renderCitySheet(app, sheet) {
         const kA = w.getKingdom(p.initiatorKingdomId);
         const kB = w.getKingdom(p.targetKingdomId);
         return `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('handshake')}${esc(kA?.name || '?')}与${esc(kB?.name || '?')}密议结盟（${pct}%），约${monthsLeft}月后缔结。</div>`;
+      }
+      if (p.type === 'alliance_join') {
+        const kA = w.getKingdom(p.initiatorKingdomId);
+        const al = w.allianceById?.get(p.targetAllianceId);
+        return `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('handshake')}${esc(kA?.name || '?')}密议加入「${esc(al?.name || '同盟')}」（${pct}%），约${monthsLeft}月后加盟。</div>`;
+      }
+      if (p.type === 'stop_war') {
+        const kA = w.getKingdom(p.initiatorKingdomId);
+        const kB = w.getKingdom(p.targetKingdomId);
+        return `<div class="hint-line" style="margin-top:10px;background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('dove')}${esc(kA?.name || '?')}与${esc(kB?.name || '?')}密议息兵（${pct}%），约${monthsLeft}月后停火。</div>`;
       }
       return '';
     }).join('');
@@ -1180,6 +1347,7 @@ function renderCitySheet(app, sheet) {
     activeTab: tab,
     bodyHtml: body,
     size: 'tall',
+    locate: alive ? { kind: 'city', id: city.id } : null,
   });
 }
 
@@ -1226,6 +1394,7 @@ function renderAllianceSheet(app, sheet) {
     activeTab: 'alliance',
     bodyHtml: body,
     size: 'normal',
+    locate: al.active ? { kind: 'alliance', id: al.id } : null,
   });
 }
 
@@ -1261,7 +1430,7 @@ function renderClanSheet(app, sheet) {
     <div class="card card-soft" style="margin-top:10px">
       <div class="kv"><span class="k">发源</span><span class="v">${origin ? link('city', origin.id, origin.name) : esc(clan.originCityName || '荒野')}</span></div>
       <div class="kv"><span class="k">族长</span><span class="v">${chief ? link('person', chief.id, chief.name) : '空缺'}</span></div>
-      <div class="kv"><span class="k">历代族长</span><span class="v">${chiefList.filter((c) => c.toYear != null).length} 位</span></div>
+      <div class="kv"><span class="k">历代族长</span><span class="v">${chiefList.length} 位</span></div>
     </div>
     ${clan.history?.royalPeriods?.length ? `<div class="section"><div class="section-title">皇族岁月</div><div class="action-row" style="margin-top:0">${clan.history.royalPeriods.map((rp) => `<span class="badge badge-gold">${esc(w.getKingdom(rp.kingdomId)?.name || rp.kingdomName)} ${rp.fromYear}—${rp.toYear ?? '今'}</span>`).join('')}</div></div>` : ''}
     <div class="section">
@@ -1294,6 +1463,7 @@ function renderClanSheet(app, sheet) {
     activeTab: 'clan',
     bodyHtml: body,
     size: 'tall',
+    locate: origin && origin.alive ? { kind: 'city', id: origin.id } : null,
   });
 }
 
@@ -1449,11 +1619,12 @@ function warCardHtml(app, war, showActions = true) {
   const pa = rep.totals.attackers.pop;
   const pd = rep.totals.defenders.pop;
   const at = ta + td || 1;
-  const pt = pa + pd || 1;
   const score = war.score || 0;
   const pct = clamp((score + 150) / 300, 0, 1) * 100;
   const dur = ((war.active ? w.dayIndex : (war.endYear ? war.endYear * 360 + (war.endMonth || 1) * 30 : w.dayIndex)) - (war.startYear * 360 + (war.startMonth || 1) * 30));
   const durMonths = Math.max(0, Math.floor(dur / 30));
+  const totalDead = Object.values(war.casualties || {}).reduce((s, n) => s + n, 0);
+  const endTag = rep.isSnapshot && rep.endTotals ? ` · 战后余民 ${formatPop(rep.endTotals.attackers.pop)} / ${formatPop(rep.endTotals.defenders.pop)}` : '';
   return `<div class="war-card">
     <div class="war-title-row">
       <span class="war-name">${esc(war.name)}</span>
@@ -1462,21 +1633,21 @@ function warCardHtml(app, war, showActions = true) {
       <span class="row-aside" style="margin-left:auto">${war.startYear}年 · ${durMonths >= 12 ? `${Math.floor(durMonths / 12)}年${durMonths % 12}月` : `${durMonths}月`}</span>
     </div>
     <div class="war-sides">
-      <div class="war-side"><b>${esc(rep.names.attackers || '攻方')}</b><span>攻 · ${formatPop(pa)}人</span></div>
+      <div class="war-side"><b>${esc(rep.names.attackers || '攻方')}</b><span>${rep.isSnapshot ? '开战' : '攻'} · ${formatPop(pa)}人</span></div>
       <span class="war-vs">⚔</span>
-      <div class="war-side"><b>${esc(rep.names.defenders || '守方')}</b><span>守 · ${formatPop(pd)}人</span></div>
+      <div class="war-side"><b>${esc(rep.names.defenders || '守方')}</b><span>${rep.isSnapshot ? '开战' : '守'} · ${formatPop(pd)}人</span></div>
     </div>
-    <div class="war-sides" style="margin-top:4px">
-      <div class="war-side"><span>兵 ${ta}</span></div>
-      <div class="ratio-bar" style="width:60%"><i style="width:${(ta / at) * 100}%;background:${aColor}"></i><i style="width:${(td / at) * 100}%;background:${dColor}"></i></div>
-      <div class="war-side"><span>兵 ${td}</span></div>
+    <div class="war-ratio-wrap">
+      <span class="war-troop">${rep.isSnapshot ? '开战兵' : '兵'} ${ta}</span>
+      <div class="ratio-bar"><i style="width:${(ta / at) * 100}%;background:${aColor}"></i><i style="width:${(td / at) * 100}%;background:${dColor}"></i></div>
+      <span class="war-troop">${rep.isSnapshot ? '开战兵' : '兵'} ${td}</span>
     </div>
     <div class="war-score">
       <span class="war-score-label">战局</span>
       <div class="bar"><i style="width:${pct}%;background:linear-gradient(90deg, ${dColor}, ${aColor})"></i></div>
       <span class="row-aside">${score > 0 ? '攻方+' : '守方+'}${Math.abs(Math.round(score))}</span>
     </div>
-    ${war.battles?.length ? `<div class="battle-row" style="padding-top:2px"><span class="badge">战役 ${war.battles.length}</span><span class="battle-sub">阵亡 ${Object.values(war.casualties || {}).reduce((s, n) => s + n, 0)} 人</span></div>` : ''}
+    ${(war.battles?.length || endTag) ? `<div class="battle-row" style="padding-top:2px"><span class="badge">战役 ${war.battles?.length || 0}</span><span class="battle-sub">阵亡 ${totalDead} 人${endTag}</span></div>` : ''}
     ${war.occupied?.length ? `<div class="battle-row"><span class="badge">占城 ${war.occupied.length}</span><span class="battle-sub">${war.occupied.map((o) => esc(w.getCity(o.cityId)?.name || '')).join('、')}</span></div>` : ''}
     ${showActions ? `<div class="action-row">
       <button class="btn btn-sm btn-primary" data-action="open" data-kind="war" data-id="${war.id}">查看战报</button>
@@ -1529,6 +1700,7 @@ function renderWarSheet(app, sheet) {
     activeTab: 'war',
     bodyHtml: body,
     size: 'tall',
+    locate: war.active ? { kind: 'war', id: war.id } : null,
   });
 }
 
@@ -1600,6 +1772,50 @@ function renderPickerSheet(app, sheet) {
   });
 }
 
+function renderPlotSheet(app, sheet) {
+  const w = app.world;
+  const p = w.plotById?.get(sheet.id) || (w.plots || []).find((x) => x.id === sheet.id);
+  if (!p) return sheetFrame({ titleHtml: '谋划', bodyHtml: `<div class="empty">${icon('scroll')}此项谋划已结束或瓦解</div>` });
+  const initK = w.getKingdom(p.initiatorKingdomId);
+  const targK = p.targetKingdomId != null ? w.getKingdom(p.targetKingdomId) : null;
+  const city = w.getCity(p.initiatorCityId);
+  const leader = w.getPerson(p.initiatorPersonId);
+  const months = plotMonthsLeft(w, p);
+  const pct = Math.round(plotProgress(w, p) * 100);
+  const targAl = p.targetAllianceId != null ? w.allianceById?.get(p.targetAllianceId) : null;
+  const targWar = p.targetWarId != null ? (w.getWar ? w.getWar(p.targetWarId) : null) : null;
+  const typeTitle = plotTitle(p.type);
+  const typeIcon = plotIconName(p.type);
+  const body = `
+    <div class="card card-soft">
+      <div class="section-title" style="margin-bottom:6px"><span>谋划进展</span><span class="aside">${pct}% · 约 ${months} 月后发动</span></div>
+      <div class="bar bar-gold"><i style="width:${pct}%;background:${plotAccentColor(p.type)}"></i></div>
+    </div>
+    <div class="card card-soft" style="margin-top:10px">
+      <div class="kv"><span class="k">类型</span><span class="v">${typeTitle}</span></div>
+      <div class="kv"><span class="k">主谋</span><span class="v">${leader ? link('person', leader.id, leader.name) : '未知'}</span></div>
+      ${initK ? `<div class="kv"><span class="k">发起国</span><span class="v">${link('kingdom', initK.id, initK.name)}</span></div>` : ''}
+      ${city ? `<div class="kv"><span class="k">谋划所在</span><span class="v">${link('city', city.id, city.name)}</span></div>` : ''}
+      ${targK ? `<div class="kv"><span class="k">相关之国</span><span class="v">${link('kingdom', targK.id, targK.name)}</span></div>` : ''}
+      ${targAl ? `<div class="kv"><span class="k">目标同盟</span><span class="v">${link('alliance', targAl.id, targAl.name)}</span></div>` : ''}
+      ${targWar ? `<div class="kv"><span class="k">相关战事</span><span class="v">${link('war', targWar.id, targWar.name)}</span></div>` : ''}
+    </div>
+    <div class="god-section">
+      <div class="section-title">天意干预</div>
+      <div class="god-grid">
+        <button class="god-btn gold" data-action="plot-intervene" data-plot="${p.id}" data-mode="finish">${icon('sparkle')}<span>推波助澜（立刻发动）</span></button>
+        <button class="god-btn danger" data-action="plot-intervene" data-plot="${p.id}" data-mode="cancel">${icon('close')}<span>悄然瓦解（中止密谋）</span></button>
+      </div>
+    </div>`;
+  return sheetFrame({
+    titleHtml: `${icon(typeIcon)}<span>${typeTitle}</span> <span class="badge badge-gold">${pct}%</span>`,
+    subtitleHtml: `${esc(initK?.name || '')}${targK ? ` → ${esc(targK.name)}` : ''}`,
+    bodyHtml: body,
+    size: 'normal',
+    locate: city ? { kind: 'city', id: city.id } : null,
+  });
+}
+
 // ============================================================
 // 路由
 // ============================================================
@@ -1620,6 +1836,7 @@ export function renderSheet(app) {
     case 'army': return renderArmySheet(app, sheet);
     case 'war': return renderWarSheet(app, sheet);
     case 'battle': return renderBattleSheet(app, sheet);
+    case 'plot': return renderPlotSheet(app, sheet);
     case 'picker': return renderPickerSheet(app, sheet);
     default: return '';
   }

@@ -5,7 +5,7 @@ import { createKingdom, STAGE_FLOW, getAllianceOf, getRelation } from '../entiti
 import { transferCity, citiesOfKingdom } from '../entities/city.js';
 import { foundClan, makeRoyalClan } from '../entities/clan.js';
 import { installRuler, chooseLord, assignLord, markKingdomEnded } from './succession.js';
-import { declareWar, warsOf, hasTruce, isAtWarPair } from './war.js';
+import { declareWar, makePeace, warsOf, hasTruce, isAtWarPair } from './war.js';
 import { formAlliance, joinAlliance } from './diplomacy.js';
 import { logEvent } from './events.js';
 import { clamp, pairKey } from '../core/util.js';
@@ -14,7 +14,7 @@ import { maxCitiesFor } from './city_ai.js';
 import { forNeighbors4 } from '../world/map_ops.js';
 import {
   PLAN_PLOT_MONTHS, PLAN_PLOT_DAYS, plotPower, ensurePlots, registerPlot, removePlot,
-  plotAnchorCityIds, plotIconName, plotAccentColor, plotProgress, plotMonthsLeft,
+  plotAnchorCityIds, plotIconName, plotAccentColor, plotTitle, plotProgress, plotMonthsLeft,
 } from './plot_shared.js';
 
 // 原版 PlotsLibrary.rebellion / PlotAsset / SimGlobalAsset 常量
@@ -215,12 +215,37 @@ function checkAlliancePlotRunning(world, plot) {
   return true;
 }
 
+function checkJoinAlliancePlotRunning(world, plot) {
+  const k = world.getKingdom(plot.initiatorKingdomId);
+  const king = world.getPerson(plot.initiatorPersonId);
+  const al = world.allianceById?.get(plot.targetAllianceId) || (world.alliances || []).find((a) => a.id === plot.targetAllianceId);
+  if (!k || !k.alive || !king || !king.alive || k.rulerId !== king.id || king.role !== 'king') return false;
+  if (!al || !al.active || getAllianceOf(world, k.id)) return false;
+  for (const mid of al.members || []) {
+    if (isAtWarPair(world, k.id, mid) || getRelation(world, k.id, mid) < 8) return false;
+  }
+  return true;
+}
+
+function checkStopWarPlotRunning(world, plot) {
+  const war = world.getWar ? world.getWar(plot.targetWarId) : (world.wars || []).find((w) => w.id === plot.targetWarId);
+  if (!war || !war.active) return false;
+  const k = world.getKingdom(plot.initiatorKingdomId);
+  const king = world.getPerson(plot.initiatorPersonId);
+  if (!k || !k.alive || !king || !king.alive || k.rulerId !== king.id) return false;
+  const aliveA = war.attackers.some((id) => world.getKingdom(id)?.alive);
+  const aliveD = war.defenders.some((id) => world.getKingdom(id)?.alive);
+  return aliveA && aliveD;
+}
+
 /** 原版 PlotManager.checkIsRunning：校验首领/城市/国家/目标存续，并按谋划类型过滤失效支持者 */
 export function checkPlotRunning(world, plot) {
   if (!plot || plot.state !== 'active') return false;
   if (plot.type === 'rebellion') return checkRebellionPlotRunning(world, plot);
   if (plot.type === 'war') return checkWarPlotRunning(world, plot);
   if (plot.type === 'alliance') return checkAlliancePlotRunning(world, plot);
+  if (plot.type === 'alliance_join') return checkJoinAlliancePlotRunning(world, plot);
+  if (plot.type === 'stop_war') return checkStopWarPlotRunning(world, plot);
   return false;
 }
 
@@ -272,12 +297,45 @@ function launchAlliancePlot(world, plot) {
   return finishPlot(world, plot, 'finished', { alliance }, anchorCityIds);
 }
 
-/** 谋划期满：按谋划类型执行（宣战 / 缔结同盟 / 举旗独立） */
+function launchJoinAlliancePlot(world, plot) {
+  if (!checkJoinAlliancePlotRunning(world, plot)) {
+    cancelPlot(world, plot);
+    return null;
+  }
+  const k = world.getKingdom(plot.initiatorKingdomId);
+  const al = world.allianceById?.get(plot.targetAllianceId) || (world.alliances || []).find((a) => a.id === plot.targetAllianceId);
+  const anchorCityIds = plotAnchorCityIds(world, plot);
+  if (!joinAlliance(world, al, k)) return finishPlot(world, plot, 'cancelled', null, anchorCityIds);
+  logEvent(world, {
+    type: 'alliance',
+    title: '加盟共誓',
+    text: `${k.name}正式加入「${al.name}」，与诸盟国同进共退。`,
+    refs: { kingdomId: k.id, allianceId: al.id },
+    importance: 2,
+  });
+  return finishPlot(world, plot, 'finished', { alliance: al }, anchorCityIds);
+}
+
+function launchStopWarPlot(world, plot) {
+  if (!checkStopWarPlotRunning(world, plot)) {
+    cancelPlot(world, plot);
+    return null;
+  }
+  const war = world.getWar ? world.getWar(plot.targetWarId) : (world.wars || []).find((w) => w.id === plot.targetWarId);
+  const anchorCityIds = plotAnchorCityIds(world, plot);
+  const keep = plot.keepOccupied ?? ((war.score || 0) >= 22);
+  makePeace(world, war, { keepOccupied: keep });
+  return finishPlot(world, plot, 'finished', { war }, anchorCityIds);
+}
+
+/** 谋划期满：按谋划类型执行（宣战 / 缔结同盟 / 加入同盟 / 举旗独立 / 议和息兵） */
 export function launchPlot(world, plot) {
   if (!plot || plot.state !== 'active') return null;
   if (plot.type === 'war') return launchWarPlot(world, plot);
   if (plot.type === 'alliance') return launchAlliancePlot(world, plot);
+  if (plot.type === 'alliance_join') return launchJoinAlliancePlot(world, plot);
   if (plot.type === 'rebellion') return launchRebellionPlot(world, plot);
+  if (plot.type === 'stop_war') return launchStopWarPlot(world, plot);
   cancelPlot(world, plot);
   return null;
 }
@@ -540,6 +598,6 @@ export function personalUnion(world, bigId, smallId, opts = {}) {
 
 export {
   makeRoyalClan, STAGE_FLOW, clamp,
-  PLAN_PLOT_MONTHS, PLAN_PLOT_DAYS, plotPower, plotAnchorCityIds, plotIconName, plotAccentColor,
+  PLAN_PLOT_MONTHS, PLAN_PLOT_DAYS, plotPower, plotAnchorCityIds, plotIconName, plotAccentColor, plotTitle,
   plotProgress, plotMonthsLeft,
 };

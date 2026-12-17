@@ -3,6 +3,7 @@ import { STAGE_DEFS } from '../data/stages.js';
 import { TITLE_INFO, ANCESTOR_TITLES } from '../data/titles.js';
 import { TALENT_BY_ID } from '../data/talents.js';
 import { ROLE_NAMES } from '../core/constants.js';
+import { kingdomPop } from '../entities/kingdom.js';
 
 export function worldOverview(world) {
   let pop = 0;
@@ -80,6 +81,19 @@ export function warSideNames(world, war) {
 export function warReport(world, war) {
   const w = world;
   const totals = { attackers: { pop: 0, cities: 0, troops: 0 }, defenders: { pop: 0, cities: 0, troops: 0 } };
+  if (!war.active && (war.startTotals || war.endTotals)) {
+    const base = war.startTotals || war.endTotals;
+    return {
+      totals: {
+        attackers: { ...(base.attackers || { pop: 0, cities: 0, troops: 0 }) },
+        defenders: { ...(base.defenders || { pop: 0, cities: 0, troops: 0 }) },
+      },
+      startTotals: war.startTotals || null,
+      endTotals: war.endTotals || null,
+      isSnapshot: true,
+      names: warSideNames(world, war),
+    };
+  }
   for (const side of ['attackers', 'defenders']) {
     for (const id of war[side]) {
       const k = w.getKingdom(id);
@@ -91,7 +105,7 @@ export function warReport(world, war) {
       for (const a of w.armies) if (a.alive && a.kingdomId === id) totals[side].troops += a.units.length;
     }
   }
-  return { totals, names: warSideNames(world, war) };
+  return { totals, startTotals: war.startTotals || null, endTotals: war.endTotals || null, isSnapshot: false, names: warSideNames(world, war) };
 }
 
 export function kingdomKings(world, kingdom) {
@@ -119,16 +133,20 @@ export function clanChiefs(clan) {
 
 export function rankings(world, kind = 'kingdom', top = 20) {
   if (kind === 'kingdom') {
-    const list = world.kingdoms.map((k) => ({
-      id: k.id,
-      name: k.name,
-      color: k.color,
-      alive: k.alive,
-      stage: k.stage,
-      score: k.history?.score ?? Math.round((k.prestige || 0) * 8 + (world.year - k.foundedYear) * 2),
-      sub: `${STAGE_DEFS[k.stage]?.name || ''} · ${k.history?.peak?.pop || 0}人`,
-      refs: { kingdomId: k.id },
-    }));
+    const list = world.kingdoms.map((k) => {
+      const curPop = k.alive ? kingdomPop(world, k) : 0;
+      const showPop = Math.max(curPop, k.history?.peak?.pop || 0);
+      return {
+        id: k.id,
+        name: k.name,
+        color: k.color,
+        alive: k.alive,
+        stage: k.stage,
+        score: k.history?.score ?? Math.round((k.prestige || 0) * 8 + (world.year - k.foundedYear) * 2 + curPop * 0.5),
+        sub: `${STAGE_DEFS[k.stage]?.name || ''} · ${k.alive ? `${curPop}人` : `峰值${showPop}人`}`,
+        refs: { kingdomId: k.id },
+      };
+    });
     list.sort((a, b) => b.score - a.score);
     return list.slice(0, top);
   }

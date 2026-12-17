@@ -10,6 +10,7 @@ export class Camera {
     this.mapH = 1;
     this.minScale = 1.2;
     this.maxScale = 30;
+    this._anim = null;
   }
 
   setViewport(w, h) {
@@ -23,6 +24,7 @@ export class Camera {
   }
 
   fitAll(padding = 12) {
+    this._anim = null;
     const sx = (this.vw - padding * 2) / this.mapW;
     const sy = (this.vh - padding * 2) / this.mapH;
     this.scale = Math.max(0.8, Math.min(sx, sy));
@@ -42,12 +44,14 @@ export class Camera {
   }
 
   panPixels(dx, dy) {
+    this._anim = null;
     this.x -= dx / this.scale;
     this.y -= dy / this.scale;
     this.clampView();
   }
 
   zoomAt(screenX, screenY, factor) {
+    this._anim = null;
     const before = this.screenToWorld(screenX, screenY);
     const next = Math.min(this.maxScale, Math.max(this.minScale, this.scale * factor));
     if (next === this.scale) return;
@@ -59,10 +63,38 @@ export class Camera {
   }
 
   centerOn(wx, wy, scale = null) {
+    this._anim = null;
     if (scale != null) this.scale = Math.min(this.maxScale, Math.max(this.minScale, scale));
     this.x = wx;
     this.y = wy;
     this.clampView();
+  }
+
+  flyTo(wx, wy, scale = null, durationMs = 380) {
+    const ts = scale != null ? Math.min(this.maxScale, Math.max(this.minScale, scale)) : this.scale;
+    this._anim = {
+      sx: this.x,
+      sy: this.y,
+      ss: this.scale,
+      tx: wx,
+      ty: wy,
+      ts,
+      start: (typeof performance !== 'undefined' ? performance.now() : Date.now()),
+      duration: Math.max(120, durationMs),
+    };
+  }
+
+  updateAnim(now) {
+    const a = this._anim;
+    if (!a) return false;
+    const t = Math.min(1, Math.max(0, (now - a.start) / a.duration));
+    const ease = 1 - Math.pow(1 - t, 3);
+    this.x = a.sx + (a.tx - a.sx) * ease;
+    this.y = a.sy + (a.ty - a.sy) * ease;
+    this.scale = a.ss + (a.ts - a.ss) * ease;
+    this.clampView();
+    if (t >= 1) this._anim = null;
+    return t < 1;
   }
 
   worldToScreen(wx, wy) {

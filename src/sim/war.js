@@ -89,6 +89,27 @@ function gatherSide(world, rootId, excludeSet) {
  * 宣战
  * type: 'conquest' | 'spite' | 'rebellion' | 'inspire' | 'whisper'
  */
+function snapshotWarSides(world, war) {
+  const totals = { attackers: { pop: 0, cities: 0, troops: 0 }, defenders: { pop: 0, cities: 0, troops: 0 } };
+  for (const side of ['attackers', 'defenders']) {
+    for (const id of war[side] || []) {
+      const k = world.getKingdom(id);
+      if (!k || !k.alive) continue;
+      for (const cid of k.cities || []) {
+        const c = world.getCity(cid);
+        if (c && c.alive) {
+          totals[side].pop += c.pop || 0;
+          totals[side].cities++;
+        }
+      }
+      for (const a of world.armies || []) {
+        if (a.alive && a.kingdomId === id) totals[side].troops += a.units?.length || 0;
+      }
+    }
+  }
+  return totals;
+}
+
 export function declareWar(world, attackerId, defenderId, type = 'conquest', opts = {}) {
   if (attackerId === defenderId) return null;
   const attacker = world.getKingdom(attackerId);
@@ -126,8 +147,11 @@ export function declareWar(world, attackerId, defenderId, type = 'conquest', opt
     battles: [],
     casualties: {},
     occupied: [],
+    startTotals: null,
+    endTotals: null,
     result: null,
   };
+  war.startTotals = snapshotWarSides(world, war);
   world.wars.push(war);
   world.warById.set(war.id, war);
 
@@ -314,6 +338,7 @@ export function makePeace(world, war, opts = {}) {
       }
     }
   }
+  war.endTotals = snapshotWarSides(world, war);
   war.active = false;
   war.endYear = world.year;
   war.endMonth = world.month;
@@ -382,21 +407,23 @@ export function updateWars(world) {
     }
     const months = Math.max(0, (world.dayIndex - war.startDay) / 30);
     const score = war.score || 0;
-    if (months >= 8) {
-      if (score >= 30 && world.rng.chance(0.2 + Math.min(0.3, months / 120))) {
+    const hasPeacePlot = (world.plots || []).some((p) => p.state === 'active' && p.type === 'stop_war' && p.targetWarId === war.id);
+    if (months >= 42) {
+      makePeace(world, war, { keepOccupied: score >= 22 });
+      continue;
+    }
+    if (hasPeacePlot) continue;
+    if (months >= 12) {
+      if (score >= 42 && world.rng.chance(0.22 + Math.min(0.3, months / 120))) {
         makePeace(world, war, { keepOccupied: true });
         continue;
       }
-      if (score <= -15 && world.rng.chance(0.14)) {
+      if (score <= -30 && world.rng.chance(0.18)) {
         makePeace(world, war, { keepOccupied: false });
         continue;
       }
-      if (Math.abs(score) < 20 && months >= 14 && world.rng.chance(0.16)) {
+      if (Math.abs(score) < 20 && months >= 24 && world.rng.chance(0.14)) {
         makePeace(world, war, { keepOccupied: false });
-        continue;
-      }
-      if (months >= 42) {
-        makePeace(world, war, { keepOccupied: score >= 22 });
       }
     }
   }
