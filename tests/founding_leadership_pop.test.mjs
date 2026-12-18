@@ -19,7 +19,8 @@ import {
 import { raiseFieldArmy, chooseFieldGeneral, fieldArmyCap, garrisonTarget, cityAdults } from '../src/sim/armies.js';
 import { disbandArmy } from '../src/sim/battle.js';
 
-test('建城选址：完整平地行政格、无丘陵、岛屿>=300格、占用格邻圈不可再建城', () => {
+test('建城选址：完整平地行政格、无丘陵、岛屿>=100格、占用格邻圈不可再建城', () => {
+  assert.equal(CITY_SITE_MIN_ISLAND_TILES, 100);
   const w = World.create({ templateId: 'continent', width: 128, height: 192, seed: 42 });
   const sites = computeGoodCitySites(w);
   assert.ok(sites.length > 0, '应有可建城的格');
@@ -27,7 +28,7 @@ test('建城选址：完整平地行政格、无丘陵、岛屿>=300格、占用
   const info = getLandInfo(w);
   const zs = CITY_ZONE_SIZE;
   for (const s of sites) {
-    assert.ok(s.islandSize >= CITY_SITE_MIN_ISLAND_TILES, '城址所在岛屿须至少 300 格');
+    assert.ok(s.islandSize >= CITY_SITE_MIN_ISLAND_TILES, '城址所在岛屿须至少 100 格');
     for (let y = 0; y < zs; y++) {
       for (let x = 0; x < zs; x++) {
         const t = (s.zy * zs + y) * map.width + s.zx * zs + x;

@@ -1,7 +1,7 @@
 // 建城选址：参考 WorldBox CityPlaceFinder / TileZone.canStartCityHere / CityBehCheckSettleTarget
 // 1) 原版以 8×8 地块为一个「行政格」；本作竖屏地图宽度为原版 256 格的一半（128 格），
 //    故按比例取 4×4 地块为行政格（CITY_ZONE_SIZE=4）。城址须落在完整平地格上：
-//    整格皆为可居平地（沙地/低地/高地），不得含丘陵、山地或水域；且所在岛屿陆地 >= 300 格；
+//    整格皆为可居平地（沙地/低地/高地），不得含丘陵、山地或水域；且所在岛屿陆地 >= 100 格；
 // 2) 已被城市占用的格不可建城；并以现有城市所占格为源，沿陆地格向外扩散邻格圈（邻格波按地图比例缩放为 1 圈），
 //    圈内的格一律标记为不可建城；
 // 3) 殖民优先向同岛可居格（随机），无同岛可居格时才考虑航海可达的远岛最近可居格。
@@ -11,7 +11,7 @@ import { findPath } from '../world/pathfinding.js';
 import { clamp } from '../core/util.js';
 
 export const CITY_ZONE_SIZE = 4;
-export const CITY_SITE_MIN_ISLAND_TILES = 300;
+export const CITY_SITE_MIN_ISLAND_TILES = 100;
 // 原版 32×32 行政区、波浪循环 num=3 标记 4 层邻格（约占地宽 1/3）；本作 128×192 为 32×48 个 4 格行政区，
 // 取 1 层邻格波，避免数座城便占满整张地图的可建城格。
 export const CITY_SITE_EXCLUDE_RINGS = 1;
@@ -72,7 +72,7 @@ function zoneGridOf(world) {
       const center = cy * W + cx;
       const islandId = info.islandOf[center];
       const islandSize = islandId != null && islandId >= 0 ? (info.islands[islandId]?.size || 0) : 0;
-      // 对应 TileZone.canStartCityHere：tilesWithGround>=64（整格皆陆地）且无丘陵；外加岛屿 >=300 格
+      // 对应 TileZone.canStartCityHere：tilesWithGround>=64（整格皆陆地）且无丘陵；外加岛屿 >=100 格
       const baseGood = flat >= CITY_ZONE_SIZE * CITY_ZONE_SIZE && hills === 0 && islandSize >= CITY_SITE_MIN_ISLAND_TILES && ownerFree;
       cells[zy * zw + zx] = {
         zx, zy, center,
