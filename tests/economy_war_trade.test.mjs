@@ -42,11 +42,14 @@ test('军费 1 金/兵/月；建筑仅金币消耗为原值 10 倍（木/石/铁
   const w = makeTestWorld({ seed: 42, width: 96, height: 144, bands: 2, years: 2 });
   resetDiplomacy(w);
   const [k] = pickTwoKingdoms(w);
-  k.treasury = 1000;
-  const units = w.armies.filter((a) => a.alive && a.kingdomId === k.id).reduce((s, a) => s + a.units.length, 0);
-  assert.ok(units >= 1);
+  k.treasury = 100; // 低于国库管理费免缴额，隔离出纯军费
+  const stageMul = { tribe: 1, city: 1, kingdom: 1.5, empire: 2 }[k.stage] ?? 1;
+  // 将领/城主不计入普通士卒军费，仅统计普通士兵
+  const soldiers = w.armies
+    .filter((a) => a.alive && a.kingdomId === k.id)
+    .reduce((s, a) => s + a.units.filter((u) => !u.isLeader).length, 0);
   updateKingdomEconomy(w);
-  assert.ok(Math.abs(k.treasury - (1000 - units * 1)) < 1e-6, '国库应按每兵 1 金扣除军费');
+  assert.ok(Math.abs(k.treasury - (100 - soldiers * stageMul)) < 1e-6, '国库应按普通士兵每兵 1 金×阶段倍率扣除军费');
 });
 
 test('国库空虚：无法征兵/出征，军队每月逃兵 10%', () => {
@@ -176,7 +179,8 @@ test('异国商路金币高于国内商路', () => {
     w.routes.push(route);
     w.routeById.set(route.id, route);
     updateTrade(w);
-    return foreign ? kA.treasury + kB.treasury : kA.treasury;
+    // 商路金币先计入城市待上缴收入（local.tradeGoldLast），下次经济结算再按忠诚度/行政损耗入国库
+    return (ca.local?.tradeGoldLast || 0) + (cb.local?.tradeGoldLast || 0);
   };
   const foreignGold = run(true);
   const domesticGold = run(false);
@@ -235,9 +239,14 @@ test('战争结果强开商路：距离符合才可开启不平等商路，胜�
   kA.treasury = 0;
   kB.treasury = 0;
   updateTrade(w);
-  assert.ok(kA.treasury > 0, '胜者应获得商路收益');
-  assert.ok(kA.treasury >= UNEQUAL_ROUTE_TRIBUTE, '胜者至少获得固定贡金');
-  assert.equal(kB.treasury, 0, '败者不得从该商路赚钱');
+  const tradeGoldOf = (kid) => w.cities
+    .filter((c) => c.alive && c.kingdomId === kid)
+    .reduce((s, c) => s + (c.local?.tradeGoldLast || 0), 0);
+  const goldA = tradeGoldOf(kA.id);
+  const goldB = tradeGoldOf(kB.id);
+  assert.ok(goldA > 0, '胜者应获得商路收益');
+  assert.ok(goldA >= UNEQUAL_ROUTE_TRIBUTE, '胜者至少获得固定贡金');
+  assert.equal(goldB, 0, '败者不得从该商路赚钱');
   assert.ok(route.beneficiaryGoldTotal > 0);
 
   // 距离条件：商路范围缩小到不足时拒绝开启

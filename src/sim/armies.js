@@ -16,6 +16,10 @@ import {
   MAX_SUPPLY, FIELD_START_SUPPLY,
 } from './supply.js';
 import { activeWonderEffects } from './wonders.js';
+import {
+  ARMY_UPKEEP_PER_SOLDIER, ARMY_UPKEEP_STAGE_MULTIPLIERS, MILITARY_BUDGET_SHARE,
+  WARTIME_GARRISON_BUDGET_SHARE,
+} from './economy.js';
 
 const FIELD_STAGE_MAX = { tribe: 1, city: 1, kingdom: 2, empire: 3 };
 
@@ -186,7 +190,76 @@ export function recruitCitizens(world, city, army, count, opts = {}) {
   return added;
 }
 
+function releaseUnitToCitizen(world, army) {
+  const idx = army.units.findIndex((u) => !u.isLeader);
+  if (idx < 0) return false;
+  const u = army.units.splice(idx, 1)[0];
+  const p = world.getPerson(u.pid);
+  if (p) {
+    p.armyId = null;
+    if (p.role === 'soldier') p.role = 'citizen';
+  }
+  return true;
+}
+
+function paidUnitsOf(army) {
+  return army.units.reduce((n, u) => n + (u.isLeader ? 0 : 1), 0);
+}
+
+function kingdomArmyUnits(world, kingdom) {
+  let total = 0;
+  for (const a of world.armies) {
+    if (a.alive && a.kingdomId === kingdom.id) total += paidUnitsOf(a);
+  }
+  return total;
+}
+
+/** 可负担兵额：按国家月度上缴国库收入 × 军费预算占比 / 单兵月军费计算 */
+function affordableMilitaryUnits(world, kingdom) {
+  let remitted = 0;
+  for (const cid of kingdom.cities || []) {
+    const c = world.getCity(cid);
+    if (c && c.alive) remitted += c.production?.gold?.remitted || 0;
+  }
+  const wfx = activeWonderEffects(world, kingdom);
+  const stageMul = (ARMY_UPKEEP_STAGE_MULTIPLIERS[kingdom.stage] ?? 1) * Math.max(0, 1 + (wfx.upkeepMul || 0));
+  const perUnit = ARMY_UPKEEP_PER_SOLDIER * stageMul;
+  if (perUnit <= 0) return Infinity;
+  return Math.max(0, Math.floor((remitted * MILITARY_BUDGET_SHARE) / perUnit));
+}
+
+/** 军费超编裁剪：优先裁减出征军普通士卒，其次裁减守军普通士卒，保留将领 */
+function enforceMilitaryBudget(world, kingdom) {
+  const affordable = affordableMilitaryUnits(world, kingdom);
+  let total = kingdomArmyUnits(world, kingdom);
+  if (total <= affordable) return;
+  const fields = world.armies
+    .filter((a) => a.alive && a.kind === 'field' && a.kingdomId === kingdom.id)
+    .sort((a, b) => b.units.length - a.units.length);
+  for (const army of fields) {
+    if (army.battleId || army.state === 'fighting') continue;
+    while (total > affordable) {
+      if (!releaseUnitToCitizen(world, army)) break;
+      total--;
+    }
+    if (total <= affordable) break;
+  }
+  if (total <= affordable) return;
+  const garrisons = world.armies
+    .filter((a) => a.alive && a.kind === 'garrison' && a.kingdomId === kingdom.id)
+    .sort((a, b) => b.units.length - a.units.length);
+  for (const army of garrisons) {
+    if (army.battleId || army.state === 'fighting') continue;
+    while (total > affordable) {
+      if (!releaseUnitToCitizen(world, army)) break;
+      total--;
+    }
+    if (total <= affordable) break;
+  }
+}
+
 export function updateGarrisons(world) {
+  const pending = [];
   for (const city of world.cities) {
     if (!city.alive) continue;
     const k = world.getKingdom(city.kingdomId);
@@ -211,8 +284,64 @@ export function updateGarrisons(world) {
         if (p.role === 'soldier') p.role = 'citizen';
       }
     }
-    if (army.units.length < target) {
-      recruitCitizens(world, city, army, target - army.units.length, { excludeNotable: true });
+    pending.push({ city, k, army, target });
+  }
+
+  // 按国家收入约束守军总量：兵额不超过可负担军费预算（出征军先占预算，余下供守军）
+  const groups = new Map();
+  for (const item of pending) {
+    let g = groups.get(item.k.id);
+    if (!g) {
+      enforceMilitaryBudget(world, item.k);
+      const fieldUnits = world.armies
+        .filter((a) => a.alive && a.kind === 'field' && a.kingdomId === item.k.id)
+        .reduce((s, a) => s + paidUnitsOf(a), 0);
+      const affordable = affordableMilitaryUnits(world, item.k);
+      const atWar = isAtWar(world, item.k.id);
+      const garrisonBudget = atWar ? Math.floor(affordable * WARTIME_GARRISON_BUDGET_SHARE) : affordable;
+      g = {
+        affordable,
+        garrisonCap: Math.max(0, Math.min(affordable - fieldUnits, garrisonBudget)),
+        items: [],
+        total: 0,
+      };
+      groups.set(item.k.id, g);
+    }
+    g.items.push(item);
+    g.total += paidUnitsOf(item.army);
+  }
+  for (const g of groups.values()) {
+    // 超编裁剪：从兵额最多的守军开始释放普通士兵
+    let excess = g.total - g.garrisonCap;
+    if (excess > 0) {
+      const sorted = g.items.slice().sort((a, b) => b.army.units.length - a.army.units.length);
+      for (const item of sorted) {
+        if (excess <= 0) break;
+        while (excess > 0 && item.army.units.length > 0) {
+          const idx = item.army.units.findIndex((u) => !u.isLeader);
+          if (idx < 0) break;
+          const u = item.army.units.splice(idx, 1)[0];
+          const p = world.getPerson(u.pid);
+          if (p) {
+            p.armyId = null;
+            if (p.role === 'soldier') p.role = 'citizen';
+          }
+          excess--;
+          g.total--;
+        }
+      }
+    }
+    // 在剩余预算内补员至各城目标
+    let remainingCap = Math.max(0, g.garrisonCap - g.total);
+    if (remainingCap <= 0) continue;
+    for (const item of g.items) {
+      const need = item.target - item.army.units.length;
+      if (need <= 0) continue;
+      const want = Math.min(need, remainingCap);
+      if (want <= 0) break;
+      const added = recruitCitizens(world, item.city, item.army, want, { excludeNotable: true });
+      remainingCap -= added;
+      g.total += added;
     }
   }
 }
@@ -425,7 +554,8 @@ export function raiseFieldArmy(world, kingdom, opts = {}) {
   addUnitToArmy(world, army, leader, true);
   const targetSize = fieldArmyTargetSize(world, kingdom);
   const capByReinforce = reinforceHost && opts.maxInitialSize != null ? Math.max(0, Math.floor(opts.maxInitialSize)) : Infinity;
-  const initialSize = Math.min(targetSize, capByReinforce, 8 + stageIdxOf(kingdom) * 2 + (opts.initialCount || 0));
+  const capByOpt = opts.maxSize != null ? Math.max(0, Math.floor(opts.maxSize)) : Infinity;
+  const initialSize = Math.min(targetSize, capByReinforce, capByOpt, 8 + stageIdxOf(kingdom) * 2 + (opts.initialCount || 0));
   // 优先从将军所在城征发，其次其他城池
   const sortedCities = [home, ...cities.filter((c) => c.id !== home.id).sort((a, b) => (b.pop || 0) - (a.pop || 0))];
   for (const c of sortedCities) {
@@ -874,6 +1004,7 @@ export function updateArmyAI(world) {
     if (!k.alive) continue;
     if (k.ai.armyCooldown > 0) k.ai.armyCooldown = Math.max(0, k.ai.armyCooldown - 1);
     if (k.ai.reinforceCooldown > 0) k.ai.reinforceCooldown = Math.max(0, k.ai.reinforceCooldown - 1);
+    enforceMilitaryBudget(world, k);
     const wars = warsOf(world, k.id);
     if (!wars.length) continue;
     const fieldArmies = world.armies.filter((a) => a.alive && a.kind === 'field' && a.kingdomId === k.id);
@@ -899,8 +1030,9 @@ export function updateArmyAI(world) {
       }
       if (army.units.length === 0) removeArmy(world, army);
     }
-    // 补员：共享全国出征军总兵额，避免多支征军叠加超编
-    let remainingField = Math.max(0, fieldCap - fieldTotal);
+    // 补员：共享全国出征军总兵额，并受军费收入预算约束，避免多支征军叠加超编
+    let budgetLeft = Math.max(0, affordableMilitaryUnits(world, k) - kingdomArmyUnits(world, k));
+    let remainingField = Math.min(Math.max(0, fieldCap - fieldTotal), budgetLeft);
     for (const army of fieldArmies) {
       if (!army.alive) continue;
       if (remainingField <= 0) break;
@@ -919,6 +1051,7 @@ export function updateArmyAI(world) {
         added += recruitCitizens(world, c, army, want, { excludeNotable: true });
       }
       remainingField = Math.max(0, remainingField - added);
+      budgetLeft = Math.max(0, budgetLeft - added);
     }
 
     // 海外/海上部队补员：若另有闲置将军，派其领兵前往汇合（一支征军带兵前往，并入后取得兵源）
@@ -944,14 +1077,16 @@ export function updateArmyAI(world) {
     const activeField = world.armies.filter((a) => a.alive && a.kind === 'field' && a.kingdomId === k.id && a.state !== 'return' && a.objective !== 'return');
     if (activeField.length < maxFieldArmies(k) && (k.ai.armyCooldown || 0) <= 0 && (k.treasury || 0) >= 24) {
       const totalSoldiers = activeField.reduce((s, a) => s + a.units.length, 0);
-      if (totalSoldiers < fieldCap * 0.75) {
+      const remainingMil = Math.max(0, affordableMilitaryUnits(world, k) - kingdomArmyUnits(world, k));
+      if (totalSoldiers < fieldCap * 0.75 && remainingMil >= 8) {
         const hasManpower = k.cities.some((id) => {
           const c = world.getCity(id);
           return c && c.alive && (c.pop || 0) >= 65;
         });
-        if (hasManpower) raiseFieldArmy(world, k);
+        if (hasManpower) raiseFieldArmy(world, k, { maxSize: remainingMil });
       }
     }
+    enforceMilitaryBudget(world, k);
 
     // 回防：本国城市真正受到威胁时（敌已入界/兵临城下/正被围攻），令最近征军回援
     for (const cid of k.cities) {

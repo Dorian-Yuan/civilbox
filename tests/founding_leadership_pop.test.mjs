@@ -81,6 +81,7 @@ test('建城时机：无战事、立城满5年、人口>30 且城数未达上限
     c.foundedYear = w.year - 6;
     c.pop = Math.max(30, c.pop || 0);
   }
+  city.foundedYear = w.year - 6; // 确保母城已立城满 5 年
   const before = w.cities.filter((c) => c.alive).length;
   city.settleCooldown = 0;
   const res = tryColonize(w, city, computeGoodCitySites(w));

@@ -122,6 +122,38 @@ export function maxCitiesFor(kingdom, world = null) {
 }
 
 /** 城市月收入估算（不含贸易），供 UI/预算展示 */
+/**
+ * 城市金币上缴国库系数：
+ * 1) 按忠诚度：忠诚度 > 100 全额上缴（100%）；0~100 按忠诚度百分比上缴；< 0 不上缴；
+ * 2) 行政损耗：超过国家可掌控城数上限（maxCitiesFor，动态计算不硬编码）的“新城”，
+ *    仅对这些超额新城按每超 1 城 -10% 折算（最低保留 30% 税款），旧核心城市不受影响。
+ */
+export function cityTaxRemitFactor(world, kingdom, city) {
+  if (!city || !city.alive) return 0;
+  const rawLoyalty = Number.isFinite(city.loyalty) ? city.loyalty : 100;
+  let loyaltyFactor;
+  if (rawLoyalty < 0) loyaltyFactor = 0;
+  else if (rawLoyalty > 100) loyaltyFactor = 1;
+  else loyaltyFactor = rawLoyalty / 100;
+  let adminFactor = 1;
+  if (kingdom && Array.isArray(kingdom.cities)) {
+    const aliveCities = [];
+    for (const cid of kingdom.cities) {
+      const c = world.getCity(cid);
+      if (c && c.alive) aliveCities.push(c);
+    }
+    const cap = maxCitiesFor(kingdom, world);
+    if (aliveCities.length > cap) {
+      const idx = aliveCities.findIndex((c) => c.id === city.id);
+      if (idx >= cap) {
+        const overCount = aliveCities.length - cap;
+        adminFactor = Math.max(ADMIN_OVER_CITY_TAX_MIN_FACTOR, 1 - ADMIN_OVER_CITY_TAX_LOSS_PER_CITY * overCount);
+      }
+    }
+  }
+  return clamp(loyaltyFactor * adminFactor, 0, 1);
+}
+
 export function calcCityMonthly(world, city) {
   const kingdom = world.getKingdom(city.kingdomId);
   const eff = kingdomTechEffects(kingdom);
@@ -208,10 +240,15 @@ export function updateEconomy(world) {
     res.stone = clamp(res.stone + calc.stone.prod, 0, resCap * 1.5);
     res.iron = clamp(res.iron + calc.iron.prod, 0, resCap);
 
-    // 国库收入（贸易金币由 trade.js 直接计入，此处只计税收/集市）
+    // 国库收入：城市税收/集市金币 + 商路金币，先扣本城人口/建筑维护费，再按忠诚度与超额新城行政损耗折算后上缴国库
     const tradeGold = city.local?.tradeGoldLast || 0;
-    const goldIncome = calc.gold.income + tradeGold;
     if (city.local) city.local.tradeGoldLast = 0;
+    const grossGold = calc.gold.income + tradeGold;
+    const remitFactor = cityTaxRemitFactor(world, kingdom, city);
+    const taxedGold = grossGold * remitFactor;
+    const rawMaintenance = cityMaintenanceFee(city, grossGold);
+    const maintenance = Math.min(rawMaintenance, taxedGold * MAX_CITY_MAINTENANCE_SHARE);
+    const goldIncome = Math.max(0, taxedGold - maintenance);
     kingdom.treasury = Math.max(0, (kingdom.treasury || 0) + goldIncome);
 
     // 繁荣
@@ -255,7 +292,10 @@ export function updateEconomy(world) {
     city.foodShortage = shortage;
     city.production = {
       ...calc,
-      gold: { income: round2(goldIncome), trade: round2(tradeGold) },
+      gold: {
+        income: round2(grossGold), maintenance: round2(maintenance), taxed: round2(taxedGold),
+        remitted: round2(goldIncome), remitFactor: round2(remitFactor), trade: round2(tradeGold),
+      },
       foodCap,
     };
 
@@ -278,24 +318,99 @@ export function updateEconomy(world) {
   }
 }
 
-/** 每名士兵每月军费（1 金/月） */
+/** 每名士兵每月基础军费（1 金/月），按文明阶段 1/1/1.5/2 倍收取 */
 export const ARMY_UPKEEP_PER_SOLDIER = 1;
+export const ARMY_UPKEEP_STAGE_MULTIPLIERS = { tribe: 1, city: 1, kingdom: 1.5, empire: 2 };
 /** 国库空虚时每月逃兵比例（10% 非将领士兵） */
 export const BROKE_DESERT_RATE = 0.1;
+/** 基础人口/建筑维护费（已降低）：每城超过 80 人的部分每人 0.1 金，超出 60 建筑等级每级 0.03 金 */
+export const POP_UPKEEP_FREE = 80;
+export const POP_UPKEEP_PER_PERSON = 0.1;
+export const BUILDING_MAINTENANCE_FREE_LEVELS = 60;
+export const BUILDING_MAINTENANCE_PER_LEVEL = 0.03;
+/** 超额新城行政损耗：超过城限上限的新城每多 1 城税收 -10%，最低保留 30% */
+export const ADMIN_OVER_CITY_TAX_LOSS_PER_CITY = 0.1;
+export const ADMIN_OVER_CITY_TAX_MIN_FACTOR = 0.3;
+/** 收入挂钩维护费：城市月金币收入超过免征额后按档累进收取，保护低收入城市 */
+export const MAINTENANCE_EXEMPT_INCOME = 15;
+export const MAINTENANCE_BRACKETS = [
+  { upTo: 60, rate: 0.6 },
+  { upTo: 120, rate: 0.9 },
+  { upTo: null, rate: 0.99 },
+];
+export const MAX_CITY_MAINTENANCE_SHARE = 0.97;
+/** 国库管理费：超过免缴储备的部分按档累进收取，使国库随规模渐近增长（对数曲线） */
+export const TREASURY_FEE_FREE = 100;
+export const TREASURY_FEE_BRACKETS = [
+  { upTo: 1500, rate: 0.004 },
+  { upTo: 4000, rate: 0.012 },
+  { upTo: null, rate: 0.03 },
+];
+/** 军队军费预算占城市上缴国库收入的比例 */
+export const MILITARY_BUDGET_SHARE = 0.35;
+/** 战时守军最多占用的军费预算比例（其余预留给出征军，保证有财力出征/补员） */
+export const WARTIME_GARRISON_BUDGET_SHARE = 0.5;
+
+/** 城市月度维护费：低固定人口/建筑费 + 与金币收入挂钩的累进比例费，最高不超过城市收入的 97% */
+export function cityMaintenanceFee(city, grossGold = 0) {
+  if (!city || grossGold <= 0) return 0;
+  const pop = city.pop || 0;
+  const levelSum = (city.buildings || []).reduce((s, b) => s + (b.level || 1), 0);
+  let fee = Math.max(0, pop - POP_UPKEEP_FREE) * POP_UPKEEP_PER_PERSON
+    + Math.max(0, levelSum - BUILDING_MAINTENANCE_FREE_LEVELS) * BUILDING_MAINTENANCE_PER_LEVEL;
+  let remaining = Math.max(0, grossGold - MAINTENANCE_EXEMPT_INCOME);
+  let prev = MAINTENANCE_EXEMPT_INCOME;
+  for (const br of MAINTENANCE_BRACKETS) {
+    if (remaining <= 0) break;
+    const upper = br.upTo == null ? Infinity : br.upTo;
+    const width = Math.max(0, upper - prev);
+    const slice = Math.min(remaining, width);
+    if (slice > 0) {
+      fee += slice * br.rate;
+      remaining -= slice;
+    }
+    prev = upper;
+  }
+  return clamp(fee, 0, grossGold * MAX_CITY_MAINTENANCE_SHARE);
+}
+
+/** 国库管理费：对超过免缴储备的国库存量按档累进计费 */
+export function treasuryManagementFee(treasury) {
+  let remaining = Math.max(0, (treasury || 0) - TREASURY_FEE_FREE);
+  if (remaining <= 0) return 0;
+  let fee = 0;
+  let prev = TREASURY_FEE_FREE;
+  for (const br of TREASURY_FEE_BRACKETS) {
+    if (remaining <= 0) break;
+    const upper = br.upTo == null ? Infinity : br.upTo;
+    const slice = Math.min(remaining, Math.max(0, upper - prev));
+    if (slice > 0) {
+      fee += slice * br.rate;
+      remaining -= slice;
+    }
+    prev = upper;
+  }
+  return fee;
+}
 
 /** 王国层级的月度统计（国库军费、威望、稳定） */
 export function updateKingdomEconomy(world) {
   for (const k of world.kingdoms) {
     if (!k.alive) continue;
     const wfx = activeWonderEffects(world, k);
-    // 军费：每名士兵 1 金/月（奇观可提供军费减免）
+    // 军费：每名士兵 1 金/月 × 阶段倍率（部落1/城邦1/王国1.5/帝国2；奇观可提供军费减免）
+    const stageUpkeepMul = ARMY_UPKEEP_STAGE_MULTIPLIERS[k.stage] ?? 1;
     let upkeep = 0;
     for (const a of world.armies) {
       if (!a.alive || a.kingdomId !== k.id) continue;
-      upkeep += a.units.length * ARMY_UPKEEP_PER_SOLDIER;
+      // 将领/城主本身不计入普通士卒军费，仅按普通士兵人数收取
+      const soldiers = a.units.reduce((n, u) => n + (u.isLeader ? 0 : 1), 0);
+      upkeep += soldiers * ARMY_UPKEEP_PER_SOLDIER * stageUpkeepMul;
     }
     upkeep = Math.max(0, upkeep * (1 + (wfx.upkeepMul || 0)));
-    k.treasury = Math.max(0, (k.treasury || 0) - upkeep);
+    const afterUpkeep = Math.max(0, (k.treasury || 0) - upkeep);
+    const treasuryFee = treasuryManagementFee(afterUpkeep);
+    k.treasury = Math.max(0, afterUpkeep - treasuryFee);
     // 国库无钱（0 金）：军队按比例逃散（战斗中的部队延后到战后结算）
     if ((k.treasury || 0) <= 0) {
       for (const army of world.armies) {

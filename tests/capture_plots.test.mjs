@@ -262,6 +262,9 @@ test('叛乱密谋：起事条件参考原版（国龄>15年、非都城人心�
 
 test('叛乱密谋：城主需 500 影响力发起，谋划 24 个月（720 日）期满才举旗独立', () => {
   const { w, k, city, lord } = preparePlotWorld();
+  // 隔离变量：清空其余人物影响力并重置谋划冷却，避免国王宣战谋划占用冷却导致本测试偶发失败
+  for (const p of w.people) if (p.alive && p.id !== lord.id) p.influence = 0;
+  w.lastPlotDay = -1e9;
   // 影响力不足 500 时不发起密谋
   lord.influence = 100;
   updatePlots(w);

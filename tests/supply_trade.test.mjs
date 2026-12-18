@@ -108,6 +108,15 @@ test('补员限制：军队位于他国领土/海上时不能直接补员，回�
   declareWar(w, k.id, other.id, 'conquest', { silentLog: true, ignoreTruce: true });
   k.treasury = 200;
   k.ai.reinforceCooldown = 999; // 本测试只验证直接补员门槛
+  // 守军/征军规模受月度上缴收入约束：提供充足月收入，专测海外补员限制
+  for (const cid of k.cities) {
+    const c = w.getCity(cid);
+    if (c && c.alive) {
+      if (!c.production) c.production = {};
+      if (!c.production.gold) c.production.gold = {};
+      c.production.gold.remitted = 1000;
+    }
+  }
   const cap = w.getCity(k.capitalCityId);
   const enemyCap = w.getCity(other.capitalCityId);
   assert.ok(cap && enemyCap);
