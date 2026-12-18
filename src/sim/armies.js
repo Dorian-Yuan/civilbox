@@ -279,6 +279,72 @@ export function chooseGeneral(world, kingdom) {
   return pick ? pick.general : null;
 }
 
+/** 军队当前是否位于本国领土（所在格所属城市归本国所有） */
+export function armyOnOwnTerritory(world, army) {
+  if (!world || !army || !army.alive) return false;
+  const map = world.map;
+  const tx = clamp(Math.floor(army.x), 0, map.width - 1);
+  const ty = clamp(Math.floor(army.y), 0, map.height - 1);
+  const cid = map.owner[ty * map.width + tx];
+  if (cid === -1) return false;
+  const city = world.getCity(cid);
+  const k = world.getKingdom(army.kingdomId);
+  return !!(city && city.alive && k && k.alive && city.kingdomId === k.id);
+}
+
+/** 令增援军前往与目标友军汇合（目标可能移动/围城/在海上，由每日逻辑按需重新寻路） */
+export function assignArmyReinforce(world, army, host) {
+  if (!army || !army.alive || !host || !host.alive || army.id === host.id) return false;
+  const map = world.map;
+  const w = map.width;
+  const st = nearestWalkableTileToPos(world, army.x, army.y);
+  if (st < 0) return false;
+  const gx = clamp(Math.floor(host.x), 0, map.width - 1);
+  const gy = clamp(Math.floor(host.y), 0, map.height - 1);
+  const goal = gy * w + gx;
+  const k = world.getKingdom(army.kingdomId);
+  const allowSea = !!(k && (k.techs || []).includes('sailing'));
+  const res = findPath(map, st, goal, { allowSea, maxCost: allowSea ? 620 : 280, maxExpand: 16000 });
+  if (!res) return false;
+  army.path = res.path;
+  army.pathIdx = res.path.length > 1 ? 1 : 0;
+  army.objective = 'reinforce';
+  army.reinforceArmyId = host.id;
+  army.targetCityId = null;
+  army.state = 'marching';
+  army.siegeProgress = 0;
+  return true;
+}
+
+/** 两支同国出征军汇合：增援军全部并入主军（保留主军主将），增援军番号撤销 */
+export function mergeFieldArmies(world, host, guest) {
+  if (!host || !guest || host === guest) return false;
+  if (!host.alive || !guest.alive || host.kind !== 'field' || guest.kind !== 'field') return false;
+  if (host.kingdomId !== guest.kingdomId) return false;
+  const hostLeader = host.leaderId ? world.getPerson(host.leaderId) : null;
+  const hostLeaderAlive = !!(hostLeader && hostLeader.alive && host.units.some((u) => u.pid === hostLeader.id));
+  let assignedLeader = false;
+  for (const u of guest.units) {
+    const p = world.getPerson(u.pid);
+    if (!p || !p.alive) continue;
+    const makeLeader = !hostLeaderAlive && !assignedLeader && u.isLeader;
+    u.isLeader = !!makeLeader;
+    if (makeLeader) {
+      host.leaderId = p.id;
+      assignedLeader = true;
+    }
+    host.units.push(u);
+    p.armyId = host.id;
+  }
+  if (!hostLeaderAlive && !assignedLeader && guest.leaderId) {
+    const gl = world.getPerson(guest.leaderId);
+    if (gl && gl.alive) host.leaderId = gl.id;
+  }
+  guest.units = [];
+  removeArmy(world, guest);
+  return true;
+}
+
 function nearestWalkableTileToPos(world, x, y) {
   const map = world.map;
   const w = map.width;
@@ -306,6 +372,11 @@ export function raiseFieldArmy(world, kingdom, opts = {}) {
   if (!kingdom || !kingdom.alive) return null;
   const cities = kingdom.cities.map((id) => world.getCity(id)).filter((c) => c && c.alive);
   if (!cities.length) return null;
+  let reinforceHost = null;
+  if (opts.objective === 'reinforce' && opts.reinforceArmyId != null) {
+    reinforceHost = world.getArmy(opts.reinforceArmyId);
+    if (!reinforceHost || !reinforceHost.alive || reinforceHost.kind !== 'field' || reinforceHost.kingdomId !== kingdom.id) return null;
+  }
   // 每次出征必须由在任将军统领；该将军从本城随军出征，不再留在城中
   const pick = chooseFieldGeneral(world, kingdom);
   if (!pick) return null;
@@ -320,11 +391,13 @@ export function raiseFieldArmy(world, kingdom, opts = {}) {
     x: (home.center % map.width) + 0.5,
     y: Math.floor(home.center / map.width) + 0.5,
     state: 'idle',
-    objective: 'attack',
+    objective: reinforceHost ? 'reinforce' : 'attack',
   });
+  if (reinforceHost) army.reinforceArmyId = reinforceHost.id;
   addUnitToArmy(world, army, leader, true);
   const targetSize = fieldArmyTargetSize(world, kingdom);
-  const initialSize = Math.min(targetSize, 8 + stageIdxOf(kingdom) * 2 + (opts.initialCount || 0));
+  const capByReinforce = reinforceHost && opts.maxInitialSize != null ? Math.max(0, Math.floor(opts.maxInitialSize)) : Infinity;
+  const initialSize = Math.min(targetSize, capByReinforce, 8 + stageIdxOf(kingdom) * 2 + (opts.initialCount || 0));
   // 优先从将军所在城征发，其次其他城池
   const sortedCities = [home, ...cities.filter((c) => c.id !== home.id).sort((a, b) => (b.pop || 0) - (a.pop || 0))];
   for (const c of sortedCities) {
@@ -338,15 +411,25 @@ export function raiseFieldArmy(world, kingdom, opts = {}) {
     disbandArmy(world, army);
     return null;
   }
-  kingdom.ai.armyCooldown = 5;
+  if (reinforceHost) {
+    kingdom.ai.reinforceCooldown = 4;
+  } else {
+    kingdom.ai.armyCooldown = 5;
+  }
   army.supply = 55;
   logEvent(world, {
     type: 'war',
-    title: '点将出征',
-    text: `${kingdom.name}以${leader.name}将军为将，自${home.name}征发${army.units.length}人出征。`,
+    title: reinforceHost ? '领兵增援' : '点将出征',
+    text: reinforceHost
+      ? `${kingdom.name}以${leader.name}将军为将，自${home.name}征发${army.units.length}人驰援前线，往汇${world.getPerson(reinforceHost.leaderId)?.name || '友军'}之师。`
+      : `${kingdom.name}以${leader.name}将军为将，自${home.name}征发${army.units.length}人出征。`,
     refs: { kingdomId: kingdom.id, personId: leader.id, cityId: home.id },
     importance: 1,
   });
+  if (reinforceHost) {
+    assignArmyReinforce(world, army, reinforceHost);
+    return army;
+  }
   const tgt = pickWarTarget(world, kingdom);
   if (tgt) assignArmyTarget(world, army, tgt.city.id);
   return army;
@@ -485,7 +568,7 @@ function onArmyArrived(world, army) {
     }
     return;
   }
-  if (army.objective === 'defend') {
+  if (army.objective === 'defend' || army.objective === 'reinforce') {
     army.state = 'idle';
     return;
   }
@@ -651,6 +734,29 @@ export function stepArmiesDaily(world) {
     if (army.state === 'marching') moveArmy(world, army, 1);
   }
   cleanupStaleSieges(world);
+  // 增援汇合：领兵增援的将军抵达友军附近后合兵；目标移动时定期重新寻路
+  for (const army of world.armies.slice()) {
+    if (!army.alive || army.kind !== 'field' || army.objective !== 'reinforce') continue;
+    const host = army.reinforceArmyId ? world.getArmy(army.reinforceArmyId) : null;
+    if (!host || !host.alive || host.kind !== 'field' || host.kingdomId !== army.kingdomId) {
+      army.objective = 'attack';
+      army.reinforceArmyId = null;
+      army.state = 'idle';
+      army.path = [];
+      army.pathIdx = 0;
+      continue;
+    }
+    if (!army.battleId && !host.battleId && Math.hypot(host.x - army.x, host.y - army.y) <= 2.2) {
+      mergeFieldArmies(world, host, army);
+      continue;
+    }
+    if (army.battleId) continue;
+    army._reinforceRepath = (army._reinforceRepath ?? 0) - 1;
+    if (army._reinforceRepath <= 0 || !army.path || army.pathIdx >= army.path.length || army.state !== 'marching') {
+      army._reinforceRepath = 6;
+      assignArmyReinforce(world, army, host);
+    }
+  }
   for (const army of world.armies.slice()) {
     if (!army.alive || army.kind !== 'field' || army.battleId) continue;
     if (army.state === 'routing') continue;
@@ -683,6 +789,7 @@ export function updateArmyAI(world) {
   for (const k of world.kingdoms) {
     if (!k.alive) continue;
     if (k.ai.armyCooldown > 0) k.ai.armyCooldown = Math.max(0, k.ai.armyCooldown - 1);
+    if (k.ai.reinforceCooldown > 0) k.ai.reinforceCooldown = Math.max(0, k.ai.reinforceCooldown - 1);
     const wars = warsOf(world, k.id);
     if (!wars.length) continue;
     const fieldArmies = world.armies.filter((a) => a.alive && a.kind === 'field' && a.kingdomId === k.id);
@@ -714,6 +821,8 @@ export function updateArmyAI(world) {
       if (!army.alive) continue;
       if (remainingField <= 0) break;
       if (army.battleId || army.state === 'fighting' || army.state === 'sieging') continue;
+      // 海外/海上/非本国领土上的部队不能凭空直接补员，只能回本国土地或等待增援军汇合
+      if (!armyOnOwnTerritory(world, army)) continue;
       if (army.units.length >= targetSize) continue;
       if ((k.treasury || 0) < 8) break;
       const need = Math.min(8, targetSize - army.units.length, remainingField);
@@ -726,6 +835,25 @@ export function updateArmyAI(world) {
         added += recruitCitizens(world, c, army, want, { excludeNotable: true });
       }
       remainingField = Math.max(0, remainingField - added);
+    }
+
+    // 海外/海上部队补员：若另有闲置将军，派其领兵前往汇合（一支征军带兵前往，并入后取得兵源）
+    if ((k.ai.reinforceCooldown || 0) <= 0 && remainingField >= 8 && (k.treasury || 0) >= 24) {
+      const hasConvoy = world.armies.some((a) => a.alive && a.kind === 'field' && a.kingdomId === k.id && a.objective === 'reinforce');
+      if (!hasConvoy) {
+        const abroadNeed = fieldArmies
+          .filter((a) => a.alive && a.objective !== 'reinforce' && a.objective !== 'return'
+            && a.state !== 'routing' && a.units.length < targetSize && !armyOnOwnTerritory(world, a))
+          .sort((a, b) => (a.units.length - b.units.length) || (a.id - b.id));
+        const host = abroadNeed[0];
+        if (host) {
+          const convoy = raiseFieldArmy(world, k, { objective: 'reinforce', reinforceArmyId: host.id, maxInitialSize: remainingField });
+          if (convoy) {
+            remainingField = Math.max(0, remainingField - convoy.units.length);
+            k.ai.reinforceCooldown = 4;
+          }
+        }
+      }
     }
 
     // 成军
@@ -759,6 +887,7 @@ export function updateArmyAI(world) {
       for (const a of fieldArmies) {
         if (!a.alive || a.battleId) continue;
         if (a.state === 'sieging') continue;
+        if (a.objective === 'reinforce') continue;
         const d = Math.hypot(a.x - cx, a.y - cy);
         if (d < bd) { bd = d; best = a; }
       }
@@ -770,6 +899,7 @@ export function updateArmyAI(world) {
     // 选目标
     for (const army of fieldArmies) {
       if (!army.alive || army.battleId) continue;
+      if (army.objective === 'reinforce') continue;
       if (army.state === 'fighting' || army.state === 'sieging') continue;
       if (army.state === 'marching' && army.targetCityId) continue;
       if (army.state === 'idle' && army.objective === 'defend' && army.targetCityId) {
