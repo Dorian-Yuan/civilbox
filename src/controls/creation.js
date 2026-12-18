@@ -107,7 +107,7 @@ export function settleBand(world, band, opts = {}) {
     removeBand(world, band);
     return null;
   }
-  // 原版式择地：同岛最近的「完整平地 8×8 格、无丘陵、岛屿>=300 格、远离既有城址」的可建城格
+  // 原版式择地：同岛最近的「完整平地 4×4 格、无丘陵、岛屿>=100 格、远离既有城址」的可建城格
   const siteInfo = findCitySiteForInitialBand(world, band.center);
   const site = siteInfo ? siteInfo.center : -1;
   if (site < 0) {
