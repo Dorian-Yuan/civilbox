@@ -2,6 +2,7 @@
 // 分裂/独立时，新国家会回退一部分最先进科技并独立攀升，旧国科技不变但会因人口/经济流失而变慢
 import { TECHS, TECH_BY_ID, isTechAvailable, techsUnlockedEffects } from '../data/techs.js';
 import { cityBuildingEffects, cityHousingTotal } from './economy.js';
+import { activeWonderEffects } from './wonders.js';
 import { addPersonPrestige } from './prestige.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
@@ -13,6 +14,7 @@ export const RESEARCH_SPEED_MULTIPLIER = 3;
 
 export function techPointsForKingdom(world, k) {
   const eff = techsUnlockedEffects(k.techs || []);
+  const wfx = activeWonderEffects(world, k);
   const ruler = k.rulerId ? world.getPerson(k.rulerId) : null;
   let pop = 0;
   let prosWeighted = 0;
@@ -39,7 +41,7 @@ export function techPointsForKingdom(world, k) {
   // 人口因子：按总人口平方根增长；学堂/神庙提供额外研究点
   let base = 0.35 + Math.sqrt(Math.max(1, pop)) * 0.055 + Math.min(1.5, schoolFx * 0.006);
   base *= prosperityFactor * econFactor;
-  let mul = 1 + (eff.researchMul || 0);
+  let mul = 1 + (eff.researchMul || 0) + (wfx.researchMul || 0);
   mul *= 0.9 + (ruler ? ruler.attr.zhi / 260 : 0.12);
   mul *= world.raceLaws?.research ?? 1;
   return base * mul * RESEARCH_SPEED_MULTIPLIER;

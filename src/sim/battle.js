@@ -5,6 +5,7 @@ import { techsUnlockedEffects } from '../data/techs.js';
 import { formationOffsets, placeOffsets, FORMATIONS } from './formation.js';
 import { killPerson } from './lifecycle.js';
 import { addPersonPrestige } from './prestige.js';
+import { activeWonderEffects } from './wonders.js';
 import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
 import { TILE } from '../core/constants.js';
@@ -15,6 +16,7 @@ function sideMeta(world, army) {
   const home = world.getCity(army.homeCityId);
   const quality = home?.local?.armyQuality || 0;
   const smith = home?.local?.armyAtk || 0;
+  const wonderArmyMul = activeWonderEffects(world, k).armyPowerMul || 0;
   const leaderP = army.leaderId ? world.getPerson(army.leaderId) : null;
   return {
     armyId: army.id,
@@ -27,7 +29,7 @@ function sideMeta(world, army) {
     leaderZhi: leaderP?.attr.zhi || 40,
     formation: army.formation || 'block',
     kind: army.kind || 'field',
-    eff, quality, smith,
+    eff, quality, smith, wonderArmyMul,
     supply: army.supply ?? 60,
   };
 }
@@ -42,8 +44,8 @@ function buildBattleUnits(world, army, sideIndex, centerX, centerY, angle, meta,
     if (!p || !p.alive) continue;
     const base = baseBattleStats(world, p);
     const isLeader = !!au.isLeader || meta.leaderPid === p.id;
-    const atk = base.atk * (1 + (meta.eff.armyAtkMul || 0) + meta.quality + meta.smith) * (isLeader ? 1.15 : 1);
-    const def = base.def * (1 + (meta.eff.armyDefMul || 0) + meta.quality * 0.5) * (isLeader ? 1.1 : 1);
+    const atk = base.atk * (1 + (meta.eff.armyAtkMul || 0) + meta.quality + meta.smith + (meta.wonderArmyMul || 0)) * (isLeader ? 1.15 : 1);
+    const def = base.def * (1 + (meta.eff.armyDefMul || 0) + meta.quality * 0.5 + (meta.wonderArmyMul || 0)) * (isLeader ? 1.1 : 1);
     const maxHp = Math.round(base.maxHp * 0.62 * (isLeader ? 1.3 : 1));
     const startMorale = Math.max(35, (FORMATIONS[army.formation || 'block']?.morale ?? 95) - (meta.supply <= 0 ? 22 : 0));
     const chargeBase = { block: 0.2, line: 0.16, column: 0.08, wedge: 0.34, circle: 0.05 }[army.formation || 'block'] ?? 0.12;

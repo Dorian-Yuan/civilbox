@@ -13,6 +13,7 @@ import { updateArmyAI, stepArmiesDaily } from './armies.js';
 import { updateBattles } from './battle.js';
 import { updateWars } from './war.js';
 import { updateKingdomAI } from './kingdom_ai.js';
+import { updateWonders } from './wonders.js';
 import { checkStageEvolution } from './stages.js';
 import { refreshEra, finalizeReign } from './succession.js';
 import { updatePersonPrestige } from './prestige.js';
@@ -60,6 +61,7 @@ export function runMonthly(world) {
   for (const city of world.cities.slice()) {
     if (city.alive) updateCityConstruction(world, city);
   }
+  updateWonders(world);
   updateCityTerritory(world);
   updateWartimeBorderPush(world);
   updateCityLoyalty(world);

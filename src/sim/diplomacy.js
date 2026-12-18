@@ -13,6 +13,7 @@ import {
   WAR_TRUCE_YEARS, yearsSinceWarEnded,
 } from './war.js';
 import { setTradeAgreement, hasTradeAgreement } from './trade.js';
+import { canSupplyReachEnemyNearestCity } from './supply.js';
 import { logEvent } from './events.js';
 import {
   PLAN_PLOT_MONTHS, PLAN_PLOT_DAYS, plotPower, registerPlot, personHasActivePlot,
@@ -101,6 +102,7 @@ export function canLaunchNewWarPlot(world, k, opts = {}) {
  * - 目标须有城有都、getAge() >= 5（已过年数 >= 4，建国当年算 1 岁）；
  * - 己方兵力（在盟则计全盟兵力）>= 目标兵力（在盟则计目标全盟兵力）；
  * - 首都可达：同陆块，或发起国已掌握造船术（sailing）可跨海（不采用原版海洋 2500 格阈值）；
+ * - 新增补给条件：发起国军队携带补给能够维持抵达对方最近的城市（canSupplyReachEnemyNearestCity）；
  * - getYearsSince(relation.timestamp_last_war_ended) >= 5（默认时间戳 0，故开世 5 年内不选敌）
  *   且 !isOpinionTowardsKingdomGood（关系 / 交战判定）；
  * - 在全部符合条件的目标中择取距首都最近者。
@@ -126,6 +128,8 @@ export function getWarTarget(world, k) {
     if (myArmy < itemArmy) continue;
 
     if (!areReachableByCity(world, myCap.center, itemCap.center, k)) continue;
+    // 新增宣战条件：补给必须能够维持军队到达对方最近的城市
+    if (!canSupplyReachEnemyNearestCity(world, k, item)) continue;
     // 原版：getYearsSince(timestamp_last_war_ended) < minimum_years_between_wars 则跳过
     if (yearsSinceWarEnded(world, k.id, item.id) < WAR_TRUCE_YEARS) continue;
     if (hasTruce(world, k.id, item.id)) continue;

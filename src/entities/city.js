@@ -323,6 +323,8 @@ export function findBuildingTile(world, city, type) {
   }
 
   const minSpace = type === 'watchtower' ? 3.2 : (type === 'farm' || type === 'lumber' || type === 'quarry' || type === 'mine') ? 2.5 : 2.1;
+  const cityHasRoads = (city.tiles || []).some((t) => (map.road?.[t] || 0) > 0);
+  const isOuterType = type === 'farm' || type === 'lumber' || type === 'quarry' || type === 'mine' || type === 'watchtower' || type === 'walls';
 
   const evalTile = (cand) => {
     let nearestAny = 99;
@@ -336,8 +338,10 @@ export function findBuildingTile(world, city, type) {
       if (bd <= 2.3) closeCount++;
     }
     let isBorder = false;
+    let roadNeighbors = 0;
     forNeighbors4(map, cand.i, (nj) => {
       if (map.owner[nj] !== city.id) isBorder = true;
+      if ((map.road?.[nj] || 0) > 0) roadNeighbors++;
     });
     const rel = cand.d / Math.max(3, maxDist);
     let score = tileNoise(cand.i) * 5.2;
@@ -347,6 +351,10 @@ export function findBuildingTile(world, city, type) {
     else if (nearestAny < minSpace) score -= 7.5;
     else score += 5.5;
     score -= closeCount * 3.2;
+    // 尽量沿既有道路选址：紧邻已有路网可少修甚至不修新路（外围农业/城防设施加成较低）
+    if (cityHasRoads && roadNeighbors > 0) {
+      score += (isOuterType ? 2.2 : 4.2) + Math.min(2, roadNeighbors - 1) * 1.2;
+    }
 
     if (type === 'house') {
       // 民居铺展全城（中内环至外环均宜居），避免贴死城心又保持与既有街区可连通
@@ -476,6 +484,12 @@ function coastTile(map, i) {
 /** 城市易主（移交/占领/独立） */
 export function transferCity(world, city, newKingdom, opts = {}) {
   if (!city || !city.alive || !newKingdom) return;
+  // 在建奇观随城易主而中止，释放预留地块
+  if (city.wonderProject) {
+    const wp = city.wonderProject;
+    if (wp.tile != null && world.map?.building && world.map.building[wp.tile] === -2) world.map.building[wp.tile] = -1;
+    city.wonderProject = null;
+  }
   const old = world.getKingdom(city.kingdomId);
   if (old && old.id !== newKingdom.id) {
     const k = old.cities.indexOf(city.id);

@@ -10,6 +10,12 @@ import { logEvent } from './events.js';
 import { clamp } from '../core/util.js';
 import { TILE } from '../core/constants.js';
 import { isWalkableAt } from '../world/map_ops.js';
+import { areAlliedKingdoms } from '../entities/kingdom.js';
+import {
+  OWN_SUPPLY_PER_DAY, ALLY_SUPPLY_PER_DAY, SEA_SUPPLY_PER_DAY, FOREIGN_SUPPLY_PER_DAY,
+  MAX_SUPPLY, FIELD_START_SUPPLY,
+} from './supply.js';
+import { activeWonderEffects } from './wonders.js';
 
 const FIELD_STAGE_MAX = { tribe: 1, city: 1, kingdom: 2, empire: 3 };
 
@@ -53,14 +59,15 @@ export function addUnitToArmy(world, army, person, isLeader = false) {
   if (!person || !person.alive || person.armyId) return null;
   const k = world.getKingdom(army.kingdomId);
   const eff = techsUnlockedEffects(k?.techs || []);
+  const wonderArmyMul = activeWonderEffects(world, k).armyPowerMul || 0;
   const base = baseBattleStats(world, person);
   const unit = {
     pid: person.id,
     isLeader,
     hp: Math.round(base.maxHp * (isLeader ? 1.3 : 1)),
     maxHp: Math.round(base.maxHp * (isLeader ? 1.3 : 1)),
-    atk: base.atk * (1 + (eff.armyAtkMul || 0)),
-    def: base.def * (1 + (eff.armyDefMul || 0)),
+    atk: base.atk * (1 + (eff.armyAtkMul || 0) + wonderArmyMul),
+    def: base.def * (1 + (eff.armyDefMul || 0) + wonderArmyMul),
     morale: 100,
   };
   person.armyId = army.id;
@@ -161,6 +168,13 @@ function recruitListFromCity(world, city, opts = {}) {
 }
 
 export function recruitCitizens(world, city, army, count, opts = {}) {
+  if (!city || !army) return 0;
+  const armyK = world.getKingdom(army.kingdomId);
+  if (!armyK) return 0;
+  // 只能在 own 城市征兵：同盟国境内仅可补给，无法征兵
+  if (city.kingdomId !== armyK.id) return 0;
+  // 国库无钱（0 金）：无法征兵（守军/出征军/补员一视同仁）
+  if ((armyK.treasury || 0) <= 0) return 0;
   const list = recruitListFromCity(world, city, opts);
   let added = 0;
   for (const p of list) {
@@ -292,6 +306,19 @@ export function armyOnOwnTerritory(world, army) {
   return !!(city && city.alive && k && k.alive && city.kingdomId === k.id);
 }
 
+/** 军队当前是否位于同盟国领土（所在格所属城市归同盟国所有） */
+export function armyOnAlliedTerritory(world, army) {
+  if (!world || !army || !army.alive) return false;
+  const map = world.map;
+  const tx = clamp(Math.floor(army.x), 0, map.width - 1);
+  const ty = clamp(Math.floor(army.y), 0, map.height - 1);
+  const cid = map.owner[ty * map.width + tx];
+  if (cid === -1) return false;
+  const city = world.getCity(cid);
+  if (!city || !city.alive) return false;
+  return areAlliedKingdoms(world, army.kingdomId, city.kingdomId);
+}
+
 /** 令增援军前往与目标友军汇合（目标可能移动/围城/在海上，由每日逻辑按需重新寻路） */
 export function assignArmyReinforce(world, army, host) {
   if (!army || !army.alive || !host || !host.alive || army.id === host.id) return false;
@@ -370,6 +397,7 @@ function nearestWalkableTileToPos(world, x, y) {
 
 export function raiseFieldArmy(world, kingdom, opts = {}) {
   if (!kingdom || !kingdom.alive) return null;
+  if ((kingdom.treasury || 0) <= 0) return null; // 国库无钱无法征兵出征
   const cities = kingdom.cities.map((id) => world.getCity(id)).filter((c) => c && c.alive);
   if (!cities.length) return null;
   let reinforceHost = null;
@@ -416,7 +444,7 @@ export function raiseFieldArmy(world, kingdom, opts = {}) {
   } else {
     kingdom.ai.armyCooldown = 5;
   }
-  army.supply = 55;
+  army.supply = FIELD_START_SUPPLY;
   logEvent(world, {
     type: 'war',
     title: reinforceHost ? '领兵增援' : '点将出征',
@@ -483,6 +511,8 @@ export function assignArmyTarget(world, army, targetCityId, opts = {}) {
   if (!target || !target.alive) return false;
   const k = world.getKingdom(army.kingdomId);
   if (!k) return false;
+  // 国库空虚：军队只能守城，不允许下达进攻性进军命令
+  if (!opts.defend && (k.treasury || 0) <= 0) return false;
   const map = world.map;
   const st = nearestWalkableTileToPos(world, army.x, army.y);
   if (st < 0) return false;
@@ -588,21 +618,48 @@ function armyNear(world, army, x, y, r) {
   return Math.hypot(army.x - x, army.y - y) <= r;
 }
 
+/** 军队是否在本国城市附近/本国领土上（用于国库空虚时只守城判定） */
+function armyDefendingHome(world, k, army) {
+  if (!k || !army) return false;
+  const map = world.map;
+  const tx = clamp(Math.floor(army.x), 0, map.width - 1);
+  const ty = clamp(Math.floor(army.y), 0, map.height - 1);
+  const cid = map.owner[ty * map.width + tx];
+  if (cid !== -1) {
+    const oc = world.getCity(cid);
+    if (oc && oc.alive && oc.kingdomId === k.id) return true;
+  }
+  for (const cityId of k.cities || []) {
+    const c = world.getCity(cityId);
+    if (!c || !c.alive) continue;
+    if (Math.hypot((c.center % map.width) + 0.5 - army.x, Math.floor(c.center / map.width) + 0.5 - army.y) <= 7) return true;
+  }
+  return false;
+}
+
 function engageNearby(world, army) {
   if (!army.alive || economyGuard(army)) return false;
   if (!isAtWar(world, army.kingdomId)) return false;
   const enemies = warEnemyKingdoms(world, army.kingdomId);
   if (!enemies.size) return false;
+  const ownK = world.getKingdom(army.kingdomId);
+  const broke = !ownK || (ownK.treasury || 0) <= 0;
+  // 国库空虚：只能守城；仅在靠近本国城市时迎击来犯敌军
+  const canFight = !broke || armyDefendingHome(world, ownK, army);
   // 1) 敌方征军
-  for (const other of world.armies) {
-    if (!other.alive || other.kind !== 'field' || other.state === 'fighting' || other.state === 'routing') continue;
-    if (other.battleId) continue;
-    if (!enemies.has(other.kingdomId)) continue;
-    if (Math.hypot(other.x - army.x, other.y - army.y) <= 3.4) {
-      const b = startBattle(world, army, other, { cityId: null });
-      if (b) return true;
+  if (canFight) {
+    for (const other of world.armies) {
+      if (!other.alive || other.kind !== 'field' || other.state === 'fighting' || other.state === 'routing') continue;
+      if (other.battleId) continue;
+      if (!enemies.has(other.kingdomId)) continue;
+      if (Math.hypot(other.x - army.x, other.y - army.y) <= 3.4) {
+        const b = startBattle(world, army, other, { cityId: null });
+        if (b) return true;
+      }
     }
   }
+  // 国库空虚时不得主动进攻/围困敌方城市
+  if (broke) return false;
   // 2) 敌方城市（守军或围城）
   const map = world.map;
   for (const eid of enemies) {
@@ -679,7 +736,24 @@ export function stepArmiesDaily(world) {
     if (warsOf(world, army.kingdomId).length > 0) continue;
     disbandArmy(world, army);
   }
-  // 补给：在本国城池或本国领土上恢复补给；深入敌境逐日消耗；渡海同样消耗但仅陆地的一半速度；断粮会逃散减员
+  // 国库空虚：军队无力进攻，只能守城（取消围城/进攻行军并回守本城）
+  for (const army of world.armies.slice()) {
+    if (!army.alive || army.kind !== 'field' || army.battleId) continue;
+    if (army.state === 'fighting' || army.state === 'routing') continue;
+    if (army.objective === 'reinforce' || army.objective === 'return' || army.objective === 'defend') continue;
+    const k = world.getKingdom(army.kingdomId);
+    if (!k || (k.treasury || 0) > 0) continue;
+    army.state = 'idle';
+    army.path = [];
+    army.pathIdx = 0;
+    army.targetCityId = null;
+    army.siegeProgress = 0;
+    army.objective = 'defend';
+    const homeId = army.homeCityId || k.capitalCityId || (k.cities && k.cities[0]);
+    if (homeId != null) assignArmyTarget(world, army, homeId, { defend: true });
+  }
+  // 补给：在本国城池或本国领土上恢复补给；在同盟国境内按本国土地的一半恢复；深入敌境逐日消耗；
+  // 渡海同样消耗但仅陆地的一半速度；国虚无钱无法补给；断粮会逃散减员
   for (const army of world.armies.slice()) {
     if (!army.alive || army.kind !== 'field' || army.battleId) continue;
     const w = world;
@@ -689,24 +763,34 @@ export function stepArmiesDaily(world) {
     const owner = map.owner[ty * map.width + tx];
     const k = w.getKingdom(army.kingdomId);
     const onSea = map.main[ty * map.width + tx] <= TILE.SHALLOW_WATER;
-    let supplied = false;
+    const canResupply = !!k && (k.treasury || 0) > 0;
+    let supplyZone = null; // 'own' 本国土地 | 'ally' 同盟国土地（半额补给）
     if (!onSea) {
-      if (owner !== -1 && w.getCity(owner)?.kingdomId === army.kingdomId) supplied = true;
-      if (!supplied && k) {
+      if (owner !== -1) {
+        const ownerCity = w.getCity(owner);
+        const ownerKid = ownerCity && ownerCity.alive ? ownerCity.kingdomId : null;
+        if (ownerKid === army.kingdomId) supplyZone = 'own';
+        else if (ownerKid != null && areAlliedKingdoms(w, army.kingdomId, ownerKid)) supplyZone = 'ally';
+      }
+      if (!supplyZone && k) {
         for (const cid of k.cities) {
           const c = w.getCity(cid);
           if (!c || !c.alive) continue;
-          if (Math.hypot((c.center % map.width) + 0.5 - army.x, Math.floor(c.center / map.width) + 0.5 - army.y) <= 5.5) { supplied = true; break; }
+          if (Math.hypot((c.center % map.width) + 0.5 - army.x, Math.floor(c.center / map.width) + 0.5 - army.y) <= 5.5) { supplyZone = 'own'; break; }
         }
       }
     }
     if (onSea) {
       // 渡海也要消耗补给，仅为陆地行军消耗速度的一半（海上不恢复补给）
-      army.supply = Math.max(0, (army.supply ?? 40) - 0.5);
-    } else if (supplied) {
-      army.supply = Math.min(army.maxSupply ?? 60, (army.supply ?? 40) + 2.2);
+      army.supply = Math.max(0, (army.supply ?? 40) + SEA_SUPPLY_PER_DAY);
+    } else if (supplyZone === 'own') {
+      // 国库空虚：无法补给（不恢复；留在本国土地不额外消耗）
+      if (canResupply) army.supply = Math.min(army.maxSupply ?? MAX_SUPPLY, (army.supply ?? 40) + OWN_SUPPLY_PER_DAY);
+    } else if (supplyZone === 'ally') {
+      // 同盟国境内：仅能获得本国土地上一半的补给
+      if (canResupply) army.supply = Math.min(army.maxSupply ?? MAX_SUPPLY, (army.supply ?? 40) + ALLY_SUPPLY_PER_DAY);
     } else {
-      army.supply = Math.max(0, (army.supply ?? 40) - 1);
+      army.supply = Math.max(0, (army.supply ?? 40) + FOREIGN_SUPPLY_PER_DAY);
     }
     if (army.supply <= 0 && army.units.length > 1) {
       army.hungerAccum = (army.hungerAccum || 0) + 1;
@@ -900,6 +984,7 @@ export function updateArmyAI(world) {
     for (const army of fieldArmies) {
       if (!army.alive || army.battleId) continue;
       if (army.objective === 'reinforce') continue;
+      if ((k.treasury || 0) <= 0) continue; // 国库空虚只能守城，不再主动选敌进攻
       if (army.state === 'fighting' || army.state === 'sieging') continue;
       if (army.state === 'marching' && army.targetCityId) continue;
       if (army.state === 'idle' && army.objective === 'defend' && army.targetCityId) {

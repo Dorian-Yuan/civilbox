@@ -2,12 +2,15 @@
 import { genWarName } from '../data/naming.js';
 import { logEvent } from './events.js';
 import { pairKey, clamp } from '../core/util.js';
-import { getAllianceOf, leaveAlliance } from '../entities/kingdom.js';
+import { getAllianceOf, leaveAlliance, createKingdom } from '../entities/kingdom.js';
 import { transferCity, citiesOfKingdom } from '../entities/city.js';
-import { checkKingdomAlive } from './succession.js';
+import { checkKingdomAlive, installRuler, shiftPersonToCity } from './succession.js';
+import { killPerson } from './lifecycle.js';
+import { splitInheritTechs } from './research.js';
 import { disbandArmy, disengageBattle } from './battle.js';
 import { addPersonPrestige } from './prestige.js';
 import { cancelBuildProject } from './building_ai.js';
+import { forNeighbors4 } from '../world/map_ops.js';
 
 // 原版 WorldBox SimGlobalAsset / PlotsLibrary & GodBox PeaceLandCession 常量
 export const WAR_STOP_MIN_AGE_YEARS = 10; // SimGlobals.m.minimum_age_before_war_stop
@@ -17,6 +20,120 @@ export const WAR_MIN_WARRIORS = 10; // SimGlobals.m.diplomacy_years_war_min_warr
 export const WAR_MIN_TARGET_AGE_YEARS = 5; // SimGlobals.m.minimum_kingdom_age_for_attack
 export const NEW_WAR_PLOT_COST = 800; // PlotsLibrary.new_war.cost
 export const DEFAULT_PEACE_LAND_CESSION_CHANCE = 0.25; // GodBox 和谈割地默认 25%
+/** 求和赔款：败者交出 30% 国库给胜者 */
+export const PEACE_INDEMNITY_RATE = 0.3;
+/** 国君失都：20% 几率战死；影响力降至原本的 10% */
+export const CAPITAL_LOSS_KING_DEATH_CHANCE = 0.2;
+export const CAPITAL_LOSS_INFLUENCE_MULTIPLIER = 0.1;
+/** 失都独立判定：忠诚度低于此值的非邻都/无商路城市按 (100 - 忠诚度)% 概率独立 */
+export const CAPITAL_INDEPENDENCE_LOYALTY_CAP = 100;
+/** 失都后的影响力分裂概率：0~1000 影响力对应 35%~5%，与低忠/负忠独立判定叠加 */
+export const CAPITAL_SPLIT_MAX_CHANCE = 0.35;
+export const CAPITAL_SPLIT_MIN_CHANCE = 0.05;
+export const CAPITAL_SPLIT_INFLUENCE_SOFT_CAP = 1000;
+
+/** 失都分裂概率：国君（失都后）影响力越低，额外触发分裂的概率越高（0~1000 映射 35%→5%） */
+export function capitalSplitChance(kingInfluence) {
+  const inf = clamp(Number(kingInfluence) || 0, 0, CAPITAL_SPLIT_INFLUENCE_SOFT_CAP);
+  return clamp(
+    CAPITAL_SPLIT_MAX_CHANCE - (CAPITAL_SPLIT_MAX_CHANCE - CAPITAL_SPLIT_MIN_CHANCE) * (inf / CAPITAL_SPLIT_INFLUENCE_SOFT_CAP),
+    CAPITAL_SPLIT_MIN_CHANCE,
+    CAPITAL_SPLIT_MAX_CHANCE,
+  );
+}
+
+function citiesShareBorder(world, a, b) {
+  if (!a || !b || !a.alive || !b.alive || !a.tiles?.length || !b.tiles?.length) return false;
+  const map = world.map;
+  if (!map?.owner) return false;
+  const [smaller, otherId] = a.tiles.length <= b.tiles.length ? [a, b.id] : [b, a.id];
+  for (let ti = 0; ti < smaller.tiles.length; ti++) {
+    let adj = false;
+    forNeighbors4(map, smaller.tiles[ti], (j) => {
+      if (map.owner[j] === otherId) adj = true;
+    });
+    if (adj) return true;
+  }
+  return false;
+}
+
+export function cityHasTradeRouteWith(world, cityA, cityB) {
+  if (!cityA || !cityB) return false;
+  return (world.routes || []).some((r) => r && r.active && (
+    (r.a === cityA.id && r.b === cityB.id) || (r.a === cityB.id && r.b === cityA.id)
+  ));
+}
+
+/**
+ * 国君失都时某城独立的触发概率（0~1）：
+ * 1) 忠诚度为负值（< 0）：必独立，概率 1；
+ * 2) 与新都城接壤或与新都城之间有活跃贸易路线：不因本条独立，概率 0；
+ * 3) 其余城市忠诚度 n < 100 时按 (100 - n)% 概率独立；n >= 100 为 0。
+ */
+export function capitalIndependenceChance(world, city, newCap) {
+  if (!world || !city || !city.alive) return 0;
+  const loyalty = Number.isFinite(city.loyalty) ? city.loyalty : 50;
+  if (loyalty < 0) return 1;
+  if (loyalty >= CAPITAL_INDEPENDENCE_LOYALTY_CAP) return 0;
+  if (newCap && citiesShareBorder(world, city, newCap)) return 0;
+  if (newCap && cityHasTradeRouteWith(world, city, newCap)) return 0;
+  return clamp((CAPITAL_INDEPENDENCE_LOYALTY_CAP - loyalty) / 100, 0, 1);
+}
+
+/** 把触发独立的城市按“领土相连”归并为若干区域（同一区域内城市合建一国，而非逐城独立） */
+export function groupIndependentCitiesByRegion(world, cities) {
+  const list = (cities || []).filter((c) => c && c.alive);
+  const n = list.length;
+  const visited = new Array(n).fill(false);
+  const adj = Array.from({ length: n }, () => []);
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (citiesShareBorder(world, list[i], list[j])) {
+        adj[i].push(j);
+        adj[j].push(i);
+      }
+    }
+  }
+  const groups = [];
+  for (let i = 0; i < n; i++) {
+    if (visited[i]) continue;
+    const stack = [i];
+    visited[i] = true;
+    const group = [];
+    while (stack.length) {
+      const cur = stack.pop();
+      group.push(list[cur]);
+      for (const nb of adj[cur]) {
+        if (!visited[nb]) { visited[nb] = true; stack.push(nb); }
+      }
+    }
+    groups.push(group);
+  }
+  return groups;
+}
+
+/** 从独立区域内的在世原皇族成员中推举新国君 */
+function pickRoyalRulerForRegion(world, oldK, group, royalClanId) {
+  if (!royalClanId) return null;
+  const cityIds = new Set(group.map((c) => c.id));
+  const candidates = [];
+  for (const p of world.people || []) {
+    if (!p || !p.alive || p.age < 16) continue;
+    if (p.clanId !== royalClanId) continue;
+    if (p.id === oldK.rulerId || p.role === 'king') continue;
+    if (!cityIds.has(p.cityId)) continue;
+    if (oldK && p.kingdomId !== oldK.id) continue;
+    let score = (p.prestige || 0) * 2 + (p.age || 0) * 0.4;
+    if (p.role === 'lord') score += 40;
+    else if (p.role === 'general') score += 25;
+    else if (p.role === 'heir') score += 20;
+    score += (p.attr?.zheng ?? 40) * 0.35 + (p.attr?.mei ?? 40) * 0.2 + (p.attr?.wu ?? 40) * 0.15;
+    candidates.push({ p, score });
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => (b.score - a.score) || (b.p.age - a.p.age) || (a.p.id - b.p.id));
+  return candidates[0].p;
+}
 
 /**
  * 原版 WorldBox WarTypeLibrary 5 种战争类型配置（WarTypeAsset）：
@@ -744,6 +861,137 @@ export function removeKingdomFromWar(world, war, kingdomOrId, opts = {}) {
 }
 
 /**
+ * 国君失都处理（当旧国尚有城池时调用）：
+ * 1) 国君撤往新都（若原在陷落都城，随城转移的国籍先修正回旧国）；
+ * 2) 20% 几率战死（由继承系统推举新君）；若存活，影响力降至原值的 10%；
+ * 3) 其余城池独立判定（参考叛乱事件做区域性独立，而非逐城各自立国）：
+ *    - 忠诚度为负值的城市一定触发独立；
+ *    - 与新都城不接壤且与新都城无活跃贸易路线、忠诚度 n < 100 的城市，以 (100 - n)% 概率触发独立；
+ *    - 额外保留影响力分裂：按失都后国君影响力计算 capitalSplitChance（0~1000 → 35%~5%）掷一次，
+ *      命中时即使其余城市忠诚均 >=100，也会将原皇族城主/有原皇族成员的城市纳入独立触发（与上述两条叠加）；
+ *    - 触发独立的城市按领土接壤关系归并为若干区域；每个区域合建一个新国家，
+ *      从区域内原皇族成员中推举新国君，并加入/发起对旧国的叛乱战事；
+ *    - 旧国当前新都城不参与独立，确保原国家延续。
+ */
+export function handleCapitalLoss(world, oldK, lostCity, opts = {}) {
+  if (!oldK || !oldK.alive) return null;
+  const remaining = citiesOfKingdom(world, oldK);
+  if (!remaining.length) return null;
+  let newCap = world.getCity(oldK.capitalCityId);
+  if (!newCap || !newCap.alive) newCap = remaining[0];
+  if (oldK.capitalCityId !== newCap.id) oldK.capitalCityId = newCap.id;
+  if (oldK.reign) oldK.reign.capitalLost = true;
+
+  let king = oldK.rulerId ? world.getPerson(oldK.rulerId) : null;
+  const influenceBefore = king?.influence ?? 0;
+  let kingDied = false;
+  let effectiveInfluence = 0;
+
+  if (king && king.alive) {
+    // 国君原在陷落都城时已被 transferCity 改籍；先迁回新都并恢复本国国籍
+    const curCity = king.cityId ? world.getCity(king.cityId) : null;
+    if (king.kingdomId !== oldK.id || !curCity || !curCity.alive || curCity.kingdomId !== oldK.id) {
+      shiftPersonToCity(world, king, newCap);
+    }
+    king.kingdomId = oldK.id;
+    const deathChance = opts.kingDeathChance ?? CAPITAL_LOSS_KING_DEATH_CHANCE;
+    if (world.rng.chance(deathChance)) {
+      killPerson(world, king, '战死');
+      kingDied = true;
+      effectiveInfluence = 0;
+    } else {
+      const mult = opts.influenceMultiplier ?? CAPITAL_LOSS_INFLUENCE_MULTIPLIER;
+      king.influence = Math.floor(Math.max(0, influenceBefore) * mult);
+      effectiveInfluence = king.influence;
+    }
+  } else {
+    effectiveInfluence = 0;
+  }
+
+  const royalClanId = oldK.royalClanId || (king?.clanId ?? null);
+  const splits = [];
+  // 先按“负忠诚必独立 / 远离新都且无商路按(100-n)%概率独立”筛出触发城市
+  const remainingCities = citiesOfKingdom(world, oldK).filter((c) => c && c.alive && c.id !== oldK.capitalCityId && c.kingdomId === oldK.id);
+  const triggeredCities = [];
+  const triggeredIds = new Set();
+  for (const city of remainingCities) {
+    const prob = opts.independenceChanceOverride != null && typeof opts.independenceChanceOverride === 'function'
+      ? opts.independenceChanceOverride(city)
+      : capitalIndependenceChance(world, city, newCap);
+    if (prob >= 1) { triggeredCities.push(city); triggeredIds.add(city.id); }
+    else if (prob > 0 && world.rng.chance(prob)) { triggeredCities.push(city); triggeredIds.add(city.id); }
+  }
+  // 额外保留：按失都后国君影响力计算的分裂概率与上述判定叠加；命中时即使无低忠城市也会促成分裂
+  const splitChance = opts.splitChance ?? capitalSplitChance(effectiveInfluence);
+  let influenceSplitTriggered = false;
+  if (splitChance > 0 && world.rng.chance(splitChance)) {
+    influenceSplitTriggered = true;
+    let extra = remainingCities.filter((c) => {
+      const lord = c.lordId ? world.getPerson(c.lordId) : null;
+      return !!(lord && lord.alive && lord.role !== 'king' && royalClanId && lord.clanId === royalClanId);
+    });
+    if (!extra.length && royalClanId) {
+      extra = remainingCities.filter((c) => (world.people || []).some((p) => p && p.alive && p.age >= 16
+        && p.clanId === royalClanId && p.cityId === c.id && p.id !== oldK.rulerId && p.role !== 'king'));
+    }
+    for (const c of extra) {
+      if (!triggeredIds.has(c.id)) { triggeredIds.add(c.id); triggeredCities.push(c); }
+    }
+  }
+  // 参考叛乱事件：按领土接壤归并区域，每个区域合建一个由原皇族成员统治的新国家
+  const regions = groupIndependentCitiesByRegion(world, triggeredCities);
+  for (const group of regions) {
+    if (!oldK.alive) break;
+    if (!group.length) continue;
+    const ruler = pickRoyalRulerForRegion(world, oldK, group, royalClanId);
+    if (!ruler) continue; // 区域内无原皇族成员可推举，维持旧国
+    const newStage = oldK.stage === 'empire' ? 'kingdom' : oldK.stage;
+    const newK = createKingdom(world, { stage: newStage, founderName: ruler.name });
+    splitInheritTechs(world, newK, oldK, { silent: true });
+    const capitalCity = group.slice().sort((a, b) => ((b.pop || 0) - (a.pop || 0)) || (a.id - b.id))[0];
+    newK.capitalCityId = capitalCity.id;
+    for (const city of group) {
+      transferCity(world, city, newK, { cause: '失都独立' });
+      if (oldK.reign) oldK.reign.citiesLost = (oldK.reign.citiesLost || 0) + 1;
+    }
+    installRuler(world, newK, ruler, { forceRoyal: true, newEra: true });
+    if (newStage === 'tribe' || newStage === 'city') ruler.role = 'king';
+    // 与旧国进入叛乱战事（若旧国已有主攻叛乱战则并入守方）
+    let war = null;
+    for (const w of warsOf(world, oldK.id)) {
+      if (!w.active || w.type !== 'rebellion') continue;
+      const mainAtt = w.mainAttackerId ?? w.attackers?.[0];
+      if (mainAtt === oldK.id) { war = w; break; }
+    }
+    if (war) joinWarDefenders(world, war, newK, { silent: true });
+    else war = declareWar(world, oldK.id, newK.id, 'rebellion', { ignoreTruce: true, silentLog: true });
+    const cityIds = group.map((c) => c.id);
+    const cityNames = group.map((c) => c.name).join('、');
+    const rec = {
+      cityId: capitalCity.id, cityName: capitalCity.name, cityIds, cityNames,
+      kingdomId: newK.id, kingdomName: newK.name, rulerId: ruler.id, rulerName: ruler.name, warId: war?.id ?? null,
+    };
+    splits.push(rec);
+    logEvent(world, {
+      type: 'rebellion',
+      title: '失都分裂',
+      text: `${oldK.name}都城陷落、威信动摇，${cityNames}等地原皇族${ruler.name}被推举为主，建${newK.name}${group.length > 1 ? `，据${group.length}城自立` : '自立'}。`,
+      refs: { kingdomId: newK.id, oldKingdomId: oldK.id, cityId: capitalCity.id, personId: ruler.id, warId: war?.id },
+      importance: 3,
+    });
+    world.emit('rebellion', { newKingdomId: newK.id, oldKingdomId: oldK.id, cityId: capitalCity.id, cityIds, extraCities: group.length - 1, cause: 'capital_lost' });
+  }
+  return {
+    kingDied,
+    kingInfluence: effectiveInfluence,
+    splitChance,
+    influenceSplitTriggered,
+    triggeredCityIds: triggeredCities.map((c) => c.id),
+    splits,
+  };
+}
+
+/**
  * 攻占城市（占领值满后调用）
  * - army 可为空：由 capture.js 按城域控制点完成后调用，opts.kingdomId 指定受城之国
  * - opts.capturingKingdomId 为实际攻取者（同盟战争时受城者可能为战事主战领袖）
@@ -816,6 +1064,9 @@ export function captureCity(world, army, city, opts = {}) {
     refs: { cityId: city.id, kingdomId: capturedBy.id, warId: war?.id },
     importance: 2,
   });
+  if (wasCapital && oldK.alive && citiesOfKingdom(world, oldK).length > 0) {
+    handleCapitalLoss(world, oldK, city, { capturedBy });
+  }
   checkKingdomAlive(world, oldK, '被灭');
   world.emit('cityCaptured', { cityId: city.id, byKingdomId: capturedBy.id, fromKingdomId: oldK.id, capturingKingdomId: topK?.id ?? capturedBy.id });
   return true;
@@ -852,6 +1103,28 @@ export function cedeCity(world, city, toKingdom, opts = {}) {
  * 3) 依概率（默认 25%，可由 raceLaws.peaceCession 或 opts.landCessionChance 调整）触发；
  * 4) 选败方距战胜国首都最近的非首都城池割让，原城主自动下野。
  */
+export function getPeaceWinnerLoser(world, war) {
+  if (!war || isTotalWar(war)) return null;
+  const kA = world.getKingdom(war.mainAttackerId ?? war.attackers?.[0]);
+  const kB = world.getKingdom(war.mainDefenderId ?? war.defenders?.[0]);
+  if (!kA || !kB || !kA.alive || !kB.alive || kA.id === kB.id) return null;
+  let deadAttackers = 0;
+  for (const id of (war.allAttackers || war.attackers || [])) deadAttackers += war.casualties?.[id] || 0;
+  let deadDefenders = 0;
+  for (const id of (war.allDefenders || war.defenders || [])) deadDefenders += war.casualties?.[id] || 0;
+  const citiesA = citiesOfKingdom(world, kA);
+  const citiesB = citiesOfKingdom(world, kB);
+  const scoreA = (deadDefenders * 2) + kingdomWarriorsCount(world, kA.id) + (citiesA.length * 10);
+  const scoreB = (deadAttackers * 2) + kingdomWarriorsCount(world, kB.id) + (citiesB.length * 10);
+  const winner = scoreA >= scoreB ? kA : kB;
+  const loser = scoreA >= scoreB ? kB : kA;
+  return {
+    winner, loser,
+    winnerCities: winner === kA ? citiesA : citiesB,
+    loserCities: winner === kA ? citiesB : citiesA,
+  };
+}
+
 export function tryPeaceLandCession(world, war, opts = {}) {
   if (!war || isTotalWar(war)) return null;
   const kA = world.getKingdom(war.mainAttackerId ?? war.attackers?.[0]);
@@ -863,20 +1136,9 @@ export function tryPeaceLandCession(world, war, opts = {}) {
     : (world.raceLaws?.peaceCession ?? DEFAULT_PEACE_LAND_CESSION_CHANCE);
   if (!(chance > 0)) return null;
 
-  let deadAttackers = 0;
-  for (const id of (war.allAttackers || war.attackers || [])) deadAttackers += war.casualties?.[id] || 0;
-  let deadDefenders = 0;
-  for (const id of (war.allDefenders || war.defenders || [])) deadDefenders += war.casualties?.[id] || 0;
-
-  const citiesA = citiesOfKingdom(world, kA);
-  const citiesB = citiesOfKingdom(world, kB);
-  const scoreA = (deadDefenders * 2) + kingdomWarriorsCount(world, kA.id) + (citiesA.length * 10);
-  const scoreB = (deadAttackers * 2) + kingdomWarriorsCount(world, kB.id) + (citiesB.length * 10);
-
-  const winner = scoreA >= scoreB ? kA : kB;
-  const loser = scoreA >= scoreB ? kB : kA;
-  const loserCities = winner === kA ? citiesB : citiesA;
-  const winnerCities = winner === kA ? citiesA : citiesB;
+  const wl = getPeaceWinnerLoser(world, war);
+  if (!wl) return null;
+  const { winner, loser, winnerCities, loserCities } = wl;
 
   if (loserCities.length <= 1) return null;
   if (!world.rng.chance(clamp(chance, 0, 1))) return null;
@@ -1037,9 +1299,29 @@ export function endWar(world, war, opts = {}) {
       : !mainAAlive && mainDAlive
         ? (survivingAttAllies ? '主攻国覆灭，诸盟邦随止' : '攻方覆灭，守方得存')
         : '两败俱伤，战事遂止';
-  const basePeaceSummary = cededCity
+  // 求和赔款：非灭国和平结束时，败者交出 30% 国库给胜者
+  let indemnity = null;
+  let peaceWinnerId = null;
+  let peaceLoserId = null;
+  if (!annihilation && !totalWar && mainAAlive && mainDAlive) {
+    const wl = getPeaceWinnerLoser(world, war);
+    if (wl) {
+      peaceWinnerId = wl.winner.id;
+      peaceLoserId = wl.loser.id;
+      const amount = Math.floor(Math.max(0, wl.loser.treasury || 0) * PEACE_INDEMNITY_RATE);
+      if (amount > 0) {
+        wl.loser.treasury = Math.max(0, (wl.loser.treasury || 0) - amount);
+        wl.winner.treasury = (wl.winner.treasury || 0) + amount;
+      }
+      indemnity = { fromId: wl.loser.id, toId: wl.winner.id, amount };
+    }
+  }
+  const indemnityNote = indemnity && indemnity.amount > 0
+    ? `，${world.getKingdom(indemnity.fromId)?.name || '败方'}赔款${indemnity.amount}金`
+    : '';
+  const basePeaceSummary = (cededCity
     ? `各守其地，${world.getKingdom(cededCity.fromKingdomId)?.name || '败方'}割让${cededCity.cityName}`
-    : '罢兵休战，各守既得城池';
+    : '罢兵休战，各守既得城池') + indemnityNote;
   const attackerWon = annihilation
     ? (mainAAlive && !mainDAlive) || (aliveAttackers.length > 0 && aliveDefenders.length === 0)
     : score >= 0;
@@ -1057,6 +1339,9 @@ export function endWar(world, war, opts = {}) {
     annihilation,
     endReason,
     cededCity,
+    indemnity,
+    winnerId: peaceWinnerId,
+    loserId: peaceLoserId,
     summary: annihilation ? annihilationSummary : basePeaceSummary,
   };
 

@@ -7,6 +7,7 @@ import { MAP_TEMPLATES, MAP_SIZES, TEMPLATE_BY_ID } from '../data/map_templates.
 import { STAGE_DEFS, STAGE_FLOW, isKingdomStage } from '../data/stages.js';
 import { TECH_BRANCHES, TECHS, TECH_BY_ID } from '../data/techs.js';
 import { BUILDING_BY_ID, POLICY_BUILDINGS } from '../data/buildings.js';
+import { WONDERS, WONDER_BY_ID } from '../data/wonders.js';
 import { TALENT_BY_ID } from '../data/talents.js';
 import { ROLE_NAMES } from '../core/constants.js';
 import { KINGDOM_COLORS, rgba, mixHex } from '../data/colors.js';
@@ -22,7 +23,11 @@ import { calculateCityLoyalty } from '../sim/loyalty.js';
 import { techPointsForKingdom } from '../sim/research.js';
 import { autoTargetCount, desiredBuildingCount, upgradeMode, maxAllowedLevel, nextLevelRequirementText, buildingUpgradeCost } from '../sim/building_ai.js';
 import { FORMATIONS, FORMATION_IDS } from '../sim/formation.js';
-import { getBuildingSprite } from '../render/sprites.js';
+import { getBuildingSprite, getWonderSprite } from '../render/sprites.js';
+import {
+  listKingdomWonders, listKingdomWonderProjects, getWonderStatus, canStartWonder,
+  activeWonderEffects, wonderMaintenanceCost,
+} from '../sim/wonders.js';
 import { RACE_LAW_META } from '../controls/godbox.js';
 import { TITLE_INFO, ANCESTOR_TITLES } from '../data/titles.js';
 import { plotAnchorCityIds, plotProgress, plotMonthsLeft, plotAccentColor, plotTitle, plotIconName } from '../sim/plot_shared.js';
@@ -62,6 +67,19 @@ export function buildingIcon(type, level = 1, color = '#3F9B6B') {
   try {
     const url = getBuildingSprite(type, level, color).toDataURL('image/png');
     bIconCache.set(key, url);
+    return url;
+  } catch (e) {
+    return '';
+  }
+}
+
+const wIconCache = new Map();
+export function wonderIcon(wonderId, color = '#3F9B6B') {
+  const key = `${wonderId}|${color}`;
+  if (wIconCache.has(key)) return wIconCache.get(key);
+  try {
+    const url = getWonderSprite(wonderId, color).toDataURL('image/png');
+    wIconCache.set(key, url);
     return url;
   } catch (e) {
     return '';
@@ -852,6 +870,67 @@ function renderKingdomSheet(app, sheet) {
     if (eff.armyDefMul) mods.push(`军防 ${signed(eff.armyDefMul * 100, 0)}%`);
     if (eff.siegeMul) mods.push(`攻城 ${signed(eff.siegeMul * 100, 0)}%`);
     if (eff.cityDefenseMul) mods.push(`城防 ${signed(eff.cityDefenseMul * 100, 0)}%`);
+    const wfx = activeWonderEffects(w, k);
+    if (wfx.kingInfluencePerMonth) mods.push(`君威 +${wfx.kingInfluencePerMonth}/月`);
+    if (wfx.armyPowerMul) mods.push(`军力 ${signed(wfx.armyPowerMul * 100, 0)}%`);
+    if (wfx.loyaltyBonus) mods.push(`忠诚 +${wfx.loyaltyBonus}`);
+    if (wfx.researchMul) mods.push(`研究 ${signed(wfx.researchMul * 100, 0)}%`);
+    if (wfx.goldIncomeMul) mods.push(`税收 ${signed(wfx.goldIncomeMul * 100, 0)}%`);
+    if (wfx.foodProdMul) mods.push(`粮产 ${signed(wfx.foodProdMul * 100, 0)}%`);
+    if (wfx.materialProdMul) mods.push(`物产 ${signed(wfx.materialProdMul * 100, 0)}%`);
+    if (wfx.buildSpeedMul) mods.push(`施工 ${signed(wfx.buildSpeedMul * 100, 0)}%`);
+    if (wfx.tradeGoldMul) mods.push(`商路 ${signed(wfx.tradeGoldMul * 100, 0)}%`);
+    if (wfx.tradeRangeMul) mods.push(`商路范围 ${signed(wfx.tradeRangeMul * 100, 0)}%`);
+    if (wfx.prestigeBonus) mods.push(`威望 +${wfx.prestigeBonus}`);
+    if (wfx.stabilityBonus) mods.push(`稳定 +${wfx.stabilityBonus}`);
+    if (wfx.upkeepMul) mods.push(`军费 ${signed(wfx.upkeepMul * 100, 0)}%`);
+    if (wfx.birthRateMul) mods.push(`生育 ${signed(wfx.birthRateMul * 100, 0)}%`);
+    if (wfx.lifespanBonus) mods.push(`寿命 +${wfx.lifespanBonus}`);
+    // 奇观：每国仅能兴建一座，永久显效；落成满 100 年后收岁修维护费并可选择拆除
+    const kingdomBuiltWonders = listKingdomWonders(w, k);
+    const kingdomWonderProjects = listKingdomWonderProjects(w, k);
+    const costTitleOf = (def) => `耗国库金${def.cost.gold}、全国木材${def.cost.wood}、石料${def.cost.stone}、铁矿${def.cost.iron}，工期${def.months}月`;
+    const wonderRow = (def, mainHtml, subHtml, actionHtml) => `<div class="build-row wonder-row">
+        <div class="build-icon wonder-icon"><img src="${wonderIcon(def.id, k.color)}" alt="" /></div>
+        <div class="build-main">
+          <div class="build-name">${esc(def.name)}${mainHtml}</div>
+          <div class="build-sub">${subHtml}</div>
+        </div>
+        <div class="wonder-action">${actionHtml}</div>
+      </div>`;
+    const wonderRows = [];
+    if (kingdomBuiltWonders.length) {
+      for (const rec of kingdomBuiltWonders) {
+        const def = rec.def;
+        const mc = wonderMaintenanceCost(def);
+        const inMaint = rec.inMaintenance;
+        const title = `已历 ${Math.max(0, w.year - rec.builtYear)} 年；自落成第 100 年起每年岁修：金${mc.gold}、木${mc.wood}、石${mc.stone}、铁${mc.iron}`;
+        const action = inMaint
+          ? `<button class="btn btn-sm btn-soft" title="拆除奇观" data-action="wonder-demolish" data-kingdom="${k.id}" data-wonder="${def.id}" data-city="${rec.cityId}">${icon('trash')}拆除</button>`
+          : `<span class="badge badge-good" title="${esc(title)}">永久显效</span>`;
+        const sub = `${esc(def.effectText)}${inMaint ? ` · 岁修 金${mc.gold}/木${mc.wood}/石${mc.stone}/铁${mc.iron}` : ''}`;
+        wonderRows.push(wonderRow(def, ` <span class="badge badge-gold">显效中</span>${inMaint ? ' <span class="badge badge-info">岁修中</span>' : ''}`, sub, action));
+      }
+    } else if (kingdomWonderProjects.length) {
+      for (const proj of kingdomWonderProjects) {
+        const def = proj.def;
+        const pct = Math.round(((proj.project.progress || 0) / Math.max(1, proj.project.total || def.months)) * 100);
+        wonderRows.push(wonderRow(def, ' <span class="badge badge-gold">在建</span>', esc(def.effectText), `<span class="badge badge-gold">修建 ${pct}%</span>`));
+      }
+    } else {
+      for (const def of WONDERS) {
+        const can = canStartWonder(w, k, def.id);
+        const costTitle = costTitleOf(def);
+        const action = can.ok
+          ? `<button class="btn btn-sm btn-primary" title="${esc(costTitle)}" data-action="wonder-build" data-kingdom="${k.id}" data-wonder="${def.id}">${icon('crown')}敕建</button>`
+          : `<span class="badge" title="${esc(costTitle)}">${esc(can.reason)}</span>`;
+        wonderRows.push(wonderRow(def, '', esc(def.effectText), action));
+      }
+    }
+    const wondersHtml = alive && isKingdomStage(k.stage) ? `<div class="section">
+        <div class="section-title">奇观<span class="aside">每国限造一座 · 永久显效</span></div>
+        <div class="card card-soft" style="padding:4px 14px">${wonderRows.join('')}</div>
+      </div>` : '';
     // 谋划：本国发起的宣战/结盟/自立，以及他国针对本国的宣战、邀盟
     const plots = (w.plots || []).filter((p) => {
       if (!p || p.state !== 'active') return false;
@@ -908,6 +987,7 @@ function renderKingdomSheet(app, sheet) {
       </div>
       ${currentResearchHtml(k, w)}
       ${mods.length ? `<div class="section"><div class="section-title">国策加成</div><div class="action-row" style="margin-top:0">${mods.map((m) => `<span class="badge badge-good">${esc(m)}</span>`).join('')}</div></div>` : ''}
+      ${wondersHtml}
       ${plotsHtml}
       <div class="section">
         <div class="section-title">治下城市<span class="aside${overCityLimit ? ' is-danger' : ''}">${cities.length}/${maxCities} 城</span></div>
@@ -1152,6 +1232,9 @@ function renderCitySheet(app, sheet) {
     const ironNet = (prod?.iron?.net ?? 0);
     const projName = city.buildProject ? (BUILDING_BY_ID[city.buildProject.type]?.name || city.buildProject.type) : null;
     const projPct = city.buildProject ? clamp((city.buildProject.progress / Math.max(1, city.buildProject.total)) * 100, 0, 100) : 0;
+    const wonderProj = city.wonderProject && WONDER_BY_ID[city.wonderProject.wonderId] ? city.wonderProject : null;
+    const wonderProjDef = wonderProj ? WONDER_BY_ID[wonderProj.wonderId] : null;
+    const wonderProjPct = wonderProj ? clamp(((wonderProj.progress || 0) / Math.max(1, wonderProj.total || 12)) * 100, 0, 100) : 0;
     const capTicks = city.captureTicks > 0 ? Math.round(clamp(city.captureTicks, 0, 100)) : 0;
     const capBy = city.beingCapturedBy ? w.getKingdom(city.beingCapturedBy) : null;
     const siegeArmy = w.armies.find((a) => a.alive && a.state === 'sieging' && a.targetCityId === city.id);
@@ -1223,6 +1306,8 @@ function renderCitySheet(app, sheet) {
       </div>
       ${city.buildProject ? `<div class="section"><div class="section-title">当前工程</div>
         <div class="project-card">${icon('hourglass')}<span>${esc(projName)}${city.buildProject.action === 'upgrade' ? ` → Lv.${city.buildProject.targetLevel}` : city.buildProject.action === 'remove' ? '（拆除）' : ''}</span><div class="bar"><i style="width:${projPct}%"></i></div><span>${Math.round(projPct)}%</span></div></div>` : ''}
+      ${wonderProj ? `<div class="section"><div class="section-title">奇观工程</div>
+        <div class="project-card">${icon('sparkle')}<span>${esc(wonderProjDef.name)}</span><div class="bar"><i style="width:${wonderProjPct}%"></i></div><span>${Math.round(wonderProjPct)}%</span></div></div>` : ''}
       <div class="section">
         <div class="section-title">贸易伙伴<span class="aside">${routes.length} 条商路</span></div>
         ${routes.length ? `<div class="card card-soft" style="padding:6px 14px"><div class="row-list">
@@ -1231,9 +1316,11 @@ function renderCitySheet(app, sheet) {
             const give = r.a === city.id ? r.aGives : r.bGives;
             const get = r.a === city.id ? r.bGives : r.aGives;
             const nm = (k2) => ({ food: '粮', wood: '木', stone: '石', iron: '铁' }[k2] || '-');
+            const isPayer = r.unequal && r.payerKingdomId === city.kingdomId;
             return `<button class="row" data-action="open" data-kind="city" data-id="${other?.id}">
-              <span class="dot" style="background:${w.getKingdom(other?.kingdomId)?.color || '#888'}"></span>
+              <span class="dot" style="background:${r.unequal ? '#d63040' : (w.getKingdom(other?.kingdomId)?.color || '#888')}"></span>
               <div class="row-main"><div class="row-title">${esc(other?.name || '?')}</div><div class="row-sub">${esc(w.getKingdom(other?.kingdomId)?.name || '')}</div></div>
+              ${r.unequal ? `<span class="badge ${isPayer ? 'badge-danger' : 'badge-gold'}">不平等</span>` : ''}
               <span class="row-aside">${get ? '入' + nm(get) : ''}${give ? ' 出' + nm(give) : ''}</span>
             </button>`;
           }).join('')}
@@ -1750,6 +1837,17 @@ function renderWarSheet(app, sheet) {
       }).join('')}
     </div></div></div>` : ''}
     ${casualties.length ? `<div class="section"><div class="section-title">阵亡</div><div class="action-row" style="margin-top:0">${casualties.map(([id, n]) => `<span class="badge badge-danger">${esc(w.getKingdom(Number(id))?.name || '?')} ${n}人</span>`).join('')}</div></div>` : ''}
+    ${!war.active && war.result?.winnerId != null && war.result?.loserId != null
+      && w.getKingdom(war.result.winnerId)?.alive && w.getKingdom(war.result.loserId)?.alive
+      ? `<div class="section"><div class="section-title">战后处置<span class="aside">胜者 ${esc(w.getKingdom(war.result.winnerId)?.name || '')}</span></div>
+        ${(() => {
+          const forced = war.result.forcedTradeRouteId ? w.routeById?.get?.(war.result.forcedTradeRouteId) : null;
+          if (forced && forced.active && forced.unequal) {
+            return `<div class="hint-line" style="background:var(--c-gold-soft);color:var(--c-gold-strong)">${icon('gold')}已强开不平等商路：${esc(w.getCity(forced.a)?.name || '')}—${esc(w.getCity(forced.b)?.name || '')}，${esc(w.getKingdom(forced.beneficiaryKingdomId)?.name || '胜者')}独享其利。</div>`;
+          }
+          return `<div class="god-grid"><button class="god-btn" data-action="war-force-trade" data-war="${war.id}">${icon('gold')}<span>强开商路</span></button></div>`;
+        })()}
+      </div>` : ''}
     ${war.active ? `<div class="section"><div class="section-title">神盒调停</div><div class="god-grid">
       <button class="god-btn" data-action="war-peace" data-war="${war.id}" data-keep="1">${icon('dove')}<span>神意停战</span></button>
     </div></div>` : ''}`;

@@ -4,6 +4,7 @@ import { techsUnlockedEffects } from '../data/techs.js';
 import { seasonOfMonth } from '../core/constants.js';
 import { clamp } from '../core/util.js';
 import { talentEffect } from '../entities/person.js';
+import { activeWonderEffects } from './wonders.js';
 import { logEvent } from './events.js';
 
 const NUM_EFFECT_KEYS = [
@@ -125,6 +126,7 @@ export function calcCityMonthly(world, city) {
   const kingdom = world.getKingdom(city.kingdomId);
   const eff = kingdomTechEffects(kingdom);
   const fx = cityBuildingEffects(city, world);
+  const wfx = activeWonderEffects(world, kingdom);
   const season = seasonOfMonth(world.month);
   const lord = city.lordId ? world.getPerson(city.lordId) : null;
   const ruler = kingdom?.rulerId ? world.getPerson(kingdom.rulerId) : null;
@@ -144,12 +146,13 @@ export function calcCityMonthly(world, city) {
   }
   const pop = city.pop || 0;
   const naturalFood = Math.min(10, farmTiles * 0.05 + Math.min(4, treeSum * 0.015));
-  const foodProd = (fx.food + naturalFood) * season.foodMul * (1 + eff.foodMul + lordFood + rulerTalent * 0.3);
-  const woodProd = (fx.wood + treeSum * 0.1) * (1 + eff.woodMul + lordProd + rulerTalent * 0.5);
-  const stoneProd = fx.stone * (1 + eff.stoneMul + lordProd + rulerTalent * 0.5) + hillTiles * 0.04 + farmTiles * 0.018;
-  const ironProd = fx.iron * (1 + eff.ironMul + lordProd + rulerTalent * 0.5) + hillTiles * 0.012;
+  const foodProd = (fx.food + naturalFood) * season.foodMul * (1 + eff.foodMul + lordFood + rulerTalent * 0.3 + (wfx.foodProdMul || 0));
+  const matMul = 1 + (wfx.materialProdMul || 0);
+  const woodProd = (fx.wood + treeSum * 0.1) * (1 + eff.woodMul + lordProd + rulerTalent * 0.5) * matMul;
+  const stoneProd = (fx.stone * (1 + eff.stoneMul + lordProd + rulerTalent * 0.5) + hillTiles * 0.04 + farmTiles * 0.018) * matMul;
+  const ironProd = (fx.iron * (1 + eff.ironMul + lordProd + rulerTalent * 0.5) + hillTiles * 0.012) * matMul;
   const foodCons = pop * 0.34;
-  const goldIncome = (pop * 0.045 + fx.gold) * (1 + eff.goldMul + lordAdmin + (city.prosperity || 50) / 220 + rulerTalent * 0.5);
+  const goldIncome = (pop * 0.045 + fx.gold) * (1 + eff.goldMul + lordAdmin + (city.prosperity || 50) / 220 + rulerTalent * 0.5 + (wfx.goldIncomeMul || 0));
   const researchPoints = (pop * 0.014 + fx.research) * (1 + eff.researchMul);
   return {
     season, fx, eff, pop,
@@ -275,17 +278,46 @@ export function updateEconomy(world) {
   }
 }
 
+/** 每名士兵每月军费（1 金/月） */
+export const ARMY_UPKEEP_PER_SOLDIER = 1;
+/** 国库空虚时每月逃兵比例（10% 非将领士兵） */
+export const BROKE_DESERT_RATE = 0.1;
+
 /** 王国层级的月度统计（国库军费、威望、稳定） */
 export function updateKingdomEconomy(world) {
   for (const k of world.kingdoms) {
     if (!k.alive) continue;
-    // 军费
+    const wfx = activeWonderEffects(world, k);
+    // 军费：每名士兵 1 金/月（奇观可提供军费减免）
     let upkeep = 0;
     for (const a of world.armies) {
       if (!a.alive || a.kingdomId !== k.id) continue;
-      upkeep += a.units.length * 0.35;
+      upkeep += a.units.length * ARMY_UPKEEP_PER_SOLDIER;
     }
+    upkeep = Math.max(0, upkeep * (1 + (wfx.upkeepMul || 0)));
     k.treasury = Math.max(0, (k.treasury || 0) - upkeep);
+    // 国库无钱（0 金）：军队按比例逃散（战斗中的部队延后到战后结算）
+    if ((k.treasury || 0) <= 0) {
+      for (const army of world.armies) {
+        if (!army.alive || army.kingdomId !== k.id) continue;
+        if (army.battleId || army.state === 'fighting') continue;
+        if (!army.units || army.units.length <= 1) continue;
+        const deserters = Math.max(1, Math.floor(army.units.length * BROKE_DESERT_RATE));
+        let removed = 0;
+        for (let i = 0; i < deserters; i++) {
+          const idx = army.units.findIndex((u) => !u.isLeader);
+          if (idx < 0) break;
+          const u = army.units.splice(idx, 1)[0];
+          const p = world.getPerson(u.pid);
+          if (p) {
+            p.armyId = null;
+            if (p.role === 'soldier') p.role = 'citizen';
+          }
+          removed++;
+        }
+        if (removed === 0) continue;
+      }
+    }
     // 威望
     let prestige = 0;
     let pop = 0;
@@ -298,6 +330,7 @@ export function updateKingdomEconomy(world) {
     const stageIdx = ['tribe', 'city', 'kingdom', 'empire'].indexOf(k.stage);
     prestige += k.cities.length * 4 + (k.techs?.length || 0) * 2 + pop / 140 + stageIdx * 3;
     if (k.treasury > 300) prestige += 2;
+    prestige += wfx.prestigeBonus || 0;
     k.prestige = clamp(Math.round(prestige), 0, 100);
     // 稳定度
     let avgMorale = 0;
@@ -307,7 +340,7 @@ export function updateKingdomEconomy(world) {
     }
     avgMorale = k.cities.length ? avgMorale / k.cities.length : 50;
     const atWarCount = world.wars.filter((w) => w.active && (w.attackers.includes(k.id) || w.defenders.includes(k.id))).length;
-    const stabTarget = clamp(40 + avgMorale * 0.45 + (k.eraBase ? 5 : 0) - atWarCount * 6 + (k.techs.includes('provincial') ? 8 : 0), 0, 100);
+    const stabTarget = clamp(40 + avgMorale * 0.45 + (k.eraBase ? 5 : 0) - atWarCount * 6 + (k.techs.includes('provincial') ? 8 : 0) + (wfx.stabilityBonus || 0), 0, 100);
     k.stability = clamp((k.stability ?? 60) + (stabTarget - k.stability) * 0.15, 0, 100);
   }
 }

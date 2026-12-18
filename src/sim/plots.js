@@ -24,6 +24,7 @@ import { logEvent } from './events.js';
 import { clamp, pairKey } from '../core/util.js';
 import { splitInheritTechs } from './research.js';
 import { maxCitiesFor } from './city_ai.js';
+import { wonderInfluenceBonus } from './wonders.js';
 import { forNeighbors4 } from '../world/map_ops.js';
 import {
   PLAN_PLOT_MONTHS, PLAN_PLOT_DAYS, plotPower, ensurePlots, registerPlot, removePlot, personHasActivePlot,
@@ -79,7 +80,11 @@ export function accrueInfluence(world) {
     if (!p || !p.alive || seen.has(p.id)) return;
     seen.add(p.id);
     let gain = 1 + Math.floor((p.attr?.mei ?? 40) / 4);
-    if (p.role === 'king') gain += 4;
+    if (p.role === 'king') {
+      gain += 4;
+      const rulerK = (world.kingdoms || []).find((k) => k.alive && k.rulerId === p.id);
+      if (rulerK) gain += wonderInfluenceBonus(world, rulerK);
+    }
     if (p.role === 'lord') gain += 2;
     p.influence = Math.min(INFLUENCE_MAX, (p.influence ?? 0) + gain);
   };
