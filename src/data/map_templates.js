@@ -130,3 +130,14 @@ export const MAP_TEMPLATES = [
 ];
 
 export const TEMPLATE_BY_ID = Object.fromEntries(MAP_TEMPLATES.map((t) => [t.id, t]));
+
+/** 解析开局世界尺寸（缺省回退标准尺寸，预览与实际开局共用同一规则） */
+export function resolveMapSize(sizeId) {
+  return MAP_SIZES.find((s) => s.id === sizeId) || MAP_SIZES[1];
+}
+
+/** 规范化开局种子（去首尾空白，空值回退 1，预览与实际开局共用同一规则） */
+export function normalizeMapSeed(seed) {
+  const s = String(seed ?? '').trim();
+  return s || '1';
+}
