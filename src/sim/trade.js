@@ -1,6 +1,7 @@
 // 贸易系统：基于资源互补的商路（陆路/海路），带来金币、繁荣与外交
 import { techsUnlockedEffects } from '../data/techs.js';
 import { cityBuildingEffects } from './economy.js';
+import { activeWonderEffects } from './wonders.js';
 import { findPath } from '../world/pathfinding.js';
 import { forNeighbors4 } from '../world/map_ops.js';
 import { clamp, pairKey } from '../core/util.js';
@@ -9,6 +10,10 @@ import { logEvent } from './events.js';
 export const TRADE_RESOURCES = ['food', 'wood', 'stone', 'iron'];
 const RES_VALUE = { food: 2.2, wood: 1.6, stone: 1.6, iron: 4.5 };
 const RES_NAME = { food: '粮食', wood: '木材', stone: '石料', iron: '铁矿' };
+/** 异国商路金币系数（高于同国内陆商路：异国商路收益为国内的 1.5 倍） */
+export const FOREIGN_TRADE_GOLD_MUL = 1.5;
+/** 不平等商路每月固定贡金（胜者独享；败者分文不得） */
+export const UNEQUAL_ROUTE_TRIBUTE = 8;
 
 export function hasTradeAgreement(world, a, b) {
   const key = pairKey(a, b);
@@ -96,7 +101,8 @@ export function updateTrade(world) {
     const kb = world.getKingdom(cb.kingdomId);
     if (!ka || !ka.alive || !kb || !kb.alive) { route.active = false; route.endedYear = world.year; continue; }
     if (ka.id !== kb.id) {
-      if (atWarBetween(world, ka.id, kb.id) || !hasTradeAgreement(world, ka.id, kb.id)) {
+      // 不平等（强开）商路无需贸易协定；但若两国再起战端则中断
+      if (atWarBetween(world, ka.id, kb.id) || (!route.unequal && !hasTradeAgreement(world, ka.id, kb.id))) {
         route.active = false; route.endedYear = world.year; continue;
       }
     }
@@ -118,8 +124,9 @@ export function updateTrade(world) {
     const capacity = Math.min(5, 1 + Math.floor(fx.tradeRoutes || 0) + (stageIdx >= 2 ? 1 : 0));
     const activeCount = world.routes.filter((r) => r.active && (r.a === city.id || r.b === city.id)).length;
     const profile = cityTradeProfile(world, city, kingdom, eff, fx);
-    const rangeMul = (1 + (eff.tradeRangeMul || 0)) * Math.max(1, city.local?.tradeRange || 1);
-    info.set(city.id, { capacity, activeCount, profile, range: 26 * rangeMul, eff, fx, kingdom });
+    const wfx = activeWonderEffects(world, kingdom);
+    const rangeMul = (1 + (eff.tradeRangeMul || 0) + (wfx.tradeRangeMul || 0)) * Math.max(1, city.local?.tradeRange || 1);
+    info.set(city.id, { capacity, activeCount, profile, range: 26 * rangeMul, eff, fx, wfx, kingdom });
     city.local.tradeRouteCap = capacity;
     city.local.tradeRoutes = activeCount;
   }
@@ -257,9 +264,25 @@ export function updateTrade(world) {
         tradeValue += amt * RES_VALUE[route.bGives];
       }
     }
-    if (tradeValue > 0) {
-      const goldA = tradeValue * 0.055 * (1 + (effA.tradeGoldMul || 0) + (effA.goldMul || 0) * 0.3);
-      const goldB = tradeValue * 0.04 * (1 + (effB.tradeGoldMul || 0) + (effB.goldMul || 0) * 0.3);
+    const foreignMul = ka.id !== kb.id ? FOREIGN_TRADE_GOLD_MUL : 1;
+    const wfxA = activeWonderEffects(world, ka);
+    const wfxB = activeWonderEffects(world, kb);
+    if (route.unequal) {
+      // 不平等商路：胜者（受益国）独得全部商路收益与固定贡金，败者分文不得
+      const benId = route.beneficiaryKingdomId;
+      const benK = benId === ka.id ? ka : benId === kb.id ? kb : ka;
+      const benC = benId === kb.id ? cb : ca;
+      const benWonderTrade = benK.id === ka.id ? (wfxA.tradeGoldMul || 0) : (wfxB.tradeGoldMul || 0);
+      const baseGold = (tradeValue > 0 ? tradeValue * (0.055 + 0.04) : 0) * foreignMul * (1 + benWonderTrade);
+      const tribute = UNEQUAL_ROUTE_TRIBUTE;
+      const gain = baseGold + tribute;
+      benK.treasury = (benK.treasury || 0) + gain;
+      benC.local.tradeGoldLast = (benC.local.tradeGoldLast || 0) + gain;
+      route.totalGold = (route.totalGold || 0) + gain;
+      route.beneficiaryGoldTotal = (route.beneficiaryGoldTotal || 0) + gain;
+    } else if (tradeValue > 0) {
+      const goldA = tradeValue * 0.055 * (1 + (effA.tradeGoldMul || 0) + (effA.goldMul || 0) * 0.3) * foreignMul * (1 + (wfxA.tradeGoldMul || 0));
+      const goldB = tradeValue * 0.04 * (1 + (effB.tradeGoldMul || 0) + (effB.goldMul || 0) * 0.3) * foreignMul * (1 + (wfxB.tradeGoldMul || 0));
       ka.treasury = (ka.treasury || 0) + goldA;
       kb.treasury = (kb.treasury || 0) + goldB;
       ca.local.tradeGoldLast = (ca.local.tradeGoldLast || 0) + goldA;
@@ -283,4 +306,117 @@ function kbId(city, world) {
 
 export function routesOfCity(world, cityId) {
   return world.routes.filter((r) => r.active && (r.a === cityId || r.b === cityId));
+}
+
+/** 计算城市商路范围（与 updateTrade 内公式一致） */
+export function cityTradeRange(world, city, kingdom) {
+  const eff = techsUnlockedEffects(kingdom.techs || []);
+  const wfx = activeWonderEffects(world, kingdom);
+  const rangeMul = (1 + (eff.tradeRangeMul || 0) + (wfx.tradeRangeMul || 0)) * Math.max(1, city.local?.tradeRange || 1);
+  return { range: 26 * rangeMul, eff, wfx };
+}
+
+/**
+ * 强开商路（战争结果选项）：胜者与败者之间距离符合条件时，建立不平等商路。
+ * 胜者持续赚取全部收益与固定贡金，败者无法从该商路赚钱。
+ * @returns {{ok:boolean, route?:object, reason?:string}}
+ */
+export function createUnequalTradeRoute(world, winnerId, loserId, opts = {}) {
+  const winner = world.getKingdom(winnerId);
+  const loser = world.getKingdom(loserId);
+  if (!winner || !winner.alive || !loser || !loser.alive) return { ok: false, reason: '国家不存' };
+  if (winnerId === loserId) return { ok: false, reason: '同一国家' };
+  if (atWarBetween(world, winnerId, loserId)) return { ok: false, reason: '两国仍在交战' };
+  // 已有进行中的不平等商路则直接复用
+  const existing = (world.routes || []).find((r) => r.active && r.unequal && r.beneficiaryKingdomId === winnerId && r.payerKingdomId === loserId);
+  if (existing) return { ok: true, route: existing, reason: '已有不平等商路' };
+
+  const map = world.map;
+  const citiesA = (winner.cities || []).map((id) => world.getCity(id)).filter((c) => c && c.alive);
+  const citiesB = (loser.cities || []).map((id) => world.getCity(id)).filter((c) => c && c.alive);
+  if (!citiesA.length || !citiesB.length) return { ok: false, reason: '无可用城市' };
+
+  const pairCache = new Map();
+  const infoOf = (city, k) => {
+    if (pairCache.has(city.id)) return pairCache.get(city.id);
+    const eff = techsUnlockedEffects(k.techs || []);
+    const fx = cityBuildingEffects(city);
+    const { range } = cityTradeRange(world, city, k);
+    const profile = cityTradeProfile(world, city, k, eff, fx);
+    const v = { eff, fx, range, profile };
+    pairCache.set(city.id, v);
+    return v;
+  };
+
+  let best = null;
+  for (const ca of citiesA) {
+    const ia = infoOf(ca, winner);
+    for (const cb of citiesB) {
+      const ib = infoOf(cb, loser);
+      if ((world.routes || []).some((r) => r.active && ((r.a === ca.id && r.b === cb.id) || (r.a === cb.id && r.b === ca.id)))) continue;
+      const dx = (ca.center % map.width) - (cb.center % map.width);
+      const dy = Math.floor(ca.center / map.width) - Math.floor(cb.center / map.width);
+      const d = Math.hypot(dx, dy);
+      const minRange = Math.min(ia.range, ib.range);
+      if (d > minRange * 1.15) continue;
+      const seaAllowed = ia.profile.canSea && ib.profile.canSea;
+      const seaCostReduce = Math.max(ia.eff?.seaCostReduce || 0, ib.eff?.seaCostReduce || 0);
+      const seaCostMul = Math.max(0.25, 1 - seaCostReduce);
+      const path = findPath(map, ca.center, cb.center, {
+        allowSea: seaAllowed,
+        maxCost: minRange * 1.5,
+        maxExpand: 4000,
+        seaCostMul,
+      });
+      if (!path) continue;
+      if (path.path.length > minRange * 1.5) continue;
+      // 选取互补货物；若双方无互补则取各自富余货品以维持商路货流
+      let aGives = null;
+      let bGives = null;
+      let bestScore = -1;
+      for (const r of TRADE_RESOURCES) {
+        const sa = ia.profile.surplus[r] > 0 && ib.profile.need[r] > 0 ? Math.min(ia.profile.surplus[r], ib.profile.need[r] + 10) : 0;
+        if (sa > bestScore) { bestScore = sa; aGives = sa > 0 ? r : aGives; }
+        const sb = ib.profile.surplus[r] > 0 && ia.profile.need[r] > 0 ? Math.min(ib.profile.surplus[r], ia.profile.need[r] + 10) : 0;
+        if (sb > bestScore) { bestScore = sb; bGives = sb > 0 ? r : bGives; }
+      }
+      if (!aGives) aGives = TRADE_RESOURCES.find((r) => ia.profile.surplus[r] > 0) || null;
+      if (!bGives) bGives = TRADE_RESOURCES.find((r) => ib.profile.surplus[r] > 0) || null;
+      const score = -d;
+      if (!best || score > best.score) best = { ca, cb, path, d, aGives, bGives, score };
+    }
+  }
+  if (!best) return { ok: false, reason: '距离过远或海路不通' };
+
+  const route = {
+    id: world.nextId('route'),
+    a: best.ca.id,
+    b: best.cb.id,
+    aGives: best.aGives,
+    bGives: best.bGives,
+    sea: best.path.seaUsed,
+    path: best.path.path,
+    length: best.path.path.length,
+    active: true,
+    establishedYear: world.year,
+    endedYear: null,
+    totalGold: 0,
+    unequal: true,
+    beneficiaryKingdomId: winnerId,
+    payerKingdomId: loserId,
+    forcedByWarId: opts.warId ?? null,
+  };
+  world.routes.push(route);
+  world.routeById.set(route.id, route);
+  if (!opts.silent) {
+    logEvent(world, {
+      type: 'trade',
+      title: '强开商路',
+      text: `${winner.name}强令${loser.name}开通${best.ca.name}至${best.cb.name}商路，${winner.name}独攫其利，${loser.name}分文不得。`,
+      refs: { cityId: best.ca.id, kingdomId: winnerId, warId: opts.warId },
+      importance: 2,
+    });
+  }
+  world.emit('tradeRouteCreated', route);
+  return { ok: true, route };
 }

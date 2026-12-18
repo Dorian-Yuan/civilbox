@@ -95,7 +95,7 @@ export function finalizeReign(world, kingdom, deadPerson, opts = {}) {
     popEnd,
     ageAtDeath,
     cause: opts.cause || deadPerson?.cause || '病逝',
-    diedInBattle: (opts.cause || deadPerson?.cause) === '阵亡',
+    diedInBattle: ['阵亡', '战死'].includes(opts.cause || deadPerson?.cause),
     reachedEmpire: r.reachedEmpire || kingdom.stage === 'empire',
     isFounder: r.index === 0,
     isLast: !!opts.kingdomEnding,

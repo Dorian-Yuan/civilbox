@@ -3,6 +3,7 @@ import { BUILDING_BY_ID, POLICY_BUILDINGS } from '../data/buildings.js';
 import { STAGE_DEFS } from '../data/stages.js';
 import { clamp } from '../core/util.js';
 import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal, cityMaxHouses } from './economy.js';
+import { activeWonderEffects } from './wonders.js';
 import { findBuildingTile, cityAddBuilding, cityRemoveBuilding } from '../entities/city.js';
 import { generateCityRoads, generateRoadsFromTile } from './road.js';
 import { talentEffect } from '../entities/person.js';
@@ -13,18 +14,30 @@ const BUILD_ORDER = [
   'school', 'healer', 'smithy', 'watchtower', 'dock', 'temple', 'walls',
 ];
 
+/** 建筑金币开支倍率（只提升金币消耗为原值 10 倍；木/石/铁维持原值） */
+export const BUILD_GOLD_COST_MULTIPLIER = 10;
+
+function scaleBuildCost(cost) {
+  return {
+    wood: cost.wood || 0,
+    stone: cost.stone || 0,
+    iron: cost.iron || 0,
+    gold: (cost.gold || 0) * BUILD_GOLD_COST_MULTIPLIER,
+  };
+}
+
 export function buildingUpgradeCost(def, targetLevel) {
   const lv = Math.max(1, targetLevel || 1);
   if (def.levelCosts && def.levelCosts[lv - 1]) {
-    return { ...def.levelCosts[lv - 1] };
+    return scaleBuildCost(def.levelCosts[lv - 1]);
   }
   const g = Math.pow(def.costGrow || 1.5, Math.max(0, lv - 1));
-  return {
+  return scaleBuildCost({
     wood: Math.round(def.cost.wood * g),
     stone: Math.round(def.cost.stone * g),
     iron: Math.round(def.cost.iron * g),
     gold: Math.round(def.cost.gold * g),
-  };
+  });
 }
 
 export function canAffordBuild(world, city, cost) {
@@ -206,8 +219,9 @@ export function updateCityConstruction(world, city) {
   const kingdom = world.getKingdom(city.kingdomId);
   if (!kingdom || !kingdom.alive) return;
   const techEff = kingdomTechEffects(kingdom);
+  const wfx = activeWonderEffects(world, kingdom);
   const lord = city.lordId ? world.getPerson(city.lordId) : null;
-  const speedMul = 1 + (techEff.buildSpeedMul || 0) + (lord ? lord.attr.zheng / 400 + talentEffect(lord, 'production').mul * 0.4 : 0);
+  const speedMul = 1 + (techEff.buildSpeedMul || 0) + (wfx.buildSpeedMul || 0) + (lord ? lord.attr.zheng / 400 + talentEffect(lord, 'production').mul * 0.4 : 0);
 
   if (city.buildProject) {
     const p = city.buildProject;

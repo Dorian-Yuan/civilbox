@@ -9,13 +9,16 @@ import { MAP_SIZES, TEMPLATE_BY_ID } from '../data/map_templates.js';
 import { STAGE_DEFS, STAGE_FLOW } from '../data/stages.js';
 import { KINGDOM_COLORS } from '../data/colors.js';
 import { BUILDING_BY_ID, POLICY_BUILDINGS } from '../data/buildings.js';
+import { WONDER_BY_ID } from '../data/wonders.js';
 import { TECH_BY_ID, isTechAvailable } from '../data/techs.js';
 import { FORMATIONS, FORMATION_IDS } from '../sim/formation.js';
 import { setResearchTarget } from '../sim/research.js';
+import { startWonderConstruction, demolishWonder } from '../sim/wonders.js';
 import {
   setBuildingPolicy, buildingPolicySummary, autoTargetCount, desiredBuildingCount, upgradeMode, maxAllowedLevel,
 } from '../sim/building_ai.js';
 import { makePeace, getActiveWarBetween } from '../sim/war.js';
+import { createUnequalTradeRoute } from '../sim/trade.js';
 import { foundClan, addToClan, getClanMaxMembers } from '../entities/clan.js';
 import { personDetail, notables, allKingdoms, allCities, allClans } from '../history/shiji.js';
 import {
@@ -1754,6 +1757,32 @@ export class App {
         break;
 
       // —— 奇观/研究/营建 ——
+      case 'wonder-build': {
+        const k = w.getKingdom(Number(ds.kingdom));
+        if (!k) break;
+        const res = startWonderConstruction(w, k, ds.wonder);
+        if (res.ok) {
+          sfx.play('tap');
+          this.toast(`敕令兴建「${WONDER_BY_ID[res.wonderId]?.name || ''}」，倾国库与举国之力`);
+        } else {
+          this.toast(res.reason || '无法兴建奇观');
+        }
+        this.renderSheetRoot();
+        break;
+      }
+      case 'wonder-demolish': {
+        const k = w.getKingdom(Number(ds.kingdom));
+        if (!k) break;
+        const res = demolishWonder(w, k, ds.wonder, { cityId: ds.city ? Number(ds.city) : null });
+        if (res.ok) {
+          sfx.play('tap');
+          this.toast(`已拆除奇观「${WONDER_BY_ID[res.wonderId]?.name || ''}」`);
+        } else {
+          this.toast(res.reason || '无法拆除奇观');
+        }
+        this.renderSheetRoot();
+        break;
+      }
       case 'set-research': {
         const k = w.getKingdom(Number(ds.kingdom));
         if (!k) break;
@@ -1894,6 +1923,19 @@ export class App {
         if (!war) break;
         makePeace(w, war, { keepOccupied: ds.keep === '1' });
         this.toast('战事已息');
+        this.renderSheetRoot();
+        break;
+      }
+      case 'war-force-trade': {
+        const war = w.getWar(Number(ds.war));
+        if (!war || !war.result) break;
+        const res = createUnequalTradeRoute(w, war.result.winnerId, war.result.loserId, { warId: war.id });
+        if (res.ok) {
+          war.result.forcedTradeRouteId = res.route.id;
+          this.toast('不平等商路已强开');
+        } else {
+          this.toast(`未能强开商路：${res.reason || '距离过远'}`);
+        }
         this.renderSheetRoot();
         break;
       }

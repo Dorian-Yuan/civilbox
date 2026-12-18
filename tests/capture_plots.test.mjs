@@ -205,6 +205,10 @@ function preparePlotWorld() {
     if (!ok && extra.kingdomId !== k.id) break;
   }
   assert.ok(k.cities.length >= 6, '测试国应有 6 城以越过城数上限');
+  // 固定君主的城限加成为常主档（+2）并移除扩城科技，使王国阶段城限恒为 5 < 6（避免世界演化差异导致偶发不触发小国条件）
+  const limitKing = k.rulerId ? w.getPerson(k.rulerId) : null;
+  if (limitKing) limitKing.attr.zheng = 40;
+  k.techs = (k.techs || []).filter((id) => !['law_code', 'imperial_exam', 'provincial'].includes(id));
   let city = null;
   let lord = null;
   for (const cid of k.cities) {

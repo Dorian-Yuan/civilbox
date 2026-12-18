@@ -1,6 +1,6 @@
 {
   "name": "civilbox",
-  "version": "0.20.8",
+  "version": "0.23.0",
   "private": true,
   "type": "module",
   "description": "Civilbox 文明观察箱 —— 移动端人类文明观察模拟游戏",

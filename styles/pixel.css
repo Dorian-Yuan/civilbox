@@ -365,6 +365,11 @@ details.accordion .acc-body { padding: 0 8px 8px; }
 .build-row { border-bottom: 1px dashed var(--c-line-strong); }
 .build-icon { width: 36px; height: 36px; border-radius: 0; border: 2px solid var(--c-line-strong); background: var(--c-surface-soft); }
 .build-icon img { width: 30px; height: 30px; }
+.wonder-row { align-items: center; }
+.wonder-icon { width: 52px; height: 52px; background: var(--c-gold-soft); border-color: var(--c-gold-strong); image-rendering: pixelated; }
+.wonder-icon img { width: 46px; height: 46px; image-rendering: pixelated; }
+.wonder-action { margin-left: auto; display: flex; align-items: center; flex: none; }
+.wonder-action .btn .ic { width: 14px; height: 14px; }
 .stepper { border-radius: 0; border: 2px solid var(--c-line-strong); background: var(--c-surface-soft); padding: 1px; gap: 2px; }
 .step-btn { width: 24px; height: 24px; border-radius: 0; border: 2px solid var(--c-frame); background: var(--c-surface); box-shadow: none; }
 .step-btn:active { background: var(--c-surface-muted); }
@@ -373,6 +378,7 @@ details.accordion .acc-body { padding: 0 8px 8px; }
 .policy-seg button.active { background: var(--c-frame); color: var(--c-gold); box-shadow: none; }
 .project-card { border-radius: 0; border: 2px solid var(--c-line-strong); background: #f0dca4; padding: 8px; }
 .project-card .bar { background: #d9bf88; border-color: var(--c-frame); }
+.event-item.t-wonder::before { background: var(--c-gold); }
 
 /* ---------- 家族 ---------- */
 .clan-member { border-bottom: 1px dashed var(--c-line-strong); }

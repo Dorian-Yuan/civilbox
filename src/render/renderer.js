@@ -1,7 +1,7 @@
 // 主渲染器 v0.3：像素微缩生态、道路、季节气象、七大地图视角动态聚焦、谋划/战线与 VFX 特效
 import { Camera } from './camera.js';
 import { getTerrainCanvas } from './terrain.js';
-import { getBuildingSprite, getConstructionSprite } from './sprites.js';
+import { getBuildingSprite, getConstructionSprite, getWonderSprite } from './sprites.js';
 import { formationOffsets, placeOffsets } from '../sim/formation.js';
 import { rgba, KINGDOM_COLORS, mixHex } from '../data/colors.js';
 import { formatPop, clamp } from '../core/util.js';
@@ -606,7 +606,8 @@ export class Renderer {
     if (mode === 'trade') {
       for (const route of world.routes) {
         if (!route.active || !route.path || route.path.length < 2) continue;
-        ctx.strokeStyle = route.sea ? 'rgba(40,126,196,0.92)' : 'rgba(186,126,34,0.92)';
+        // 不平等（强开）商路用绯红色区分，普通海路蓝、陆路金
+        ctx.strokeStyle = route.unequal ? 'rgba(214,48,64,0.96)' : route.sea ? 'rgba(40,126,196,0.92)' : 'rgba(186,126,34,0.92)';
         ctx.lineWidth = clamp(scale * 0.26, 1.8, 3.2);
         ctx.setLineDash([7, 5]);
         ctx.lineDashOffset = -(timeMs / (route.sea ? 65 : 85));
@@ -633,7 +634,7 @@ export class Renderer {
       for (const route of world.routes) {
         if (!route.active) continue;
         const ca = world.getCity(route.a);
-        const shipColor = ca ? (world.getKingdom(ca.kingdomId)?.color || '#c94f45') : '#c94f45';
+        const shipColor = route.unequal ? '#d63040' : (ca ? (world.getKingdom(ca.kingdomId)?.color || '#c94f45') : '#c94f45');
         if (route.sea) {
           let line = this.seaRouteCache.get(route);
           if (line === undefined) {
@@ -684,12 +685,17 @@ export class Renderer {
           if (b.x > vis.x1 + 2 || b.x < vis.x0 - 2 || b.y > vis.y1 + 2 || b.y < vis.y0 - 2) continue;
           const isPalace = b.type === 'palace';
           const isHouse = b.type === 'house';
+          const isWonder = b.type === 'wonder';
           const size = scale * (
-            isPalace ? 2.35 + 0.35 * b.level
+            isWonder ? 3.3
+            : isPalace ? 2.35 + 0.35 * b.level
             : isHouse ? 1.62 + 0.09 * Math.min(6, b.level)
             : 1.75 + 0.12 * b.level
           );
-          draws.push({ x: sxOf(b.x + 0.5), y: syOf(b.y + 0.58), size, type: b.type, level: b.level, color: k.color, yKey: b.y, construct: false });
+          draws.push({
+            x: sxOf(b.x + 0.5), y: syOf(b.y + (isWonder ? 0.66 : 0.58)), size, type: b.type, level: b.level,
+            wonderId: isWonder ? b.wonderId : null, color: k.color, yKey: b.y, construct: false,
+          });
         }
         const bp = city.buildProject;
         if (bp && bp.action === 'build' && bp.tile != null && bp.tile >= 0) {
@@ -700,12 +706,24 @@ export class Renderer {
             draws.push({ x: sxOf(bx + 0.5), y: syOf(by + 0.58), size: scale * 1.85, prog, yKey: by + 0.01, construct: true });
           }
         }
+        const wp = city.wonderProject;
+        if (wp && wp.tile != null && wp.tile >= 0) {
+          const wxp = wp.tile % mw;
+          const wyp = Math.floor(wp.tile / mw);
+          if (wxp >= vis.x0 - 2 && wxp <= vis.x1 + 2 && wyp >= vis.y0 - 2 && wyp <= vis.y1 + 2) {
+            const prog = clamp((wp.progress || 0) / Math.max(1, wp.total || 12), 0, 1);
+            draws.push({ x: sxOf(wxp + 0.5), y: syOf(wyp + 0.64), size: scale * 2.7, prog, yKey: wyp + 0.01, construct: true, wonderScaffold: true });
+          }
+        }
       }
       draws.sort((a, b) => a.yKey - b.yKey);
       for (const d of draws) {
         if (d.construct) {
           const sp = getConstructionSprite(d.prog);
           ctx.drawImage(sp, d.x - d.size / 2, d.y - d.size * 0.68, d.size, d.size);
+        } else if (d.wonderId) {
+          const sp = getWonderSprite(d.wonderId, d.color);
+          ctx.drawImage(sp, d.x - d.size / 2, d.y - d.size * 0.76, d.size, d.size);
         } else {
           const sp = getBuildingSprite(d.type, d.level, d.color);
           ctx.drawImage(sp, d.x - d.size / 2, d.y - d.size * 0.68, d.size, d.size);

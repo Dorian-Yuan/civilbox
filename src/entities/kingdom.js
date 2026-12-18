@@ -238,6 +238,17 @@ export function getAllianceOf(world, kingdomId) {
   return world.alliances.find((al) => al.active && al.members.includes(kingdomId)) || null;
 }
 
+/** 两国是否互为同盟国（不含同一国家） */
+export function areAlliedKingdoms(world, aId, bId) {
+  if (aId == null || bId == null || aId === bId) return false;
+  const ka = world.getKingdom(aId);
+  const kb = world.getKingdom(bId);
+  if (!ka?.alive || !kb?.alive) return false;
+  const alA = getAllianceOf(world, aId);
+  if (!alA) return false;
+  return alA.members.includes(bId);
+}
+
 /** 退出同盟（复刻原版 Alliance.leave：退盟后成员不足 2 国则同盟自动解散） */
 export function leaveAlliance(world, kingdomId) {
   const kid = typeof kingdomId === 'object' ? kingdomId?.id : kingdomId;

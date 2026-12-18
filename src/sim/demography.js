@@ -7,6 +7,7 @@ import { genPersonName } from '../data/naming.js';
 import { killPerson } from './lifecycle.js';
 import { addToClan, getClanMaxMembers } from '../entities/clan.js';
 import { cityBuildingEffects, kingdomTechEffects, cityHousingTotal } from './economy.js';
+import { activeWonderEffects } from './wonders.js';
 import { clamp } from '../core/util.js';
 
 export const BIRTH_FOOD_COST = 1; // 原版每次生育消耗一份城市食物
@@ -105,7 +106,8 @@ export function updateDemography(world) {
     if (!group.length) continue;
     const fx = cityBuildingEffects(city);
     const eff = kingdomTechEffects(k);
-    const lifespanBonus = (eff.lifespanAdd || 0) + fx.lifespan;
+    const wfx = activeWonderEffects(world, k);
+    const lifespanBonus = (eff.lifespanAdd || 0) + fx.lifespan + (wfx.lifespanBonus || 0);
     const deathMul = clamp(1 + (eff.deathRateMul || 0) + fx.deathRate, 0.35, 1.5);
 
     // —— 出生（完全复刻原版 CityBehProduceUnit + ActorBase.calculateFertility + CityJobLibrary 节拍）——
@@ -150,7 +152,7 @@ export function updateDemography(world) {
           // 原版 fertility 随年龄分段衰减（1.0/0.8/0.5/0.2/0.1），子嗣超限概率减半
           const ageMul = (ageFertilityFactor(father.age, fLs) + ageFertilityFactor(mother.age, mLs)) * 0.5;
           const overMul = (fatherOver ? 0.5 : 1) * (motherOver ? 0.5 : 1);
-          const chance = clamp(0.62 * ageMul * overMul * fertility * growth, 0.02, 0.95);
+          const chance = clamp(0.62 * ageMul * overMul * fertility * growth * (1 + (wfx.birthRateMul || 0)), 0.02, 0.95);
           if (!world.rng.chance(chance)) continue;
           if ((city.resources?.food || 0) < BIRTH_FOOD_COST) break;
           if ((city.pop || 0) >= housingTotal) break;

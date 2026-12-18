@@ -35,7 +35,7 @@ function orthogonalRoadNeighbors(map, w, h, x, y) {
 }
 
 /**
- * 从源建筑地块向外加权搜索，接入最近的既有路网或邻近建筑（单道细径，不再多向重复铺满大片草地）：
+ * 从源建筑地块向外加权搜索，优先接入既有路网；只有城内尚无路网（或范围内无路可达）时才新铺路去连接邻近建筑：
  * - 踏入既有道路格代价极低（0.3），引导新建筑就近汇入主街；
  * - 新铺草地代价 1.0，若紧贴平行路（>=2 邻路）+0.7，若会拼成 2×2 路块 +2.6。
  */
@@ -71,70 +71,83 @@ export function generateRoadsFromTile(world, city, startTile, opts = {}) {
   }
 
   // 小规模城域加权 Dijkstra（候选格通常 < 220，线性扫描最小代价节点即可，确定且高速）
-  const cost = new Map();
-  const steps = new Map();
-  const prev = new Map();
-  const closed = new Set();
-  const open = [startTile];
-  cost.set(startTile, 0);
-  steps.set(startTile, 0);
-  const targets = [];
+  const runSearch = (allowRoadTargets, allowBuildingTargets) => {
+    const cost = new Map();
+    const steps = new Map();
+    const prev = new Map();
+    const closed = new Set();
+    const open = [startTile];
+    cost.set(startTile, 0);
+    steps.set(startTile, 0);
+    const targets = [];
 
-  while (open.length > 0) {
-    let bestIdx = 0;
-    let bestCost = cost.get(open[0]);
-    for (let oi = 1; oi < open.length; oi++) {
-      const c = cost.get(open[oi]);
-      if (c < bestCost) { bestCost = c; bestIdx = oi; }
-    }
-    const cur = open[bestIdx];
-    open[bestIdx] = open[open.length - 1];
-    open.pop();
-    if (closed.has(cur)) continue;
-    closed.add(cur);
+    while (open.length > 0) {
+      let bestIdx = 0;
+      let bestCost = cost.get(open[0]);
+      for (let oi = 1; oi < open.length; oi++) {
+        const c = cost.get(open[oi]);
+        if (c < bestCost) { bestCost = c; bestIdx = oi; }
+      }
+      const cur = open[bestIdx];
+      open[bestIdx] = open[open.length - 1];
+      open.pop();
+      if (closed.has(cur)) continue;
+      closed.add(cur);
 
-    const d = steps.get(cur);
-    if (cur !== startTile) {
-      const hitRoad = (map.road[cur] || 0) > 0;
-      const hitBld = buildingByTile.has(cur);
-      // 命中既有道路（单目标快速并网）或另一座建筑即收束
-      if (hitBld || (maxTargets <= 1 && hitRoad)) {
-        targets.push(cur);
-        if (targets.length >= maxTargets) break;
+      const d = steps.get(cur);
+      if (cur !== startTile) {
+        const hitRoad = (map.road[cur] || 0) > 0;
+        const hitBld = buildingByTile.has(cur);
+        if ((allowRoadTargets && hitRoad) || (allowBuildingTargets && hitBld)) {
+          targets.push(cur);
+          if (targets.length >= maxTargets) break;
+        }
+      }
+      if (d >= maxWave) continue;
+      const cx = cur % w;
+      const cy = Math.floor(cur / w);
+      for (let k = 0; k < DIRS_4.length; k++) {
+        const nx = cx + DIRS_4[k][0];
+        const ny = cy + DIRS_4[k][1];
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const ni = ny * w + nx;
+        if (closed.has(ni)) continue;
+        if (!isRoadBuildable(map, ni)) continue;
+        const own = map.owner[ni];
+        if (own !== -1 && own !== city.id) continue;
+
+        let stepCost = 1.0;
+        if ((map.road[ni] || 0) > 0) {
+          stepCost = 0.3;
+        } else {
+          if (wouldForm2x2Road(map, w, h, nx, ny)) stepCost += 2.6;
+          else if (orthogonalRoadNeighbors(map, w, h, nx, ny) >= 2) stepCost += 0.7;
+          // 轻微避开无关联的树丛，让小径自然绕树蜿蜒
+          if (map.trees?.[ni] > 0) stepCost += 0.35;
+        }
+        const nc = bestCost + stepCost;
+        const prevC = cost.get(ni);
+        if (prevC === undefined || nc < prevC) {
+          cost.set(ni, nc);
+          steps.set(ni, d + 1);
+          prev.set(ni, cur);
+          if (prevC === undefined) open.push(ni);
+        }
       }
     }
-    if (d >= maxWave) continue;
-    const cx = cur % w;
-    const cy = Math.floor(cur / w);
-    for (let k = 0; k < DIRS_4.length; k++) {
-      const nx = cx + DIRS_4[k][0];
-      const ny = cy + DIRS_4[k][1];
-      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-      const ni = ny * w + nx;
-      if (closed.has(ni)) continue;
-      if (!isRoadBuildable(map, ni)) continue;
-      const own = map.owner[ni];
-      if (own !== -1 && own !== city.id) continue;
+    return { targets, prev };
+  };
 
-      let stepCost = 1.0;
-      if ((map.road[ni] || 0) > 0) {
-        stepCost = 0.3;
-      } else {
-        if (wouldForm2x2Road(map, w, h, nx, ny)) stepCost += 2.6;
-        else if (orthogonalRoadNeighbors(map, w, h, nx, ny) >= 2) stepCost += 0.7;
-        // 轻微避开无关联的树丛，让小径自然绕树蜿蜒
-        if (map.trees?.[ni] > 0) stepCost += 0.35;
-      }
-      const nc = bestCost + stepCost;
-      const prevC = cost.get(ni);
-      if (prevC === undefined || nc < prevC) {
-        cost.set(ni, nc);
-        steps.set(ni, d + 1);
-        prev.set(ni, cur);
-        if (prevC === undefined) open.push(ni);
-      }
-    }
+  // 单目标接入（新建/升级建筑）：城内已有道路时只找既有道路接入，彻底复用路网；无路可达才退而连接邻近建筑
+  const cityHasRoads = maxTargets <= 1 && (city.tiles || []).some((t) => (map.road[t] || 0) > 0);
+  let search;
+  if (cityHasRoads) {
+    search = runSearch(true, false);
+    if (!search.targets.length) search = runSearch(false, true);
+  } else {
+    search = runSearch(true, true);
   }
+  const { targets, prev } = search;
 
   let painted = 0;
   for (const target of targets) {

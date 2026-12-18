@@ -139,22 +139,23 @@ test('战争发动（isWarNeeded + getWarTarget + tryPlotWar）：5年冷却、>
   assert.equal(isWarNeeded(w, kA, { goodCitySites: [] }), true);
 
   // 4) getWarTarget：关系 >= 0 跳过；兵力比己强跳过；立国 < 5 年跳过；满足者取最近
-  giveWarriors(w, kB, 14);
-  giveWarriors(w, kC, 40); // 比 A 强
+  // 注：kC 与 kA 距离在补给可达范围内（可作为进攻目标），kB 距离过远无法维持补给到达，天然被新宣战条件排除
+  giveWarriors(w, kB, 40); // 比 A 强（且补给不可达）
+  giveWarriors(w, kC, 14);
   for (const other of ks) if (other.id !== kA.id) setRelation(w, kA.id, other.id, 20);
   assert.equal(getWarTarget(w, kA), null, '所有关系皆 >= 0 时无宣战目标');
 
-  setRelation(w, kA.id, kC.id, -40);
-  assert.equal(getWarTarget(w, kA), null, '敌兵力强于己方时不选为目标');
+  setRelation(w, kA.id, kB.id, -40);
+  assert.equal(getWarTarget(w, kA), null, '兵力强于己方（且补给不可达）的敌国不选为目标');
 
-  setRelation(w, kA.id, kB.id, -20);
+  setRelation(w, kA.id, kC.id, -20);
   // 原版 item.getAge() < 5 跳过；getAge = 已过年数 + 1，故已过 3 年（getAge=4）拒绝，已过 4 年（getAge=5）可攻
-  kB.foundedYear = w.year - (WAR_MIN_TARGET_AGE_YEARS - 2);
+  kC.foundedYear = w.year - (WAR_MIN_TARGET_AGE_YEARS - 2);
   assert.equal(getWarTarget(w, kA), null, '目标 getAge<5（已过 3 年）不得进攻');
-  kB.foundedYear = w.year - (WAR_MIN_TARGET_AGE_YEARS - 1);
-  assert.equal(getWarTarget(w, kA)?.id, kB.id, '目标 getAge=5（已过 4 年）即可被选为进攻目标');
-  kB.foundedYear = 1;
-  assert.equal(getWarTarget(w, kA)?.id, kB.id, '应选中关系<0、兵力弱于己、满5年的中立国');
+  kC.foundedYear = w.year - (WAR_MIN_TARGET_AGE_YEARS - 1);
+  assert.equal(getWarTarget(w, kA)?.id, kC.id, '目标 getAge=5（已过 4 年）即可被选为进攻目标');
+  kC.foundedYear = 1;
+  assert.equal(getWarTarget(w, kA)?.id, kC.id, '应选中关系<0、兵力弱于己、补给可达且满5年的中立国');
 
   // 5) 影响力不足 800 不发起；满 800 发起 conquest 谋划并扣除 800 影响力
   kingA.influence = NEW_WAR_PLOT_COST - 1;
@@ -163,15 +164,16 @@ test('战争发动（isWarNeeded + getWarTarget + tryPlotWar）：5年冷却、>
   const plot = tryPlotWar(w, kingA, { goodCitySites: [] });
   assert.ok(plot && plot.type === 'war');
   assert.equal(plot.warType, 'conquest', 'AI 宣战谋划只发起普通征服战 conquest，绝非 spite');
+  assert.equal(plot.targetKingdomId, kC.id);
   assert.equal(kingA.influence, 1000 - NEW_WAR_PLOT_COST);
 
   // 6) 同盟内其他盟邦不可重复发起宣战谋划
-  const al = formAlliance(w, kA, kC);
+  const al = formAlliance(w, kA, kB);
   assert.ok(al);
-  assert.equal(canLaunchNewWarPlot(w, kC, { goodCitySites: [] }), false, '盟友已在谋划宣战时不得再启第二场宣战谋划');
+  assert.equal(canLaunchNewWarPlot(w, kB, { goodCitySites: [] }), false, '盟友已在谋划宣战时不得再启第二场宣战谋划');
 
   // 7) 若谋划途中与目标结为同盟，check_should_continue 应立即中止谋划
-  joinAlliance(w, al, kB);
+  joinAlliance(w, al, kC);
   stepPlotsDaily(w);
   assert.equal(w.plots.includes(plot), false, '与宣战目标结盟后应立即中止宣战谋划');
 });

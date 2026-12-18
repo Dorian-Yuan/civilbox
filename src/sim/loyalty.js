@@ -4,6 +4,7 @@ import { clamp } from '../core/util.js';
 import { forNeighbors4 } from '../world/map_ops.js';
 import { maxCitiesFor } from './economy.js';
 import { areOnSameLandmass } from './city_sites.js';
+import { activeWonderEffects } from './wonders.js';
 
 export const UNHAPPY_LOYALTY_THRESHOLD = 0; // 原版 City.isHappy(): getLoyalty() >= 0
 
@@ -234,6 +235,10 @@ export function calculateCityLoyalty(world, city, ctx = null) {
   if (king && king.alive && (king.age ?? 20) < 18) {
     add('baby_king', '幼主临朝', -50);
   }
+
+  // 22. wonder_loyalty（有效奇观泽被全国：全国城市忠诚度加成）
+  const wonderLoyalty = activeWonderEffects(world, k).loyaltyBonus || 0;
+  if (wonderLoyalty) add('wonder_loyalty', '奇观福泽', wonderLoyalty);
 
   const total = items.reduce((s, it) => s + it.value, 0);
   return { total, items };
