@@ -1604,6 +1604,14 @@ function renderArmySheet(app, sheet) {
   const avgWu = units.length ? Math.round(units.reduce((s, p) => s + p.attr.wu, 0) / units.length) : 0;
   const avgJian = units.length ? Math.round(units.reduce((s, p) => s + p.attr.jian, 0) / units.length) : 0;
   const target = a.targetCityId ? w.getCity(a.targetCityId) : null;
+  const reinforceHost = a.objective === 'reinforce' && a.reinforceArmyId ? w.getArmy(a.reinforceArmyId) : null;
+  let targetHtml = target ? `${a.objective === 'defend' ? '回防 ' : '进军 '}${link('city', target.id, target.name)}` : '无';
+  if (reinforceHost) {
+    const hostLeader = reinforceHost.leaderId ? w.getPerson(reinforceHost.leaderId) : null;
+    targetHtml = `增援 ${esc(hostLeader?.name || '友军')}`;
+  } else if (a.objective === 'reinforce') {
+    targetHtml = '增援';
+  }
   const battle = a.battleId ? w.battles.find((b) => b.id === a.battleId) : null;
   let battleHtml = '';
   if (battle) {
@@ -1627,7 +1635,7 @@ function renderArmySheet(app, sheet) {
       <div class="kv"><span class="k">所属</span><span class="v">${k ? link('kingdom', k.id, k.name) : '—'}</span></div>
       <div class="kv"><span class="k">${a.kind === 'field' ? '将军' : '主将'}</span><span class="v">${leader ? link('person', leader.id, leader.name) : '无将'}</span></div>
       <div class="kv"><span class="k">驻地</span><span class="v">${home ? link('city', home.id, home.name) : '—'}</span></div>
-      <div class="kv"><span class="k">目标</span><span class="v">${target ? `${a.objective === 'defend' ? '回防 ' : '进军 '}${link('city', target.id, target.name)}` : '无'}</span></div>
+      <div class="kv"><span class="k">目标</span><span class="v">${targetHtml}</span></div>
       ${a.kind === 'field' ? `<div class="kv"><span class="k">补给</span><span class="v" style="color:${(a.supply ?? 60) <= 10 ? 'var(--c-danger)' : 'var(--c-ink)'}">${Math.round(a.supply ?? 60)} / ${a.maxSupply ?? 60} 日</span></div>` : ''}
       ${a.kind === 'field' && target && target.alive && target.beingCapturedBy === a.kingdomId && (target.captureTicks || 0) > 0 ? `<div class="kv"><span class="k">占领进度</span><span class="v">${Math.round(clamp(target.captureTicks, 0, 100))}%</span></div>` : ''}
     </div>
@@ -1645,7 +1653,7 @@ function renderArmySheet(app, sheet) {
         ${k && a.kind === 'field' ? `<button class="god-btn" data-action="open" data-kind="kingdom" data-id="${k.id}" data-tab="overview">${icon('crown')}<span>所属国家</span></button>` : ''}
       </div>
       ${a.kind === 'field' && (a.supply ?? 60) <= 0 ? `<div class="hint-line" style="margin-top:10px;background:var(--c-danger-soft);color:var(--c-danger)">${icon('info')}粮草已尽！士卒开始逃散，速返本国城池或领土就粮。</div>` : ''}
-      <div class="hint-line" style="margin-top:10px">${icon('info')}军队由个体士兵与主将组成，行军速度受地形与本国道路影响，深入敌境会消耗补给；以少胜多取决于局部遭遇、士气、侧翼与将才。</div>
+      <div class="hint-line" style="margin-top:10px">${icon('info')}军队由个体士兵与主将组成，行军速度受地形与本国道路影响，深入敌境会消耗补给；海外/海上部队无法直接补员，须返回本国领土或由另一支将军带领的增援军汇合补充；以少胜多取决于局部遭遇、士气、侧翼与将才。</div>
     </div>`;
   return sheetFrame({
     titleHtml: `${crest((k?.name || '军').slice(0, 1), k?.color || '#888')}<span>${esc(k?.name || '')}${a.kind === 'garrison' ? '守军' : (leader ? leader.name + '军' : '征军')}</span> <span class="badge ${a.kind === 'garrison' ? '' : 'badge-good'}">${a.kind === 'garrison' ? '守军' : '征军'}</span>`,
