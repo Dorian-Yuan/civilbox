@@ -46,7 +46,7 @@ const PALETTE = {
   treeTrunk: hexToRgb('#7a5b3d'),
 };
 
-function tileBaseColor(map, x, y) {
+export function tileBaseColor(map, x, y) {
   const i = y * map.width + x;
   const main = map.main[i];
   const top = map.top[i];
@@ -70,6 +70,22 @@ function tileBaseColor(map, x, y) {
 
 function clamp01(v) {
   return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+/** 单格预览颜色：复用实际地形色盘，并叠加树林/雪顶的视觉提示（一格一像素，保证布局与实图一致） */
+export function previewTileColor(map, x, y) {
+  const i = y * map.width + x;
+  const main = map.main[i];
+  let col = tileBaseColor(map, x, y);
+  const density = map.trees?.[i] || 0;
+  if (density > 0 && (main === TILE.SOIL_LOW || main === TILE.SOIL_HIGH)) {
+    const treeCol = mix(PALETTE.treeDark, mix(PALETTE.tree1, PALETTE.tree2, 0.45), clamp01(0.35 + density * 0.18));
+    col = mix(col, treeCol, density >= 3 ? 0.72 : density === 2 ? 0.58 : 0.42);
+  }
+  if (main === TILE.MOUNTAINS && map.snow?.[i]) {
+    col = mix(col, PALETTE.snow, 0.82);
+  }
+  return col;
 }
 
 let cached = { key: null, canvas: null };

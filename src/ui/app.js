@@ -5,7 +5,7 @@ import { World } from '../world/world.js';
 import { runDay } from '../sim/simulation.js';
 import { updateBattles, armyDisplayName } from '../sim/battle.js';
 import * as G from '../controls/godbox.js';
-import { MAP_SIZES, TEMPLATE_BY_ID } from '../data/map_templates.js';
+import { TEMPLATE_BY_ID, resolveMapSize, normalizeMapSeed } from '../data/map_templates.js';
 import { STAGE_DEFS, STAGE_FLOW } from '../data/stages.js';
 import { KINGDOM_COLORS } from '../data/colors.js';
 import { BUILDING_BY_ID, POLICY_BUILDINGS } from '../data/buildings.js';
@@ -225,18 +225,32 @@ export class App {
   }
 
   _paintPreviews() {
+    if (this._previewTimer) {
+      clearTimeout(this._previewTimer);
+      this._previewTimer = null;
+    }
     const canvases = this.startEl.querySelectorAll('.template-preview');
+    const seed = normalizeMapSeed(this.creation.seed);
+    const sizeId = this.creation.sizeId;
     for (const c of canvases) {
       const id = c.dataset.template;
-      paintTemplatePreview(c, id, this.creation.seed).catch(() => {});
+      paintTemplatePreview(c, id, seed, sizeId).catch(() => {});
     }
+  }
+
+  _schedulePreviewPaint() {
+    if (this._previewTimer) clearTimeout(this._previewTimer);
+    this._previewTimer = setTimeout(() => {
+      this._previewTimer = null;
+      if (this.screen === 'start') this._paintPreviews();
+    }, 140);
   }
 
   startGenerate() {
     const input = this.startEl.querySelector('#seed-input');
-    const seed = (input?.value || this.creation.seed || '1').trim() || '1';
+    const seed = normalizeMapSeed(input ? input.value : this.creation.seed);
     this.creation.seed = seed;
-    const size = MAP_SIZES.find((s) => s.id === this.creation.sizeId) || MAP_SIZES[1];
+    const size = resolveMapSize(this.creation.sizeId);
     const tpl = TEMPLATE_BY_ID[this.creation.templateId] || null;
     this.world = World.create({
       templateId: this.creation.templateId,
@@ -2013,6 +2027,7 @@ export class App {
     if (!t || !t.dataset) return;
     if (t.dataset.role === 'seed') {
       this.creation.seed = t.value;
+      this._schedulePreviewPaint();
       return;
     }
     if (t.dataset.law) {

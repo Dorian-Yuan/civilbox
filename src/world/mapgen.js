@@ -4,7 +4,7 @@ import { TILE, TILE_INFO, TILE_IDS, TOP } from '../core/constants.js';
 import { RNG, hashSeed } from '../core/rng.js';
 import { Perlin2D } from '../core/perlin.js';
 import { clamp, smoothstep } from '../core/util.js';
-import { MAP_TEMPLATES, TEMPLATE_BY_ID } from '../data/map_templates.js';
+import { MAP_TEMPLATES, TEMPLATE_BY_ID, resolveMapSize, normalizeMapSeed } from '../data/map_templates.js';
 
 const TILE_BY_ID = Object.fromEntries(TILE_INFO.map((t, i) => [t.id, i]));
 
@@ -364,7 +364,15 @@ export function mapStats(map) {
   };
 }
 
-/** 生成预览缩略图数据（返回 Uint8 的 tile 类型数组） */
-export function previewMap({ templateId, width, height, seed }) {
-  return generateMap({ templateId, width, height, seed });
+/**
+ * 生成开局模板预览所用地图：必须与实际开局走同一尺寸解析、种子规范化与 generateMap 参数，
+ * 这样每张预览的地形/植被/雪山与实际进入游戏后的地图完全一致。
+ */
+export function previewMap({ templateId, width, height, seed = 1, sizeId = 'standard' } = {}) {
+  const normSeed = normalizeMapSeed(seed);
+  if (Number.isFinite(width) && Number.isFinite(height)) {
+    return generateMap({ templateId, width, height, seed: normSeed });
+  }
+  const size = resolveMapSize(sizeId);
+  return generateMap({ templateId, width: size.width, height: size.height, seed: normSeed });
 }

@@ -3,7 +3,7 @@ import { icon } from './icons.js';
 import { sfx } from '../audio/sfx.js';
 import { APP_VERSION } from '../core/version.js';
 import { formatPop, formatInt, clamp, eraText, pairKey } from '../core/util.js';
-import { MAP_TEMPLATES, MAP_SIZES, TEMPLATE_BY_ID } from '../data/map_templates.js';
+import { MAP_TEMPLATES, MAP_SIZES, TEMPLATE_BY_ID, normalizeMapSeed } from '../data/map_templates.js';
 import { STAGE_DEFS, STAGE_FLOW, isKingdomStage } from '../data/stages.js';
 import { TECH_BRANCHES, TECHS, TECH_BY_ID } from '../data/techs.js';
 import { BUILDING_BY_ID, POLICY_BUILDINGS } from '../data/buildings.js';
@@ -122,38 +122,38 @@ export function renderStart(app) {
   </div>`;
 }
 
-/** 绘制模板缩略预览 */
-export function paintTemplatePreview(canvas, templateId, seed) {
+/** 绘制模板缩略预览：使用与开局完全相同的地图尺寸、模板、种子生成整图，并按真实地图逐格着色 */
+export function paintTemplatePreview(canvas, templateId, seed, sizeId = 'standard') {
+  const normSeed = normalizeMapSeed(seed);
+  const key = `${templateId}|${normSeed}|${sizeId}`;
+  canvas.dataset.previewKey = key;
   try {
-    const w = 40;
-    const h = 60;
-    const tmp = document.createElement('canvas');
-    tmp.width = w;
-    tmp.height = h;
     // 动态导入避免启动时地图生成器阻塞首屏
-    return import('../world/mapgen.js').then(({ generateMap }) => {
-      const map = generateMap({ templateId, width: w, height: h, seed: `${seed}|preview` });
-      const ctx = canvas.getContext('2d');
-      canvas.width = w;
-      canvas.height = h;
-      const img = ctx.createImageData(w, h);
-      const COL = {
-        0: [42, 111, 143], 1: [53, 143, 174], 2: [104, 193, 207], 3: [239, 220, 166],
-        4: [143, 203, 114], 5: [116, 183, 101], 6: [141, 157, 127], 7: [122, 138, 136],
-      };
-      for (let i = 0; i < w * h; i++) {
-        let c = COL[map.main[i]] || COL[0];
-        if (map.main[i] === 4 || map.main[i] === 5) {
-          const top = map.top[i];
-          if (top === 2 || top === 3) c = [188, 203, 127];
+    return Promise.all([import('../world/mapgen.js'), import('../render/terrain.js')])
+      .then(([{ previewMap }, { previewTileColor }]) => {
+        if (canvas.dataset.previewKey !== key) return;
+        const map = previewMap({ templateId, seed: normSeed, sizeId });
+        if (canvas.dataset.previewKey !== key) return;
+        const w = map.width;
+        const h = map.height;
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const img = ctx.createImageData(w, h);
+        for (let i = 0; i < w * h; i++) {
+          const x = i % w;
+          const y = (i / w) | 0;
+          const c = previewTileColor(map, x, y);
+          const o = i * 4;
+          img.data[o] = c[0];
+          img.data[o + 1] = c[1];
+          img.data[o + 2] = c[2];
+          img.data[o + 3] = 255;
         }
-        if (map.snow[i]) c = [235, 243, 242];
-        if (map.trees[i] && (map.main[i] === 4 || map.main[i] === 5)) c = [92, 152, 104];
-        const o = i * 4;
-        img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = 255;
-      }
-      ctx.putImageData(img, 0, 0);
-    });
+        ctx.putImageData(img, 0, 0);
+      })
+      .catch(() => {});
   } catch (e) {
     return Promise.resolve();
   }

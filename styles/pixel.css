@@ -541,7 +541,7 @@ details.accordion .acc-body { padding: 0 8px 8px; }
 }
 .template-card:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--c-frame); }
 .template-card.active { border-color: var(--c-gold); background: #f8ebc4; box-shadow: 0 0 0 2px var(--c-gold), 0 2px 0 var(--c-frame); }
-.template-preview { border: 2px solid var(--c-frame); border-radius: 0; }
+.template-preview { border: 2px solid var(--c-frame); border-radius: 0; image-rendering: pixelated; }
 .template-name { font-size: var(--fs-base); font-weight: var(--fw-regular); color: var(--c-ink); line-height: 1.2; }
 .start-panel .chip-row { display: flex; gap: 4px; width: 100%; padding: 0; overflow: visible; }
 .start-panel .chip-row .chip { flex: 1 1 0; min-width: 0; justify-content: center; min-height: 28px; padding: 0 4px; white-space: nowrap; }
