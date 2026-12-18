@@ -14,22 +14,27 @@ const BUILD_ORDER = [
   'school', 'healer', 'smithy', 'watchtower', 'dock', 'temple', 'walls',
 ];
 
-/** 建筑金币开支倍率（只提升金币消耗为原值 10 倍；木/石/铁维持原值） */
-export const BUILD_GOLD_COST_MULTIPLIER = 10;
+/** 建筑金币开支：按文明阶段 1/2/6/10 倍（木/石/铁维持原值） */
+export const BUILD_GOLD_STAGE_MULTIPLIERS = { tribe: 1, city: 2, kingdom: 6, empire: 10 };
+export const BUILD_GOLD_COST_MULTIPLIER = BUILD_GOLD_STAGE_MULTIPLIERS.empire;
 
-function scaleBuildCost(cost) {
+function stageGoldMultiplier(stage) {
+  return BUILD_GOLD_STAGE_MULTIPLIERS[stage] ?? BUILD_GOLD_STAGE_MULTIPLIERS.tribe;
+}
+
+function scaleBuildCost(cost, stage = 'empire') {
   return {
     wood: cost.wood || 0,
     stone: cost.stone || 0,
     iron: cost.iron || 0,
-    gold: (cost.gold || 0) * BUILD_GOLD_COST_MULTIPLIER,
+    gold: (cost.gold || 0) * stageGoldMultiplier(stage),
   };
 }
 
-export function buildingUpgradeCost(def, targetLevel) {
+export function buildingUpgradeCost(def, targetLevel, stage = 'empire') {
   const lv = Math.max(1, targetLevel || 1);
   if (def.levelCosts && def.levelCosts[lv - 1]) {
-    return scaleBuildCost(def.levelCosts[lv - 1]);
+    return scaleBuildCost(def.levelCosts[lv - 1], stage);
   }
   const g = Math.pow(def.costGrow || 1.5, Math.max(0, lv - 1));
   return scaleBuildCost({
@@ -37,7 +42,7 @@ export function buildingUpgradeCost(def, targetLevel) {
     stone: Math.round(def.cost.stone * g),
     iron: Math.round(def.cost.iron * g),
     gold: Math.round(def.cost.gold * g),
-  });
+  }, stage);
 }
 
 export function canAffordBuild(world, city, cost) {
@@ -268,7 +273,7 @@ export function updateCityConstruction(world, city) {
       (palace.level === 1 && pCap >= 2 && pop >= 24 && bCount >= 6) ||
       (palace.level === 2 && pCap >= 3 && pop >= 65 && bCount >= 12 && hasAdvanced);
     if (palaceReady) {
-      const cost = buildingUpgradeCost(pDef, palace.level + 1);
+      const cost = buildingUpgradeCost(pDef, palace.level + 1, kingdom.stage);
       if (canAffordBuild(world, city, cost)) {
         payBuild(world, city, cost);
         city.buildProject = {
@@ -306,7 +311,7 @@ export function updateCityConstruction(world, city) {
         (b.level === 2 && pop >= 75 && (kingdom.stage === 'kingdom' || kingdom.stage === 'empire'));
     }
     if (mode === 'auto' && !autoOk) continue;
-    const cost = buildingUpgradeCost(def, b.level + 1);
+    const cost = buildingUpgradeCost(def, b.level + 1, kingdom.stage);
     if (!canAffordBuild(world, city, cost)) continue;
     payBuild(world, city, cost);
     city.buildProject = {
@@ -334,7 +339,7 @@ export function updateCityConstruction(world, city) {
     if (maxLv < 1) continue;
     if (def.reqTech && !(kingdom.techs || []).includes(def.reqTech)) continue;
     if (def.reqStage && ['tribe', 'city', 'kingdom', 'empire'].indexOf(kingdom.stage) < ['tribe', 'city', 'kingdom', 'empire'].indexOf(def.reqStage)) continue;
-    const cost = buildingUpgradeCost(def, 1);
+    const cost = buildingUpgradeCost(def, 1, kingdom.stage);
     if (!canAffordBuild(world, city, cost)) continue;
     const tile = findBuildingTile(world, city, type);
     if (tile < 0) continue;

@@ -276,15 +276,13 @@ export function updateTrade(world) {
       const baseGold = (tradeValue > 0 ? tradeValue * (0.055 + 0.04) : 0) * foreignMul * (1 + benWonderTrade);
       const tribute = UNEQUAL_ROUTE_TRIBUTE;
       const gain = baseGold + tribute;
-      benK.treasury = (benK.treasury || 0) + gain;
+      // 商路金币先计入城市待上缴收入，由 economy 按忠诚度/行政损耗折算后入国库
       benC.local.tradeGoldLast = (benC.local.tradeGoldLast || 0) + gain;
       route.totalGold = (route.totalGold || 0) + gain;
       route.beneficiaryGoldTotal = (route.beneficiaryGoldTotal || 0) + gain;
     } else if (tradeValue > 0) {
       const goldA = tradeValue * 0.055 * (1 + (effA.tradeGoldMul || 0) + (effA.goldMul || 0) * 0.3) * foreignMul * (1 + (wfxA.tradeGoldMul || 0));
       const goldB = tradeValue * 0.04 * (1 + (effB.tradeGoldMul || 0) + (effB.goldMul || 0) * 0.3) * foreignMul * (1 + (wfxB.tradeGoldMul || 0));
-      ka.treasury = (ka.treasury || 0) + goldA;
-      kb.treasury = (kb.treasury || 0) + goldB;
       ca.local.tradeGoldLast = (ca.local.tradeGoldLast || 0) + goldA;
       cb.local.tradeGoldLast = (cb.local.tradeGoldLast || 0) + goldB;
       route.totalGold = (route.totalGold || 0) + goldA + goldB;

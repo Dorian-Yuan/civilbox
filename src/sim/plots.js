@@ -1,7 +1,7 @@
 // 谋划与内乱：复刻 WorldBox 原版 Plot / PlotsLibrary / ClanManager / MapIconLibrary.drawPlots
 // 宣战、结盟、自立均先进入为期 24 月（720 日）的谋划期；谋划期间国王/城主所在城池顶着呼吸气泡图标，
 // 期满方执行（宣战 / 缔结同盟 / 举旗独立）；首领身故、失城、易国、目标覆灭、条件失效则谋划中止。
-import { createKingdom, STAGE_FLOW, getAllianceOf, getRelation } from '../entities/kingdom.js';
+import { createKingdom, STAGE_FLOW, getAllianceOf, getRelation, splitTreasuryForSecession } from '../entities/kingdom.js';
 import { transferCity, citiesOfKingdom } from '../entities/city.js';
 import { foundClan, makeRoyalClan } from '../entities/clan.js';
 import {
@@ -772,6 +772,8 @@ export function startRebellion(world, city, opts = {}) {
   const newK = createKingdom(world, { stage: newStage, founderName: lord.name });
   splitInheritTechs(world, newK, oldK);
   newK.capitalCityId = city.id;
+  // 叛乱独立：按脱离城市比例拆分旧国国库
+  splitTreasuryForSecession(world, oldK, newK, rebelCities.length);
   for (const rc of rebelCities) {
     const rcWasCap = oldK.capitalCityId === rc.id;
     transferCity(world, rc, newK, { cause: rc.id === city.id ? '起义独立' : '响应起义' });
@@ -855,6 +857,8 @@ export function stageCoup(world, kingdom, opts = {}) {
     // 至少留一城给旧朝
     targets.splice(targets.length - 1, 1);
   }
+  // 政变分裂：按脱离城市比例拆分旧国国库
+  splitTreasuryForSecession(world, kingdom, newK, targets.length);
   for (const c of targets) transferCity(world, c, newK, { cause: '政变分裂' });
   newK.capitalCityId = capital.id;
   if (!lord.clanId) foundClan(world, lord, capital, { silent: true });

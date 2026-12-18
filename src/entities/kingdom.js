@@ -58,6 +58,26 @@ export function createKingdom(world, opts = {}) {
   return k;
 }
 
+/**
+ * 叛乱/独立时按城市比例拆分旧国国库：脱离的 takeCityCount 城按占旧国存活城数比例分走国库，
+ * 旧国保留其余部分；新国初始国库即为分得份额（守恒转移，不额外增发）。
+ */
+export function splitTreasuryForSecession(world, oldK, newK, takeCityCount) {
+  if (!oldK || !newK) return 0;
+  const aliveIds = (oldK.cities || []).filter((cid) => {
+    const c = world.getCity(cid);
+    return c && c.alive;
+  });
+  const total = aliveIds.length;
+  if (total <= 0) return 0;
+  const take = Math.min(total, Math.max(0, takeCityCount || 0));
+  const oldTreasury = Math.max(0, oldK.treasury || 0);
+  const share = oldTreasury * (take / total);
+  oldK.treasury = Math.max(0, oldTreasury - share);
+  newK.treasury = share;
+  return share;
+}
+
 export function kingdomCities(world, k) {
   return k.cities.map((id) => world.getCity(id)).filter((c) => c && c.alive);
 }

@@ -2,7 +2,7 @@
 import { genWarName } from '../data/naming.js';
 import { logEvent } from './events.js';
 import { pairKey, clamp } from '../core/util.js';
-import { getAllianceOf, leaveAlliance, createKingdom } from '../entities/kingdom.js';
+import { getAllianceOf, leaveAlliance, createKingdom, splitTreasuryForSecession } from '../entities/kingdom.js';
 import { transferCity, citiesOfKingdom } from '../entities/city.js';
 import { checkKingdomAlive, installRuler, shiftPersonToCity } from './succession.js';
 import { killPerson } from './lifecycle.js';
@@ -950,6 +950,8 @@ export function handleCapitalLoss(world, oldK, lostCity, opts = {}) {
     splitInheritTechs(world, newK, oldK, { silent: true });
     const capitalCity = group.slice().sort((a, b) => ((b.pop || 0) - (a.pop || 0)) || (a.id - b.id))[0];
     newK.capitalCityId = capitalCity.id;
+    // 失都独立：按脱离城市比例拆分旧国国库
+    splitTreasuryForSecession(world, oldK, newK, group.length);
     for (const city of group) {
       transferCity(world, city, newK, { cause: '失都独立' });
       if (oldK.reign) oldK.reign.citiesLost = (oldK.reign.citiesLost || 0) + 1;
