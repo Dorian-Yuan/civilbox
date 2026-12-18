@@ -21,7 +21,7 @@ import {
 import { activeWonderEffects } from './wonders.js';
 import {
   ARMY_UPKEEP_PER_SOLDIER, ARMY_UPKEEP_STAGE_MULTIPLIERS, MILITARY_BUDGET_SHARE,
-  WARTIME_GARRISON_BUDGET_SHARE,
+  WARTIME_GARRISON_BUDGET_SHARE, TREASURY_MILITARY_BUDGET_RATE,
 } from './economy.js';
 
 const FIELD_STAGE_MAX = { tribe: 1, city: 1, kingdom: 2, empire: 3 };
@@ -217,8 +217,8 @@ function kingdomArmyUnits(world, kingdom) {
   return total;
 }
 
-/** 可负担兵额：按国家月度上缴国库收入 × 军费预算占比 / 单兵月军费计算 */
-function affordableMilitaryUnits(world, kingdom) {
+/** 可负担兵额：由月度上缴国库收入 × 军费预算占比 + 国库金币存量 × 月度可用比例 共同决定 */
+export function affordableMilitaryUnits(world, kingdom) {
   let remitted = 0;
   for (const cid of kingdom.cities || []) {
     const c = world.getCity(cid);
@@ -228,7 +228,9 @@ function affordableMilitaryUnits(world, kingdom) {
   const stageMul = (ARMY_UPKEEP_STAGE_MULTIPLIERS[kingdom.stage] ?? 1) * Math.max(0, 1 + (wfx.upkeepMul || 0));
   const perUnit = ARMY_UPKEEP_PER_SOLDIER * stageMul;
   if (perUnit <= 0) return Infinity;
-  return Math.max(0, Math.floor((remitted * MILITARY_BUDGET_SHARE) / perUnit));
+  const treasury = Math.max(0, Number(kingdom.treasury) || 0);
+  const budgetGold = remitted * MILITARY_BUDGET_SHARE + treasury * TREASURY_MILITARY_BUDGET_RATE;
+  return Math.max(0, Math.floor(budgetGold / perUnit));
 }
 
 /** 军费超编裁剪：优先裁减出征军普通士卒，其次裁减守军普通士卒，保留将领 */

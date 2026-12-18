@@ -5,10 +5,12 @@ import {
   ARMY_UPKEEP_STAGE_MULTIPLIERS, POP_UPKEEP_PER_PERSON, BUILDING_MAINTENANCE_PER_LEVEL,
   MAX_CITY_MAINTENANCE_SHARE, TREASURY_FEE_FREE, TREASURY_FEE_BRACKETS,
   MILITARY_BUDGET_SHARE, WARTIME_GARRISON_BUDGET_SHARE,
-  cityMaintenanceFee, treasuryManagementFee, updateKingdomEconomy,
+  TREASURY_MILITARY_BUDGET_RATE, WARTIME_TAX_MULTIPLIER,
+  cityMaintenanceFee, treasuryManagementFee, updateKingdomEconomy, updateEconomy,
 } from '../src/sim/economy.js';
-import { updateGarrisons, ensureGarrison, addUnitToArmy, makeArmy } from '../src/sim/armies.js';
+import { updateGarrisons, ensureGarrison, addUnitToArmy, makeArmy, affordableMilitaryUnits } from '../src/sim/armies.js';
 import { createPerson } from '../src/entities/person.js';
+import { declareWar } from '../src/sim/war.js';
 
 const close = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 
@@ -75,8 +77,9 @@ test('普通士兵才计军费（将领/城主不计），守军规模受月度�
   updateKingdomEconomy(w);
   assert.ok(close(k.treasury, 100 - paid * stageMul), '只对非将领士兵按阶段倍率扣军费，且低于免缴额不收国库管理费');
 
-  // 给全国固定月收入，验证超编守军会被裁剪至可负担兵额
+  // 给全国固定月收入并把国库清零，验证超编守军会被裁剪至可负担兵额
   const totalRemitted = 15;
+  k.treasury = 0;
   for (const cid of k.cities) {
     const c = w.getCity(cid);
     if (!c || !c.alive) continue;
@@ -96,4 +99,73 @@ test('普通士兵才计军费（将领/城主不计），守军规模受月度�
     .reduce((s, a) => s + a.units.filter((u) => !u.isLeader).length, 0);
   assert.ok(paidAfter <= affordable, `守军普通士兵（${paidAfter}）不得超过收入可负担兵额（${affordable}）`);
   assert.ok(g.units.some((u) => u.isLeader), '裁剪普通士兵时保留城主将领');
+});
+
+test('军队招募预算同时计入月度上缴收入与国库金币存量', () => {
+  assert.equal(TREASURY_MILITARY_BUDGET_RATE, 0.03);
+  const w = makeTestWorld({ seed: 42, width: 96, height: 144, bands: 2, years: 2 });
+  w.wars = [];
+  w.warById = new Map();
+  const k = w.kingdoms.find((x) => x.alive && x.rulerId && x.cities.length);
+  assert.ok(k && k.cities.length);
+  const stageMul = ARMY_UPKEEP_STAGE_MULTIPLIERS[k.stage] ?? 1;
+  const setIncome = (total) => {
+    for (const cid of k.cities) {
+      const c = w.getCity(cid);
+      if (!c || !c.alive) continue;
+      if (!c.production) c.production = {};
+      if (!c.production.gold) c.production.gold = {};
+      c.production.gold.remitted = total / k.cities.length;
+    }
+  };
+  setIncome(0);
+  k.treasury = 0;
+  assert.equal(affordableMilitaryUnits(w, k), 0, '无月收入无国库时不能维持额外军队');
+  k.treasury = 1000;
+  const fromTreasury = Math.floor((1000 * TREASURY_MILITARY_BUDGET_RATE) / stageMul);
+  assert.ok(fromTreasury > 0);
+  assert.equal(affordableMilitaryUnits(w, k), fromTreasury, '国库金币存量应提供额外可负担兵额');
+
+  setIncome(50);
+  const combined = Math.floor((50 * MILITARY_BUDGET_SHARE + 1000 * TREASURY_MILITARY_BUDGET_RATE) / stageMul);
+  assert.equal(affordableMilitaryUnits(w, k), combined, '月收入与国库共同决定可负担兵额');
+  assert.ok(combined > fromTreasury);
+});
+
+test('战时交战国城市税率 ×2（双方）', () => {
+  assert.equal(WARTIME_TAX_MULTIPLIER, 2);
+  const w = makeTestWorld({ seed: 42, width: 96, height: 144, bands: 2, years: 2 });
+  w.wars = [];
+  w.warById = new Map();
+  w.alliances = [];
+  w.allianceById = new Map();
+  w.truces = {};
+  w.warEndDay = {};
+  const ks = w.kingdoms.filter((k) => k.alive && k.cities.length);
+  assert.ok(ks.length >= 2);
+  const [a, b] = ks;
+  const clearTrade = () => {
+    for (const c of w.cities) if (c.alive) {
+      if (!c.local) c.local = {};
+      c.local.tradeGoldLast = 0;
+    }
+  };
+  const taxedOf = (k) => k.cities
+    .map((id) => w.getCity(id))
+    .filter((c) => c && c.alive)
+    .reduce((s, c) => s + (c.production?.gold?.taxed || 0), 0)
+    .toFixed(2);
+  clearTrade();
+  updateEconomy(w);
+  const baseA = Number(taxedOf(a));
+  const baseB = Number(taxedOf(b));
+  assert.ok(baseA > 0 && baseB > 0);
+
+  clearTrade();
+  declareWar(w, a.id, b.id, 'conquest', { ignoreTruce: true, silentLog: true });
+  updateEconomy(w);
+  const warA = Number(taxedOf(a));
+  const warB = Number(taxedOf(b));
+  assert.ok(Math.abs(warA - baseA * WARTIME_TAX_MULTIPLIER) < 0.2, `攻方税基应翻倍（${baseA} → ${warA}）`);
+  assert.ok(Math.abs(warB - baseB * WARTIME_TAX_MULTIPLIER) < 0.2, `守方税基应翻倍（${baseB} → ${warB}）`);
 });

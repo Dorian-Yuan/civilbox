@@ -2,6 +2,19 @@
 
 本项目遵循 `A.B.C` 版本：C 修复/优化/微调 +1，B 较大功能或 UI 升级 +1，A 重大重构 +1。
 
+## v0.26.0（2026-12-18）国库参与军费预算、战时税率 ×2、都城下属商路权
+
+- **军队招募/维持预算纳入国库存量（`src/sim/economy.js` / `src/sim/armies.js`）**：
+  - 可负担兵额 = `floor((各城月 remitted 收入之和 × 35% + 国库金币存量 × 3%) ÷ 单兵月军费)`；
+  - 新增 `TREASURY_MILITARY_BUDGET_RATE = 0.03`，国库储蓄可支撑更多守军/征军，不再只看月度税收。
+- **战时税率 ×2（`src/sim/economy.js`）**：
+  - 新增 `WARTIME_TAX_MULTIPLIER = 2`；处于任何进行中战事（含全战/宿怨战的动态守方）的国家，其城市上缴税基 `gross × 忠诚/行政系数` 再 ×2，和平时期不变；
+  - 城市产出缓存新增 `production.gold.warTaxMul`，并在同一处判定战争状态用于繁荣/民心惩罚。
+- **都城—下属城市专属商路权（`src/sim/trade.js`）**：
+  - 每个国家的都城与其每座下属城市之间保证一条 `capitalRoute` 专属商路；解锁贸易后由 `ensureCapitalRoutes` 自动补齐（已有同国商路则标记为专属），不计入普通商路容量约束，也不受每月新建上限/冷却/商路范围限制，仅要求存在可通行路径（可跨海）；
+  - 都城商路权在普通容量计算中单独排除，`city.local.tradeRouteCap` 计入可用专属名额；仍正常结算货流、金币与繁荣。
+- **测试**：新增/更新 `tests/trade_capital_route.test.mjs` 与 `tests/economy_balance.test.mjs`，覆盖国库参与军费预算、战时双方税基翻倍、都城到每座下属城市专属商路及容量豁免；全量测试通过。
+
 ## v0.25.0（2026-12-18）败军归途动画、将星陨落与将领继任
 
 - **败军返回动画与停战归途（`src/sim/battle.js` / `src/sim/armies.js` / `src/sim/war.js`）**：
