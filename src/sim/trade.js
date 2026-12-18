@@ -88,6 +88,92 @@ function routeExists(world, a, b) {
   return world.routes.some((r) => r.active && ((r.a === a && r.b === b) || (r.a === b && r.b === a)));
 }
 
+/** 都城商路权：当前都城与同国下属城市之间的专属商路，不计入普通商路容量约束 */
+export function isCapitalRoute(world, route, city = null) {
+  if (!route || !route.active || !route.capitalRoute) return false;
+  const ca = world.getCity(route.a);
+  const cb = world.getCity(route.b);
+  if (!ca || !ca.alive || !cb || !cb.alive) return false;
+  if (ca.kingdomId !== cb.kingdomId) return false;
+  const k = world.getKingdom(ca.kingdomId);
+  if (!k || !k.alive || !k.capitalCityId) return false;
+  if (ca.id !== k.capitalCityId && cb.id !== k.capitalCityId) return false;
+  if (city && city.id !== ca.id && city.id !== cb.id) return false;
+  return true;
+}
+
+/** 为每个国家的都城与每座下属城市保留一条专属商路权（不计容量/新建配额/距离约束，仍走可达路径） */
+function ensureCapitalRoutes(world, info) {
+  const map = world.map;
+  for (const k of world.kingdoms || []) {
+    if (!k || !k.alive || !k.capitalCityId) continue;
+    const cap = world.getCity(k.capitalCityId);
+    if (!cap || !cap.alive || cap.kingdomId !== k.id) continue;
+    const capInfo = info.get(cap.id);
+    if (!capInfo || !capInfo.eff?.tradeUnlock) continue;
+    for (const cid of k.cities || []) {
+      if (cid === cap.id) continue;
+      const city = world.getCity(cid);
+      if (!city || !city.alive || city.kingdomId !== k.id) continue;
+      const cityInfo = info.get(city.id);
+      if (!cityInfo || !cityInfo.eff?.tradeUnlock) continue;
+      const existing = world.routes.find((r) => r.active
+        && ((r.a === cap.id && r.b === city.id) || (r.a === city.id && r.b === cap.id)));
+      if (existing) {
+        if (!existing.unequal && !existing.capitalRoute) existing.capitalRoute = true;
+        continue;
+      }
+      const pa = capInfo.profile;
+      const pb = cityInfo.profile;
+      let aGives = null;
+      let bGives = null;
+      let aScore = 0;
+      let bScore = 0;
+      for (const r of TRADE_RESOURCES) {
+        if (pa.surplus[r] > 0 && pb.need[r] > 0) {
+          const s = Math.min(pa.surplus[r], pb.need[r] + 10);
+          if (s > aScore) { aScore = s; aGives = r; }
+        }
+        if (pb.surplus[r] > 0 && pa.need[r] > 0) {
+          const s = Math.min(pb.surplus[r], pa.need[r] + 10);
+          if (s > bScore) { bScore = s; bGives = r; }
+        }
+      }
+      if (!aGives) aGives = TRADE_RESOURCES.find((r) => pa.surplus[r] > 0 || pb.need[r] > 0) || null;
+      if (!bGives) bGives = TRADE_RESOURCES.find((r) => pb.surplus[r] > 0 || pa.need[r] > 0) || null;
+      if (!aGives) aGives = TRADE_RESOURCES.find((r) => (cap.resources?.[r] || 0) > 15) || null;
+      if (!bGives) bGives = TRADE_RESOURCES.find((r) => (city.resources?.[r] || 0) > 15) || null;
+      const seaCostReduce = Math.max(capInfo.eff?.seaCostReduce || 0, cityInfo.eff?.seaCostReduce || 0);
+      const seaCostMul = Math.max(0.25, 1 - seaCostReduce);
+      // 都城商路权不走普通商路范围/容量/每月新建上限限制，只要求两城之间存在可通行路径（可跨海）
+      const path = findPath(map, cap.center, city.center, {
+        allowSea: true,
+        maxCost: 9999,
+        maxExpand: 40000,
+        seaCostMul,
+      });
+      if (!path) continue;
+      const route = {
+        id: world.nextId('route'),
+        a: cap.id,
+        b: city.id,
+        aGives,
+        bGives,
+        sea: path.seaUsed,
+        path: path.path,
+        length: path.path.length,
+        active: true,
+        establishedYear: world.year,
+        endedYear: null,
+        totalGold: 0,
+        capitalRoute: true,
+      };
+      world.routes.push(route);
+      world.routeById.set(route.id, route);
+    }
+  }
+}
+
 /** 月度贸易更新：维护商路、结算货物与金币 */
 export function updateTrade(world) {
   const map = world.map;
@@ -122,14 +208,20 @@ export function updateTrade(world) {
     const fx = cityBuildingEffects(city);
     const stageIdx = ['tribe', 'city', 'kingdom', 'empire'].indexOf(kingdom.stage);
     const capacity = Math.min(5, 1 + Math.floor(fx.tradeRoutes || 0) + (stageIdx >= 2 ? 1 : 0));
-    const activeCount = world.routes.filter((r) => r.active && (r.a === city.id || r.b === city.id)).length;
+    const activeRoutes = world.routes.filter((r) => r.active && (r.a === city.id || r.b === city.id));
+    const exemptCount = activeRoutes.filter((r) => isCapitalRoute(world, r)).length;
+    // 都城商路权不计入普通商路容量占用
+    const activeCount = activeRoutes.length - exemptCount;
     const profile = cityTradeProfile(world, city, kingdom, eff, fx);
     const wfx = activeWonderEffects(world, kingdom);
     const rangeMul = (1 + (eff.tradeRangeMul || 0) + (wfx.tradeRangeMul || 0)) * Math.max(1, city.local?.tradeRange || 1);
     info.set(city.id, { capacity, activeCount, profile, range: 26 * rangeMul, eff, fx, wfx, kingdom });
-    city.local.tradeRouteCap = capacity;
-    city.local.tradeRoutes = activeCount;
+    city.local.tradeRouteCap = capacity + exemptCount;
+    city.local.tradeRoutes = activeRoutes.length;
   }
+
+  // 2.5) 都城—下属城市专属商路权：不计容量与普通商路约束，优先保证存在
+  ensureCapitalRoutes(world, info);
 
   // 3) 建立新商路（每月少量）
   let created = 0;

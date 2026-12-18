@@ -240,12 +240,14 @@ export function updateEconomy(world) {
     res.stone = clamp(res.stone + calc.stone.prod, 0, resCap * 1.5);
     res.iron = clamp(res.iron + calc.iron.prod, 0, resCap);
 
-    // 国库收入：城市税收/集市金币 + 商路金币，先扣本城人口/建筑维护费，再按忠诚度与超额新城行政损耗折算后上缴国库
+    // 国库收入：城市税收/集市金币 + 商路金币，先按忠诚度/行政损耗与战时税率折算，再扣本城维护费
     const tradeGold = city.local?.tradeGoldLast || 0;
     if (city.local) city.local.tradeGoldLast = 0;
     const grossGold = calc.gold.income + tradeGold;
+    const atWar = kingdomIsAtWar(world, kingdom.id);
+    const warTaxMul = atWar ? WARTIME_TAX_MULTIPLIER : 1;
     const remitFactor = cityTaxRemitFactor(world, kingdom, city);
-    const taxedGold = grossGold * remitFactor;
+    const taxedGold = grossGold * remitFactor * warTaxMul;
     const rawMaintenance = cityMaintenanceFee(city, grossGold);
     const maintenance = Math.min(rawMaintenance, taxedGold * MAX_CITY_MAINTENANCE_SHARE);
     const goldIncome = Math.max(0, taxedGold - maintenance);
@@ -254,7 +256,6 @@ export function updateEconomy(world) {
     // 繁荣
     const foodSecurity = shortage > 0 ? -25 : clamp(food / Math.max(1, calc.food.cons * 2), 0, 1) * 12;
     const tradeRoutes = city.local?.tradeRoutes || 0;
-    const atWar = world.wars.some((w) => w.active && (w.attackers.includes(kingdom.id) || w.defenders.includes(kingdom.id)));
     const marketBonus = city.buildings.some((b) => b.type === 'market') ? 6 : 0;
     const prosTarget = clamp(
       22 + foodSecurity + fx.prosperity * 1.5 + marketBonus + tradeRoutes * 4 + stageOrder * 4 + (atWar ? -6 : 0)
@@ -294,7 +295,7 @@ export function updateEconomy(world) {
       ...calc,
       gold: {
         income: round2(grossGold), maintenance: round2(maintenance), taxed: round2(taxedGold),
-        remitted: round2(goldIncome), remitFactor: round2(remitFactor), trade: round2(tradeGold),
+        remitted: round2(goldIncome), remitFactor: round2(remitFactor), warTaxMul, trade: round2(tradeGold),
       },
       foodCap,
     };
@@ -348,8 +349,22 @@ export const TREASURY_FEE_BRACKETS = [
 ];
 /** 军队军费预算占城市上缴国库收入的比例 */
 export const MILITARY_BUDGET_SHARE = 0.35;
+/** 国库金币存量每月可额外支撑的军费预算比例（让国库储蓄也参与招募/维持军队） */
+export const TREASURY_MILITARY_BUDGET_RATE = 0.03;
 /** 战时守军最多占用的军费预算比例（其余预留给出征军，保证有财力出征/补员） */
 export const WARTIME_GARRISON_BUDGET_SHARE = 0.5;
+/** 战时城市税率倍率：交战国城市上缴税基 ×2 */
+export const WARTIME_TAX_MULTIPLIER = 2;
+
+/** 国家是否处于交战状态（含全战/宿怨战的动态守方） */
+function kingdomIsAtWar(world, kingdomId) {
+  for (const w of world.wars || []) {
+    if (!w || !w.active) continue;
+    if ((w.attackers || []).includes(kingdomId) || (w.defenders || []).includes(kingdomId)) return true;
+    if (w.totalWar || w.type === 'spite') return true;
+  }
+  return false;
+}
 
 /** 城市月度维护费：低固定人口/建筑费 + 与金币收入挂钩的累进比例费，最高不超过城市收入的 97% */
 export function cityMaintenanceFee(city, grossGold = 0) {
