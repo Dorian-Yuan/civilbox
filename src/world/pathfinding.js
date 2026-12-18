@@ -37,7 +37,7 @@ class MinHeap {
   }
 }
 
-function tileCost(main, allowSea) {
+function tileCost(main, allowSea, seaCostMul = 1) {
   switch (main) {
     case TILE.SOIL_LOW:
     case TILE.SOIL_HIGH:
@@ -47,11 +47,11 @@ function tileCost(main, allowSea) {
     case TILE.HILLS:
       return 2.4;
     case TILE.SHALLOW_WATER:
-      return allowSea ? 3 : Infinity;
+      return allowSea ? 3 * seaCostMul : Infinity;
     case TILE.CLOSE_OCEAN:
-      return allowSea ? 4.5 : Infinity;
+      return allowSea ? 4.5 * seaCostMul : Infinity;
     case TILE.DEEP_OCEAN:
-      return allowSea ? 6.5 : Infinity;
+      return allowSea ? 6.5 * seaCostMul : Infinity;
     default:
       return Infinity;
   }
@@ -59,13 +59,14 @@ function tileCost(main, allowSea) {
 
 /**
  * A*
- * opts: { allowSea:boolean, maxCost:number, maxExpand:number }
+ * opts: { allowSea:boolean, maxCost:number, maxExpand:number, seaCostMul:number }
  * 返回 { path:[tileIdx...], cost, seaUsed } 或 null
  */
 export function findPath(map, start, goal, opts = {}) {
   const allowSea = !!opts.allowSea;
   const maxCost = opts.maxCost ?? 400;
   const maxExpand = opts.maxExpand ?? 14000;
+  const seaCostMul = Number.isFinite(opts.seaCostMul) && opts.seaCostMul > 0 ? opts.seaCostMul : 1;
   if (start === goal) return { path: [start], cost: 0, seaUsed: false };
   const w = map.width;
   const h = map.height;
@@ -112,7 +113,7 @@ export function findPath(map, start, goal, opts = {}) {
       const ny = y + (d === 2 ? 1 : d === 3 ? -1 : 0);
       if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
       const j = ny * w + nx;
-      const c = tileCost(map.main[j], allowSea);
+      const c = tileCost(map.main[j], allowSea, seaCostMul);
       if (!Number.isFinite(c)) continue;
       const ng = curG + c;
       if (ng > maxCost) continue;

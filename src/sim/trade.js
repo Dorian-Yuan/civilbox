@@ -173,10 +173,14 @@ export function updateTrade(world) {
     }
     if (!best) continue;
     const seaAllowed = (ia.profile.canSea && best.ib.profile.canSea);
+    // 航海术（seaCostReduce）降低海上航段寻路成本：任一方掌握即可让该商路受益
+    const seaCostReduce = Math.max(ia.eff?.seaCostReduce || 0, best.ib.eff?.seaCostReduce || 0);
+    const seaCostMul = Math.max(0.25, 1 - seaCostReduce);
     const path = findPath(map, city.center, best.other.center, {
       allowSea: seaAllowed,
       maxCost: Math.min(ia.range, best.ib.range) * 1.5,
       maxExpand: 4000,
+      seaCostMul,
     });
     if (!path) continue;
     if (path.path.length > Math.min(ia.range, best.ib.range) * 1.5) continue;

@@ -40,7 +40,7 @@ export const TECHS = [
   { id: 'canal', name: '运河', branch: 'agriculture', tier: 3, cost: 3300, req: ['irrigation'], desc: '粮食 +18%，商贸 +8%，每座住房建筑容纳 +1', effects: { foodMul: 0.18, tradeGoldMul: 0.08, housingPerHouse: 1 } },
   { id: 'currency', name: '货币', branch: 'trade', tier: 3, cost: 3300, req: ['trade'], desc: '金币收入 +25%', effects: { goldMul: 0.25 } },
   { id: 'banking', name: '钱庄', branch: 'trade', tier: 3, cost: 3300, req: ['currency'], desc: '金币收入 +18%，贸易金币 +12%', effects: { goldMul: 0.18, tradeGoldMul: 0.12 } },
-  { id: 'navigation', name: '航海术', branch: 'trade', tier: 3, cost: 3300, req: ['sailing'], desc: '商路范围 +50%，贸易金币 +15%', effects: { tradeRangeMul: 0.5, tradeGoldMul: 0.15 } },
+  { id: 'navigation', name: '航海术', branch: 'trade', tier: 3, cost: 3300, req: ['sailing'], desc: '商路范围 +50%，海运成本 -40%（远洋贸易更易成行），贸易金币 +15%', effects: { tradeRangeMul: 0.5, tradeGoldMul: 0.15, seaCostReduce: 0.4 } },
   { id: 'iron_working', name: '铁器', branch: 'military', tier: 3, cost: 3300, req: ['bronze'], desc: '军队攻击 +15%，铁产出 +15%', effects: { armyAtkMul: 0.15, ironMul: 0.15 } },
   { id: 'engineering', name: '城防工程', branch: 'military', tier: 3, cost: 3300, req: ['architecture'], desc: '解锁城墙，守城 +20%', effects: { cityDefenseMul: 0.2 } },
   { id: 'standing_army', name: '常备军', branch: 'military', tier: 3, cost: 3350, req: ['tactics'], desc: '军队防御 +10%，稳定 +4%', effects: { armyDefMul: 0.1, stability: 0.04 } },
@@ -67,7 +67,7 @@ export function techsUnlockedEffects(techIds) {
   const e = {
     foodMul: 0, woodMul: 0, stoneMul: 0, ironMul: 0, goldMul: 0, researchMul: 0,
     buildSpeedMul: 0, armyAtkMul: 0, armyDefMul: 0, siegeMul: 0, cityDefenseMul: 0,
-    deathRateMul: 0, lifespanAdd: 0, tradeRangeMul: 0, tradeGoldMul: 0, stability: 0,
+    deathRateMul: 0, lifespanAdd: 0, tradeRangeMul: 0, tradeGoldMul: 0, seaCostReduce: 0, stability: 0,
     tradeUnlock: false, seaTravel: false,
     houseTier: 1, housingPerHouse: 0, zoneRangeAdd: 0, maxCitiesAdd: 0,
   };
