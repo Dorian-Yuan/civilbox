@@ -7,7 +7,7 @@ import { transferCity, citiesOfKingdom } from '../entities/city.js';
 import { checkKingdomAlive, installRuler, shiftPersonToCity } from './succession.js';
 import { killPerson } from './lifecycle.js';
 import { splitInheritTechs } from './research.js';
-import { disbandArmy, disengageBattle } from './battle.js';
+import { disbandArmy, disengageBattle, orderFieldArmyReturnHome } from './battle.js';
 import { addPersonPrestige } from './prestige.js';
 import { cancelBuildProject } from './building_ai.js';
 import { forNeighbors4 } from '../world/map_ops.js';
@@ -373,8 +373,8 @@ export function isThereActiveCityConquest(world, kA, kB) {
 }
 
 /**
- * 原版 DiplomacyHelpers.isThereFightBetween(main_attacker, main_defender)：
- * 若两主战国间存在进行中的战役，或任一方征军正位于敌国城域领土内，则视为战事胶着不可求和。
+ * 两主战国间是否存在实际交战：只检查进行中的战役。
+ * 不再把“静止/行军驻军位于敌国城域领土内”视为永久交锋，避免孤军卡在敌境导致百年无法议和。
  */
 export function isThereFightBetween(world, kA, kB) {
   if (!kA || !kB) return false;
@@ -383,21 +383,6 @@ export function isThereFightBetween(world, kA, kB) {
     const ka = b.sides?.[0]?.kingdomId;
     const kb = b.sides?.[1]?.kingdomId;
     if ((ka === kA.id && kb === kB.id) || (ka === kB.id && kb === kA.id)) return true;
-  }
-  const map = world.map;
-  if (!map?.owner) return false;
-  for (const a of world.armies || []) {
-    if (!a.alive || a.kind !== 'field' || a.state === 'routing' || !(a.units?.length > 0)) continue;
-    if (a.kingdomId !== kA.id && a.kingdomId !== kB.id) continue;
-    const tx = Math.floor(a.x);
-    const ty = Math.floor(a.y);
-    if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) continue;
-    const ownerCityId = map.owner[ty * map.width + tx];
-    if (ownerCityId === -1) continue;
-    const oc = world.getCity(ownerCityId);
-    if (!oc || !oc.alive) continue;
-    if (a.kingdomId === kA.id && oc.kingdomId === kB.id) return true;
-    if (a.kingdomId === kB.id && oc.kingdomId === kA.id) return true;
   }
   return false;
 }
@@ -784,7 +769,7 @@ function cleanupPostWarCombat(world, kingdomIds = null) {
     if (!isAtWar(world, kid)) {
       for (const a of (world.armies || []).slice()) {
         if (a.alive && a.kind === 'field' && a.kingdomId === kid && !a.battleId) {
-          disbandArmy(world, a);
+          if (a.objective !== 'return') orderFieldArmyReturnHome(world, a);
         }
       }
     } else {

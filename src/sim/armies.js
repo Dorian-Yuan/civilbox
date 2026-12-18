@@ -2,7 +2,10 @@
 import { baseBattleStats } from '../entities/person.js';
 import { techsUnlockedEffects } from '../data/techs.js';
 import { findPath } from '../world/pathfinding.js';
-import { startBattle, disbandArmy, removeArmy, armyDisplayName, reinforceBattle } from './battle.js';
+import {
+  startBattle, disbandArmy, removeArmy, armyDisplayName, reinforceBattle,
+  ensureFieldArmyLeader, orderFieldArmyReturnHome,
+} from './battle.js';
 import { isAtWar, warEnemyKingdoms, warsOf } from './war.js';
 import { updateCityCaptures } from './capture.js';
 import { ensureCityGeneral } from './succession.js';
@@ -497,7 +500,7 @@ export function mergeFieldArmies(world, host, guest) {
     if (gl && gl.alive) host.leaderId = gl.id;
   }
   guest.units = [];
-  removeArmy(world, guest);
+  removeArmy(world, guest, { silent: true });
   return true;
 }
 
@@ -566,7 +569,7 @@ export function raiseFieldArmy(world, kingdom, opts = {}) {
     if (want > 0) recruitCitizens(world, c, army, want, { excludeNotable: true });
   }
   if (army.units.length < 8) {
-    disbandArmy(world, army);
+    disbandArmy(world, army, { silent: true });
     return null;
   }
   if (reinforceHost) {
@@ -721,10 +724,24 @@ function moveArmy(world, army, days = 1) {
 
 function onArmyArrived(world, army) {
   if (army.objective === 'return') {
+    const k = world.getKingdom(army.kingdomId);
     army.state = 'idle';
     army.objective = 'defend';
+    army.targetCityId = null;
+    army.path = [];
+    army.pathIdx = 0;
+    army.siegeProgress = 0;
+    world.emit('armyFx', {
+      type: 'armyEnter',
+      x: army.x,
+      y: army.y,
+      color: k?.color || '#e2ab3b',
+      kingdomId: army.kingdomId,
+      leaderId: army.leaderId || null,
+      reason: 'return',
+    });
     if (!isAtWar(world, army.kingdomId)) {
-      disbandArmy(world, army);
+      disbandArmy(world, army, { silent: true });
     }
     return;
   }
@@ -851,20 +868,24 @@ export function stepArmiesDaily(world) {
   for (const army of world.armies.slice()) {
     if (!army.alive) continue;
     if (army.battleId) continue;
+    const hadLeader = army.kind === 'field' && !!army.leaderId;
     army.units = army.units.filter((u) => {
       const p = world.getPerson(u.pid);
       return p && p.alive;
     });
     if (army.kind === 'field' && army.units.length === 0) {
-      removeArmy(world, army);
+      removeArmy(world, army, { reason: 'destroyed', fxType: hadLeader ? 'generalFall' : 'armyExit' });
+    } else if (army.kind === 'field') {
+      ensureFieldArmyLeader(world, army);
     }
   }
-  // 和平时解散已脱离战斗的征军（含议和时仍在交战、战后归来的军队）
+  // 和平时已脱离战斗的征军：先整队踏上归途（带返回动画），抵达都城后再解散
   for (const army of world.armies.slice()) {
     if (!army.alive || army.kind !== 'field' || army.battleId) continue;
     if (army.state === 'fighting' || army.state === 'sieging') continue;
     if (warsOf(world, army.kingdomId).length > 0) continue;
-    disbandArmy(world, army);
+    if (army.objective === 'return') continue;
+    orderFieldArmyReturnHome(world, army);
   }
   // 国库空虚：军队无力进攻，只能守城（取消围城/进攻行军并回守本城）
   for (const army of world.armies.slice()) {
@@ -940,7 +961,7 @@ export function stepArmiesDaily(world) {
       army.hungerAccum = 0;
     }
     if (army.kind === 'field' && army.units.length <= 1 && army.state !== 'fighting' && (army.supply ?? 40) <= 0) {
-      disbandArmy(w, army);
+      disbandArmy(w, army, { reason: 'starved' });
     }
   }
   for (const army of world.armies.slice()) {

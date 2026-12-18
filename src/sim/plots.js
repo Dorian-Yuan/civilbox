@@ -10,7 +10,7 @@ import {
 } from './succession.js';
 import {
   declareWar, makePeace, warsOf, hasTruce, isAtWarPair,
-  WAR_STOP_MIN_AGE_YEARS, NEW_WAR_PLOT_COST, warCanEndWithPlot, warAttackersWarriors, warDefendersWarriors, warGetAgeYears,
+  WAR_STOP_MIN_AGE_YEARS, NEW_WAR_PLOT_COST, warCanEndWithPlot, warGetAgeYears,
   isThereActiveCityConquest, isThereFightBetween, isTotalWar,
   getWarAttackers, getWarDefenders, isWarAttacker, isWarDefender,
   joinWarAttackers, joinWarDefenders,
@@ -38,10 +38,7 @@ export const REBELLION_PLOT_COST = 500; // 原版 cost = 500 影响力
 export const STOP_WAR_PLOT_MONTHS = PLAN_PLOT_MONTHS; // 原版 PlotAsset 默认 time_needed_months = 24
 export const STOP_WAR_PLOT_DAYS = PLAN_PLOT_DAYS;
 export const STOP_WAR_PLOT_COST = 100; // 原版 PlotAsset 默认 cost = 100 影响力
-export const STOP_WAR_WARRIOR_RATIO = 2; // 原版 ClanManager.tryPlotStopWar: 己方兵力 >= 敌方 * 2
 export const REBELLION_MIN_AGE_YEARS = 15; // rebellions_min_age
-export const REBELLION_MIN_WARRIORS = 10; // rebellions_min_warriors
-export const REBELLION_UNHAPPY_MOD = 0.1; // rebellions_unhappy_mod
 export const INFLUENCE_MAX = 10000; // max_influence
 export const UNHAPPY_LOYALTY_THRESHOLD = 0; // 原版 City.isHappy()：忠诚度 >= 0 忠顺，< 0 人心思变
 
@@ -97,9 +94,15 @@ export function accrueInfluence(world) {
   }
 }
 
-/** 原版 PlotsLibrary.rebellion.check_launch 的起事条件 */
+/**
+ * 叛乱密谋起事条件：
+ * 1) 王国立国满 15 年，城市为存活的非都城且属于本国；
+ * 2) 城市忠诚度 < 0（人心思变），城主在世且不是国王（年龄在发起循环中校验）；
+ * 3) 不再要求小国超出城数上限、不要求固定 ≥10 守军/压过都城守军（新军费预算下守军常被压缩，原条件会让低忠城市永远无法起事）；
+ * 4) 允许多座城市/同一国家同时存在多起叛乱密谋。
+ */
 export function canLaunchRebellion(world, k, city, lord) {
-  if (!k || !k.alive || !city || !city.alive) return false;
+  if (!k || !k.alive || !city || !city.alive || city.kingdomId !== k.id) return false;
   const capital = world.getCity(k.capitalCityId);
   if (!capital || !capital.alive) return false;
   // 原版：pKingdom.getAge() <= rebellions_min_age(15) 则不可起事（getAge = 已过年数 + 1，故已过 >=15 年即可）
@@ -109,28 +112,6 @@ export function canLaunchRebellion(world, k, city, lord) {
   // 起事城市须人心思变，且非都城
   if (isCityHappy(city)) return false;
   if (city.id === k.capitalCityId) return false;
-  const army = cityArmyOf(world, city);
-  if (army < REBELLION_MIN_WARRIORS) return false;
-  const capArmy = cityArmyOf(world, capital);
-  let unhappy = 0;
-  for (const cid of k.cities) {
-    const c = world.getCity(cid);
-    if (c && c.alive && !isCityHappy(c)) unhappy++;
-  }
-  const need = capArmy * (1 - unhappy * REBELLION_UNHAPPY_MOD);
-  if (army < need) return false;
-  // 若本国正作为主守方陷于起义战事，不得再启密谋
-  for (const w of world.wars || []) {
-    if (!w.active || w.type !== 'rebellion') continue;
-    const mainDef = w.mainDefenderId ?? w.defenders?.[0];
-    if (mainDef === k.id) return false;
-  }
-  // 小国（≤6 城）须已超出本国当前国王可掌控的城数上限，方可裂土
-  if (k.cities.length <= 6 && k.cities.length <= maxCitiesFor(k, world)) return false;
-  // 同一国家同时只容一起自立密谋
-  for (const p of world.plots || []) {
-    if (p.state === 'active' && p.type === 'rebellion' && p.initiatorKingdomId === k.id) return false;
-  }
   return true;
 }
 
@@ -371,11 +352,11 @@ function isPersonInActiveBattle(world, person) {
 }
 
 /**
- * 原版 WorldBox ClanManager.tryPlotStopWar + PlotsLibrary.stop_war 判定：
+ * 密议息兵（stop_war）判定：
  * 1) 发起者须为在位国王、年满 18 岁、未在战斗中、无其他进行中谋划、影响力 >= 100；
- * 2) 战事允许密议息兵（can_end_with_plot）且持续超过 10 年（minimum_age_before_war_stop = 10）；
- * 3) 主战双方当前无正在占领的城池（isThereActiveCityConquest）且无交锋/入境征军（isThereFightBetween）；
- * 4) 己方阵营现存总兵力 >= 敌方阵营总兵力 × 2（绝对优势方或双方皆枯竭至 0 兵方可发起求和）。
+ * 2) 战事允许密议息兵（can_end_with_plot）且持续超过 10 年；
+ * 3) 主战双方当前无正在占领的城池（isThereActiveCityConquest）且无进行中战役（isThereFightBetween）；
+ * 4) 不再要求 2 倍兵力优势：只要战争已满 10 年且无实际交战/攻城，任一方均可议和，避免长期僵持死锁。
  */
 export function canStartStopWarPlot(world, war, kingdom, king) {
   if (!war || !war.active || !kingdom || !kingdom.alive || !king || !king.alive) return false;
@@ -400,14 +381,6 @@ export function canStartStopWarPlot(world, war, kingdom, king) {
 
   if (isThereActiveCityConquest(world, mainA, mainD)) return false;
   if (isThereFightBetween(world, mainA, mainD)) return false;
-
-  const attW = warAttackersWarriors(world, war);
-  const defW = warDefendersWarriors(world, war);
-  if (isAtt) {
-    if (attW < defW * STOP_WAR_WARRIOR_RATIO) return false;
-  } else if (defW < attW * STOP_WAR_WARRIOR_RATIO) {
-    return false;
-  }
   return true;
 }
 
@@ -526,14 +499,9 @@ export function updatePlots(world) {
     }
   }
   if (plottedThisTick) return;
-  // 2) 原版 ClanManager.checkActionLeader -> tryPlotRebellion
-  const plottingKingdoms = new Set();
-  for (const p of world.plots) {
-    if (p.state === 'active' && p.type === 'rebellion') plottingKingdoms.add(p.initiatorKingdomId);
-  }
+  // 2) 城主自立密谋：允许多座城市/同一国家同时筹划多起叛乱（同一城主仍不可同时参与多起谋划）
   for (const k of world.kingdoms) {
     if (!k.alive) continue;
-    if (plottingKingdoms.has(k.id)) continue;
     const cities = citiesOfKingdom(world, k);
     if (cities.length < 2) continue;
     for (const city of cities) {
@@ -543,7 +511,7 @@ export function updatePlots(world) {
       if (lord.role === 'king') continue;
       if (lord.age <= 18) continue; // 原版 age <= 18 不谋划
       if ((lord.influence ?? 0) < REBELLION_PLOT_COST) continue;
-      // 已身处任何密谋之中者不可另起密谋
+      // 同一城主已身处任何密谋之中则不可另起密谋，但不同城主可同时起事
       let inPlot = false;
       for (const p of world.plots) {
         if (p.state === 'active' && (p.initiatorPersonId === lord.id || (p.supporters || []).includes(lord.id))) { inPlot = true; break; }
@@ -553,9 +521,7 @@ export function updatePlots(world) {
       const plot = createRebellionPlot(world, city, lord);
       if (plot) {
         lord.influence = Math.max(0, (lord.influence ?? 0) - REBELLION_PLOT_COST);
-        plottingKingdoms.add(k.id);
         world.lastPlotDay = world.dayIndex;
-        break; // 每国每月至多谋划一起新密谋
       }
     }
   }

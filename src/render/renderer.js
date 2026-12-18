@@ -210,9 +210,12 @@ export class Renderer {
     this.resize();
   }
 
-  triggerFx(kind, wx, wy, color = '#ffe08a') {
+  triggerFx(kind, wx, wy, color = '#ffe08a', duration = null) {
     const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-    this.vfx.push({ kind, wx, wy, color, at: now, duration: kind === 'shock' ? 750 : 620 });
+    const dur = Number.isFinite(duration)
+      ? duration
+      : (kind === 'shock' ? 750 : kind === 'generalFall' ? 1100 : kind === 'armyExit' ? 760 : kind === 'armyEnter' ? 680 : 620);
+    this.vfx.push({ kind, wx, wy, color, at: now, duration: dur });
     if (this.vfx.length > 64) this.vfx.splice(0, this.vfx.length - 64);
   }
 
@@ -236,6 +239,9 @@ export class Renderer {
     this._labelCamKey = '';
     this._labelSlotCache = new Map();
     this._worldUnsub = world.on((type, payload) => {
+      if (type === 'armyFx' && payload) {
+        this.triggerFx(payload.type || 'armyExit', payload.x, payload.y, payload.color || '#ffe08a', payload.duration);
+      }
       if (type === 'plotEnded' && payload?.plot) {
         const ids = Array.isArray(payload.cityIds) ? payload.cityIds : plotAnchorCityIds(world, payload.plot);
         this.plotGhosts.push({
@@ -1726,13 +1732,109 @@ export class Renderer {
       }
     }
 
-    // 玩家施法 VFX 粒子特效
+    // 玩家施法 / 军队离场阵亡 VFX 像素粒子特效
     if (this.vfx.length) {
       this.vfx = this.vfx.filter((v) => timeMs - v.at < v.duration);
       for (const v of this.vfx) {
         const p = clamp((timeMs - v.at) / v.duration, 0, 1);
         const alpha = 1 - p;
         const sx = sxOf(v.wx), sy = syOf(v.wy);
+        if (v.kind === 'generalFall') {
+          // 将星陨落：金十字星坠落 + 王旗碎片四散 + 暗红方环扩散
+          const unit = Math.max(2, Math.round(scale * 0.5));
+          const rad = (1.0 + p * 3.4) * Math.max(4, scale);
+          ctx.strokeStyle = rgba('#7b2620', alpha * 0.85);
+          ctx.lineWidth = Math.max(1.5, 3 * (1 - p * 0.5));
+          ctx.strokeRect(Math.round(sx - rad), Math.round(sy - rad), Math.round(rad * 2), Math.round(rad * 2));
+          for (let k = 0; k < 8; k++) {
+            const ang = k * 0.785 + p * 1.8;
+            const dist = rad * (0.35 + p * 0.55);
+            const px = Math.round(sx + Math.cos(ang) * dist);
+            const py = Math.round(sy + Math.sin(ang) * dist + p * scale * 0.9);
+            ctx.fillStyle = rgba(k % 2 ? '#b5453a' : (v.color || '#e6b84a'), alpha * 0.9);
+            ctx.fillRect(px - Math.floor(unit / 2), py - Math.floor(unit / 2), unit, unit);
+          }
+          const starX = Math.round(sx + Math.sin(p * 6) * scale * 0.7);
+          const starY = Math.round(sy - (1 - p) * Math.max(6, scale * 2.2) + p * Math.max(5, scale * 1.8));
+          const starHalf = Math.max(4, Math.round(scale * 0.5));
+          ctx.fillStyle = rgba('#2d1c10', alpha * 0.7);
+          ctx.fillRect(starX - starHalf - 1, starY - starHalf - 1, starHalf * 2 + 2, starHalf * 2 + 2);
+          ctx.fillStyle = rgba('#ffe08a', alpha);
+          ctx.fillRect(starX - 1, starY - starHalf, 3, starHalf * 2);
+          ctx.fillRect(starX - starHalf, starY - 1, starHalf * 2, 3);
+          ctx.fillStyle = rgba('#fff6dc', alpha);
+          ctx.fillRect(starX - 1, starY - 1, 3, 3);
+          continue;
+        }
+        if (v.kind === 'armyExit') {
+          // 征军溃散/撤编离场：残旗倾倒缩小、尘土飞扬
+          const unit = Math.max(2, Math.round(scale * 0.42));
+          const rad = (0.7 + p * 2.4) * Math.max(3, scale);
+          ctx.strokeStyle = rgba('#e8dcc0', alpha * 0.5);
+          ctx.lineWidth = Math.max(1.5, 2.5 * (1 - p * 0.5));
+          ctx.strokeRect(Math.round(sx - rad), Math.round(sy - rad), Math.round(rad * 2), Math.round(rad * 2));
+          const bw = Math.max(3, Math.round(scale * 0.95 * (1 - p * 0.5)));
+          const bh = Math.max(2, Math.round(scale * 0.65 * (1 - p * 0.55)));
+          const bx = Math.round(sx - bw / 2 + p * scale * 0.65);
+          const by = Math.round(sy - scale * 0.75 + p * scale * 1.45);
+          ctx.fillStyle = rgba('#2d1c10', alpha * 0.65);
+          ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+          ctx.fillStyle = rgba(v.color || '#8b7a63', alpha * 0.95);
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.fillStyle = rgba('#6b4a2b', alpha * 0.9);
+          ctx.fillRect(Math.round(bx + bw * 0.45), Math.round(by - bh * 0.45), Math.max(2, Math.round(scale * 0.18)), Math.max(3, Math.round(bh * 1.45)));
+          for (let k = 0; k < 5; k++) {
+            const ang = k * 1.256 + p * 1.2;
+            const dist = rad * (0.55 + p * 0.35);
+            const px = Math.round(sx + Math.cos(ang) * dist);
+            const py = Math.round(sy + Math.sin(ang) * dist - p * scale * 0.6);
+            ctx.fillStyle = rgba(k % 2 ? '#e8dcc0' : '#b8a582', alpha * 0.65);
+            ctx.fillRect(px, py, unit, unit);
+          }
+          continue;
+        }
+        if (v.kind === 'armyRetreat') {
+          // 征军败退折返起点：浅色尘环 + 向后拖曳的像素尘土，提示军队正在撤回都城
+          const unit = Math.max(2, Math.round(scale * 0.4));
+          const rad = (0.6 + p * 1.8) * Math.max(3, scale);
+          ctx.strokeStyle = rgba('#f1e7cf', alpha * 0.62);
+          ctx.lineWidth = Math.max(1.5, 2.5 * (1 - p * 0.5));
+          ctx.strokeRect(Math.round(sx - rad), Math.round(sy - rad), Math.round(rad * 2), Math.round(rad * 2));
+          for (let k = 0; k < 5; k++) {
+            const ang = k * 1.256 + 0.7;
+            const dist = rad * (0.35 + p * 0.55);
+            const px = Math.round(sx + Math.cos(ang) * dist);
+            const py = Math.round(sy + Math.sin(ang) * dist + p * scale * 0.5);
+            ctx.fillStyle = rgba(k % 2 ? '#f1e7cf' : (v.color || '#e2ab3b'), alpha * 0.7);
+            ctx.fillRect(px, py, unit, unit);
+          }
+          continue;
+        }
+        if (v.kind === 'armyEnter') {
+          // 征军归城收拢：小旗收束、归营尘环与星点
+          const unit = Math.max(2, Math.round(scale * 0.4));
+          const rad = (0.5 + (1 - p) * 2.2) * Math.max(3, scale);
+          ctx.strokeStyle = rgba('#ffe08a', alpha * 0.75);
+          ctx.lineWidth = Math.max(1.5, 2.5 * (1 - p * 0.4));
+          ctx.strokeRect(Math.round(sx - rad), Math.round(sy - rad), Math.round(rad * 2), Math.round(rad * 2));
+          const fw = Math.max(4, Math.round(scale * 0.6));
+          const fh = Math.max(3, Math.round(scale * 0.6 * (0.35 + p * 0.65)));
+          const fx0 = Math.round(sx - fw / 2);
+          const fy0 = Math.round(sy - fh);
+          ctx.fillStyle = rgba('#2d1c10', alpha * 0.5);
+          ctx.fillRect(fx0 - 1, fy0 - 1, fw + 2, fh + 2);
+          ctx.fillStyle = rgba(v.color || '#8b7a63', alpha * 0.95);
+          ctx.fillRect(fx0, fy0, fw, Math.max(3, Math.round(fh * 0.72)));
+          for (let k = 0; k < 4; k++) {
+            const ang = k * 1.571 + 0.4;
+            const dist = rad * (0.5 + p * 0.3);
+            const px = Math.round(sx + Math.cos(ang) * dist);
+            const py = Math.round(sy + Math.sin(ang) * dist);
+            ctx.fillStyle = rgba('#e8dcc0', alpha * 0.7);
+            ctx.fillRect(px, py, unit, unit);
+          }
+          continue;
+        }
         const rad = (0.8 + p * 3.2) * Math.max(4, scale);
         ctx.strokeStyle = rgba(v.color, alpha * 0.9);
         ctx.lineWidth = Math.max(1.5, 3 * (1 - p * 0.5));
