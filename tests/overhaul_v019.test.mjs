@@ -319,8 +319,10 @@ test('一对多灭国止战：消灭非主战盟邦继续交战；消灭主目�
   assert.equal(liveBattle.active, false, '终战后 A 与盟邦间正在进行的战役应立即脱离');
   assert.equal(capAlly2.captureTicks, 0, '终战后盟邦城池的占领进度应清零');
   assert.equal(capAlly2.beingCapturedBy, null);
-  assert.equal(armyA.alive, false, '无其他战事的征军应已解散');
-  assert.equal(armyAlly2.alive, false, '盟邦征军应已解散');
+  assert.equal(armyA.alive, true, '无其他战事的征军不应原地蒸发，应转入归途');
+  assert.equal(armyA.objective, 'return', '停战后的征军应接到返回都城命令');
+  assert.equal(armyAlly2.alive, true, '盟邦征军不应原地蒸发，应转入归途');
+  assert.equal(armyAlly2.objective, 'return', '盟邦征军应接到返回都城命令');
   assert.equal(w.chronicle.filter((e) => e.type === 'peace').length, beforePeaceLogs, '灭国止战不得误记「停战议和」');
 });
 

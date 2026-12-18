@@ -649,6 +649,15 @@ function stepBattle(world, battle, dt) {
               refs: { battleId: battle.id, kingdomId: battle.sides[nearest.side].kingdomId, personId: nearest.pid },
               importance: 2,
             });
+            world.emit('armyFx', {
+              type: 'generalFall',
+              x: nearest.x,
+              y: nearest.y,
+              color: battle.sides[nearest.side].color || '#e6b84a',
+              kingdomId: battle.sides[nearest.side].kingdomId,
+              leaderId: nearest.pid,
+              reason: 'battle',
+            });
             for (const o of units) {
               if (o.side === nearest.side && (o.state === 'fight' || o.state === 'rout')) {
                 o.morale = clamp(o.morale - 26, 0, 100);
@@ -779,63 +788,25 @@ export function endBattle(world, battle, winnerSide, reason = '') {
         removeArmy(world, army);
         continue;
       } else {
-        // 征军败退：退回本国都城/最近城市
-        army.state = 'marching';
-        army.objective = 'return';
-        const k = world.getKingdom(army.kingdomId);
-        const homeCity = world.getCity(k?.capitalCityId) || world.getCity(army.homeCityId);
-        if (homeCity && homeCity.alive && k && k.alive) {
-          const path = findRetreatPath(world, army, homeCity.center);
-          if (path && path.length) {
-            army.path = path;
-            army.pathIdx = 1;
-            army.targetCityId = homeCity.id;
-          } else {
-            disbandArmy(world, army);
-            continue;
-          }
-        } else {
-          disbandArmy(world, army);
+        // 征军败退：无论还剩多少士卒或仅余主将，都先推举将领并整队踏上归途（返回动画）
+        ensureFieldArmyLeader(world, army);
+        if (army.units.length === 0) {
+          removeArmy(world, army, { reason: 'destroyed' });
           continue;
         }
+        orderFieldArmyReturnHome(world, army);
+        if (!army.alive) continue;
       }
-      // 将领阵亡：从幸存者中推举新将
-      const leader = army.leaderId ? world.getPerson(army.leaderId) : null;
-      const homeCity = army.homeCityId ? world.getCity(army.homeCityId) : null;
-      if (army.units.length && (!leader || !leader.alive)) {
-        const living = army.units.map((au) => world.getPerson(au.pid)).filter((p) => p && p.alive);
-        if (living.length) {
-          living.sort((a, b) => b.attr.wu + b.attr.jian - (a.attr.wu + a.attr.jian));
-          const next = living[0];
-          for (const au of army.units) au.isLeader = au.pid === next.id;
-          army.leaderId = next.id;
-          next.notable = true;
-          if (!['king', 'lord', 'heir'].includes(next.role)) next.role = 'general';
-          // 征军主将阵亡：接任者补任本城将军（若本城将军已空缺）
-          if (army.kind === 'field' && homeCity && homeCity.alive) {
-            const curG = homeCity.generalId ? world.getPerson(homeCity.generalId) : null;
-            if (!curG || !curG.alive || curG.role !== 'general') {
-              if (next.cityId !== homeCity.id) {
-                const oldCity = next.cityId ? world.getCity(next.cityId) : null;
-                if (oldCity && oldCity.alive) oldCity.pop = Math.max(0, (oldCity.pop || 1) - 1);
-                next.cityId = homeCity.id;
-                next.kingdomId = homeCity.kingdomId;
-                homeCity.pop = (homeCity.pop || 0) + 1;
-              }
-              homeCity.generalId = next.id;
-              next.role = 'general';
-            }
-          }
-        } else {
-          army.leaderId = null;
+      if (army.kind === 'field') {
+        // 将领阵亡：从幸存者中推举新将
+        ensureFieldArmyLeader(world, army);
+        if (army.units.length === 0) {
+          removeArmy(world, army, { reason: 'destroyed' });
+          continue;
         }
-      }
-      if (army.kind === 'field' && army.units.length === 0) {
-        removeArmy(world, army);
-        continue;
-      }
-      if (army.kind === 'field' && !army.leaderId && army.units.length < 3) {
-        disbandArmy(world, army);
+        if (!army.leaderId && army.units.length < 3) {
+          disbandArmy(world, army);
+        }
       }
     }
   }
@@ -955,7 +926,80 @@ function findRetreatPath(world, army, targetTile) {
   const k = world.getKingdom(army.kingdomId);
   const allowSea = !!(k && (k.techs || []).includes('sailing'));
   // 动态引入避免循环依赖问题（pathfinding 无循环）
-  return findPathLocal(map, st, targetTile, allowSea);
+  const landPath = findPathLocal(map, st, targetTile, allowSea);
+  if (landPath) return landPath;
+  // 撤退寻路若陆路受阻，允许借道海面撤回，避免败军原地蒸发
+  return allowSea ? null : findPathLocal(map, st, targetTile, true);
+}
+
+/**
+ * 令战败/停战后的征军返回本国都城（或最近己城）：
+ * 沿路径逐日行军（地图上可见返回动画），抵达后发出 armyEnter 归城特效；仅在无战事时解散番号。
+ */
+export function orderFieldArmyReturnHome(world, army, opts = {}) {
+  if (!army || !army.alive || army.kind !== 'field') return false;
+  if (army.objective === 'return' && army.state === 'marching' && Array.isArray(army.path) && army.pathIdx < army.path.length) {
+    return true;
+  }
+  const k = world.getKingdom(army.kingdomId);
+  let home = world.getCity(army.homeCityId);
+  if (!home || !home.alive) home = k?.capitalCityId ? world.getCity(k.capitalCityId) : null;
+  if (!home || !home.alive) {
+    home = (k?.cities || []).map((id) => world.getCity(id)).find((c) => c && c.alive) || null;
+  }
+  army.battleId = null;
+  army.siegeProgress = 0;
+  army.reinforceArmyId = null;
+  if (!home) {
+    disbandArmy(world, army, { reason: 'return' });
+    return false;
+  }
+  const path = findRetreatPath(world, army, home.center);
+  if (path && path.length) {
+    army.objective = 'return';
+    army.state = 'marching';
+    army.targetCityId = home.id;
+    army.path = path;
+    army.pathIdx = path.length > 1 ? 1 : 0;
+    if (!opts.silent) {
+      world.emit('armyFx', {
+        type: 'armyRetreat',
+        x: army.x,
+        y: army.y,
+        color: k?.color || '#e2ab3b',
+        kingdomId: army.kingdomId,
+        leaderId: army.leaderId || null,
+        reason: opts.reason || 'return',
+      });
+    }
+    return true;
+  }
+  // 已身处城心或无路可退：在都城位置收拢，播放归城动画后按战事状态决定是否解散
+  army.x = (home.center % world.width) + 0.5;
+  army.y = Math.floor(home.center / world.width) + 0.5;
+  army.state = 'idle';
+  army.objective = 'defend';
+  army.targetCityId = null;
+  army.path = [];
+  army.pathIdx = 0;
+  if (!opts.silent) {
+    world.emit('armyFx', {
+      type: 'armyEnter',
+      x: army.x,
+      y: army.y,
+      color: k?.color || '#e2ab3b',
+      kingdomId: army.kingdomId,
+      leaderId: army.leaderId || null,
+      reason: 'return',
+    });
+  }
+  const atWar = (world.wars || []).some((w) => w && w.active
+    && ((w.attackers || []).includes(army.kingdomId)
+      || (w.defenders || []).includes(army.kingdomId)
+      || (w.totalWar && w.mainAttackerId !== army.kingdomId)
+      || w.type === 'spite'));
+  if (!atWar) disbandArmy(world, army, { silent: true });
+  return true;
 }
 
 import { findPath } from '../world/pathfinding.js';
@@ -964,14 +1008,61 @@ function findPathLocal(map, a, b, allowSea) {
   return r?.path || null;
 }
 
-export function removeArmy(world, army) {
+/** 征军主将阵亡或不在军中时，从幸存者中按武力+剑术推举新将并补任空缺的城将军职位 */
+export function ensureFieldArmyLeader(world, army) {
+  if (!army || !army.alive || army.kind !== 'field') return null;
+  const leader = army.leaderId ? world.getPerson(army.leaderId) : null;
+  const leaderInArmy = leader && leader.alive && army.units.some((au) => au.pid === leader.id);
+  if (leaderInArmy) return leader;
+  const living = army.units.map((au) => world.getPerson(au.pid)).filter((p) => p && p.alive);
+  if (!living.length) {
+    army.leaderId = null;
+    return null;
+  }
+  living.sort((a, b) => b.attr.wu + b.attr.jian - (a.attr.wu + a.attr.jian));
+  const next = living[0];
+  for (const au of army.units) au.isLeader = au.pid === next.id;
+  army.leaderId = next.id;
+  next.notable = true;
+  if (!['king', 'lord', 'heir'].includes(next.role)) next.role = 'general';
+  const homeCity = army.homeCityId ? world.getCity(army.homeCityId) : null;
+  if (homeCity && homeCity.alive) {
+    const curG = homeCity.generalId ? world.getPerson(homeCity.generalId) : null;
+    if (!curG || !curG.alive || curG.role !== 'general') {
+      if (next.cityId !== homeCity.id) {
+        const oldCity = next.cityId ? world.getCity(next.cityId) : null;
+        if (oldCity && oldCity.alive) oldCity.pop = Math.max(0, (oldCity.pop || 1) - 1);
+        next.cityId = homeCity.id;
+        next.kingdomId = homeCity.kingdomId;
+        homeCity.pop = (homeCity.pop || 0) + 1;
+      }
+      homeCity.generalId = next.id;
+      next.role = 'general';
+    }
+  }
+  return next;
+}
+
+export function removeArmy(world, army, opts = {}) {
+  if (army && army.alive && army.kind === 'field' && !opts.silent && !opts.noFx) {
+    const k = world.getKingdom(army.kingdomId);
+    world.emit('armyFx', {
+      type: opts.fxType || 'armyExit',
+      x: army.x,
+      y: army.y,
+      color: k?.color || '#8b7a63',
+      kingdomId: army.kingdomId,
+      leaderId: army.leaderId || null,
+      reason: opts.reason || '',
+    });
+  }
   army.alive = false;
   const i = world.armies.indexOf(army);
   if (i >= 0) world.armies.splice(i, 1);
   world.armyById?.delete(army.id);
 }
 
-export function disbandArmy(world, army) {
+export function disbandArmy(world, army, opts = {}) {
   if (!army) return;
   for (const au of army.units) {
     const p = world.getPerson(au.pid);
@@ -986,8 +1077,9 @@ export function disbandArmy(world, army) {
       }
     }
   }
+  const fxType = opts.reason === 'return' ? 'armyEnter' : (opts.fxType || 'armyExit');
   army.units = [];
-  removeArmy(world, army);
+  removeArmy(world, army, { ...opts, fxType });
 }
 
 /** 和平或脱战时立即脱离进行中的战役（双方不再交战时不再继续厮杀） */

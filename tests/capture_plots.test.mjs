@@ -238,9 +238,9 @@ function preparePlotWorld() {
   return { w, k, city, lord };
 }
 
-test('叛乱密谋：起事条件参考原版（国龄>15年、非都城人心思变、守军≥10、小国须超城限）', () => {
+test('叛乱密谋：起事条件（国龄>15年、非都城人心思变；低守军与小国不再锁死）', () => {
   const { w, k, city, lord } = preparePlotWorld();
-  assert.ok(k.cities.length >= 6, '测试国应有 6 城以越过城数上限');
+  assert.ok(k.cities.length >= 6, '测试国应有 6 城');
   assert.equal(canLaunchRebellion(w, k, city, lord), true);
   // 原版 getAge() <= 15 拒绝：getAge = 已过年数 + 1，故已过 >=15 年即可；已过 14 年（getAge=15）拒绝
   const fy = k.foundedYear;
@@ -256,8 +256,37 @@ test('叛乱密谋：起事条件参考原版（国龄>15年、非都城人心�
   // 都城不可起事
   const cap = w.getCity(k.capitalCityId);
   if (cap) assert.equal(canLaunchRebellion(w, k, cap, lord), false);
-  // 守军须 ≥10
-  assert.ok(cityArmyOf(w, city) >= 12);
+  // 小国（≤6 城且未超国王城限）与低守军（仅城主）也不再阻止起事
+  k.stage = 'empire';
+  k.techs = [];
+  const garrison = w.armies.find((a) => a.alive && a.kind === 'garrison' && a.homeCityId === city.id);
+  if (garrison) garrison.units = garrison.units.filter((u) => u.isLeader);
+  assert.equal(canLaunchRebellion(w, k, city, lord), true, '守军不足10、小国未超城限时仍可起事');
+});
+
+test('同一国家可同时筹划多起叛乱密谋（不同城主并行）', () => {
+  const { w, k, city, lord } = preparePlotWorld();
+  for (const p of w.people) if (p.alive) p.influence = 0;
+  w.plots = [];
+  w.plotById = new Map();
+  w.lastPlotDay = -1e9;
+  k.stage = 'empire'; // 城限高于 6，验证“小国须超城限”不再阻塞
+  k.techs = [];
+  const another = w.cities.find((c) => c.alive && c.kingdomId === k.id && c.id !== k.capitalCityId && c.id !== city.id);
+  assert.ok(another, '应存在另一座非都城');
+  const lord2 = w.getPerson(another.lordId);
+  assert.ok(lord2, '另一城应有城主');
+  for (const [c, l] of [[city, lord], [another, lord2]]) {
+    l.age = 32;
+    l.influence = 600;
+    c.loyalty = -20;
+    const g = w.armies.find((a) => a.alive && a.kind === 'garrison' && a.homeCityId === c.id);
+    if (g) g.units = g.units.filter((u) => u.isLeader);
+  }
+  updatePlots(w);
+  const plots = w.plots.filter((p) => p.state === 'active' && p.type === 'rebellion' && p.initiatorKingdomId === k.id);
+  assert.ok(plots.length >= 2, '同一国家应允许同时存在多起叛乱密谋');
+  assert.ok(plots.some((p) => p.initiatorCityId === city.id) && plots.some((p) => p.initiatorCityId === another.id));
 });
 
 test('叛乱密谋：城主需 500 影响力发起，谋划 24 个月（720 日）期满才举旗独立', () => {

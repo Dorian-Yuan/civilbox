@@ -77,7 +77,7 @@ test('国家城市上限随国王政务变化，且国家面板显示 n/m 并在
   assert.ok(htmlOver.includes(`aside is-danger">${liveN}/1 城`), '治下城市栏超限也应标红');
 });
 
-test('完全复刻 WorldBox 原版求和算法：无早期超时停火，须满 10 年+无攻城交锋+2倍兵力+100影响力+24月谋划', () => {
+test('求和算法：无早期超时停火，须满 10 年+无攻城交锋+100影响力+24月谋划（不再要求2倍兵力）', () => {
   const w = makeTestWorld({ seed: 42, width: 128, height: 192, bands: 4, years: 20 });
   w.plots = [];
   w.plotById = new Map();
@@ -129,8 +129,8 @@ test('完全复刻 WorldBox 原版求和算法：无早期超时停火，须满 
   // 3) 战龄 > 10 年后，依次验证各项阻断条件
   w.dayIndex = war.startDay + (WAR_STOP_MIN_AGE_YEARS + 1) * 360;
 
-  // 3a) 弱势方（8 < 20*2）不能发起求和
-  assert.equal(canStartStopWarPlot(w, war, b, kingB), false, '未达 2 倍兵力优势不得发起求和');
+  // 3a) 弱势方（8 < 20*2）在满 10 年且无交锋时同样可发起求和（已取消 2 倍兵力门槛）
+  assert.equal(canStartStopWarPlot(w, war, b, kingB), true, '不再要求 2 倍兵力优势，弱势方也可发起求和');
 
   // 3b) 影响力不足 100 不能发起
   kingA.influence = STOP_WAR_PLOT_COST - 1;
