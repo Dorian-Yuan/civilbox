@@ -107,6 +107,10 @@ export class App {
         || window.matchMedia?.('(display-mode: standalone)').matches
         || window.matchMedia?.('(display-mode: fullscreen)').matches;
       document.documentElement.classList.toggle('is-standalone', !!standalone);
+      // 以真实可见视口高度驱动布局：iOS standalone 的 100vh 可能比屏幕可见高度偏高，导致底部控制台被裁切/贴到 Home 指示条
+      const vvH = window.visualViewport?.height;
+      const appH = Math.round(vvH && vvH > 0 ? vvH : (window.innerHeight || 0));
+      if (appH > 0) document.documentElement.style.setProperty('--app-h', `${appH}px`);
       this.renderer.resize();
       this._syncHudVars();
     };

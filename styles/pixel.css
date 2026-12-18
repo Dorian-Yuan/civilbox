@@ -222,6 +222,12 @@ h1, h2, h3, h4, strong, b { font-weight: var(--fw-regular); }
 }
 .has-banner .hover-tip { bottom: calc(var(--dock-real-h, var(--dock-h)) + 40px); }
 
+/* PWA 独立窗口底部安全区兜底：部分 iOS standalone 不回报 safe-area-inset-bottom，固定补足 Home 指示条高度 */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  #game-ui { --safe-bottom: max(env(safe-area-inset-bottom, 0px), 40px); }
+}
+html.is-standalone #game-ui { --safe-bottom: max(env(safe-area-inset-bottom, 0px), 40px); }
+
 /* ---------- 底部神盒工具坞（WorldBox PowersTab 风格木质托盘） ---------- */
 .power-dock {
   position: absolute; left: 0; right: 0; bottom: 0; z-index: var(--z-nav);

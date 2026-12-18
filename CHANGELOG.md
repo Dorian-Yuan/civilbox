@@ -2,6 +2,15 @@
 
 本项目遵循 `A.B.C` 版本：C 修复/优化/微调 +1，B 较大功能或 UI 升级 +1，A 重大重构 +1。
 
+## v0.20.6（2026-12-18）修复 iOS PWA 底部控制台被 Home 指示条遮挡/偏低
+
+- **按真实可见视口高度驱动布局（`src/ui/app.js` / `styles/base.css`）**：
+  - `syncViewport` 读取 `visualViewport.height`（回退 `innerHeight`）写入 `--app-h`，`html / body / #app` 统一使用 `var(--app-h, 100vh)`，修正 iOS standalone 下 `100vh` 高于可见屏幕导致底部控制台被裁切、下沉的问题。
+- **PWA 独立窗口底部安全区兜底（`styles/pixel.css`）**：
+  - `display-mode: standalone/fullscreen` 或 `html.is-standalone` 下，对 `#game-ui` 将 `--safe-bottom` 设为 `max(env(safe-area-inset-bottom, 0px), 40px)`；
+  - 底部控制台 `.power-dock` 由此获得 `40 + 16 = 56px` 底部安全间距，内容完整高于 Home 指示条（小白条）；创世操作条同步上移。
+- 实测 402×874 standalone：控制台顶边 724、槽位底边 818（距屏底 56px），小白条不再压住按钮与文字。
+
 ## v0.20.5（2026-12-18）建城最小岛屿面积要求 300 → 100 格
 
 - **建城选址最小岛屿门槛下调（`src/sim/city_sites.js`）**：

@@ -146,7 +146,7 @@ test('开局页 1:1 保持 v0.11.0 结构，且全部 PWA 像素图标尺寸与�
   assert.ok(indexHtml.includes('name="apple-mobile-web-app-status-bar-style" content="default"'));
   assert.ok(!indexHtml.includes('black-translucent'), '不应启用易触发 iOS PWA 底部遮挡块的 black-translucent');
   const baseCss = fs.readFileSync(path.join(ROOT_DIR, 'styles/base.css'), 'utf8');
-  assert.ok(baseCss.includes('(display-mode: standalone)') && baseCss.includes('height: 100vh'));
+  assert.ok(baseCss.includes('(display-mode: standalone)') && baseCss.includes('--app-h'));
   const swJs = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');
   assert.ok(swJs.includes("req.mode === 'navigate'"), 'Service Worker 导航请求必须走网络优先以避免旧 HTML 滞留');
 });
