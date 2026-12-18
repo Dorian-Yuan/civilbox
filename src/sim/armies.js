@@ -596,7 +596,7 @@ export function stepArmiesDaily(world) {
     if (warsOf(world, army.kingdomId).length > 0) continue;
     disbandArmy(world, army);
   }
-  // 补给：在本国城池或本国领土上恢复补给；深入敌境则逐日消耗，断粮会逃散减员
+  // 补给：在本国城池或本国领土上恢复补给；深入敌境逐日消耗；渡海同样消耗但仅陆地的一半速度；断粮会逃散减员
   for (const army of world.armies.slice()) {
     if (!army.alive || army.kind !== 'field' || army.battleId) continue;
     const w = world;
@@ -605,19 +605,26 @@ export function stepArmiesDaily(world) {
     const ty = clamp(Math.floor(army.y), 0, map.height - 1);
     const owner = map.owner[ty * map.width + tx];
     const k = w.getKingdom(army.kingdomId);
-    // 航海：拥有造船术的军队乘船渡海时不消耗补给
-    if (k && (k.techs || []).includes('sailing') && map.main[ty * map.width + tx] <= TILE.SHALLOW_WATER) continue;
+    const onSea = map.main[ty * map.width + tx] <= TILE.SHALLOW_WATER;
     let supplied = false;
-    if (owner !== -1 && w.getCity(owner)?.kingdomId === army.kingdomId) supplied = true;
-    if (!supplied && k) {
-      for (const cid of k.cities) {
-        const c = w.getCity(cid);
-        if (!c || !c.alive) continue;
-        if (Math.hypot((c.center % map.width) + 0.5 - army.x, Math.floor(c.center / map.width) + 0.5 - army.y) <= 5.5) { supplied = true; break; }
+    if (!onSea) {
+      if (owner !== -1 && w.getCity(owner)?.kingdomId === army.kingdomId) supplied = true;
+      if (!supplied && k) {
+        for (const cid of k.cities) {
+          const c = w.getCity(cid);
+          if (!c || !c.alive) continue;
+          if (Math.hypot((c.center % map.width) + 0.5 - army.x, Math.floor(c.center / map.width) + 0.5 - army.y) <= 5.5) { supplied = true; break; }
+        }
       }
     }
-    if (supplied) army.supply = Math.min(army.maxSupply ?? 60, (army.supply ?? 40) + 2.2);
-    else army.supply = Math.max(0, (army.supply ?? 40) - 1);
+    if (onSea) {
+      // 渡海也要消耗补给，仅为陆地行军消耗速度的一半（海上不恢复补给）
+      army.supply = Math.max(0, (army.supply ?? 40) - 0.5);
+    } else if (supplied) {
+      army.supply = Math.min(army.maxSupply ?? 60, (army.supply ?? 40) + 2.2);
+    } else {
+      army.supply = Math.max(0, (army.supply ?? 40) - 1);
+    }
     if (army.supply <= 0 && army.units.length > 1) {
       army.hungerAccum = (army.hungerAccum || 0) + 1;
       if (army.hungerAccum >= 2) {
